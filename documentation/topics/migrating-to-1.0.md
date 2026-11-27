@@ -673,3 +673,36 @@ read of the record and the `:write_analyzer_attributes` update, with the
 `AshStorage.Checks.AshStorageInteraction` bypass or with policies for that
 action and the read. Rename an application action with that name: Ash refuses
 two actions with one name when the resource compiles.
+
+## A warning for a host without multitenancy over tenant-scoped storage
+
+What changed: a host resource without a multitenancy strategy, whose blob
+resource or attachment resource has one without `global? true`, now gets a
+warning when it compiles:
+
+```text
+MyApp.Post has no multitenancy, but its storage resources require a tenant:
+
+  * the blob resource MyApp.StorageBlob, with the :attribute strategy
+
+Calls that use rows of these resources must pass a tenant, and fail
+without one: attaching, detaching and purging files, loading files and
+their URLs, and destroying a record when that reads its attachments or
+purges its files. Background jobs get the tenant from the call that
+enqueued them.
+```
+
+Nothing changes at run time. Such a host works for calls that pass a tenant,
+which AshStorage hands on to the blob and attachment resources. A call that
+uses a tenant-scoped resource without one fails, for example an attach with
+"changesets require a tenant", or, when the attachment resource is
+tenant-scoped, destroying a record with a `TenantRequired` error from the
+attachment read. A call that uses neither, such as destroying a record without
+files when only the blob resource is tenant-scoped, works.
+
+Who this affects: applications with that combination. The warning is an error
+from a verifier, so it fails a build that uses `--warnings-as-errors`.
+
+What to do: give the host resource a multitenancy strategy, or make the blob
+and attachment resources usable without a tenant with `global? true` in their
+`multitenancy` section.

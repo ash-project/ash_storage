@@ -143,7 +143,8 @@ defmodule AshStorage do
     verifiers: [
       AshStorage.Verifiers.ValidateObanAnalyzers,
       AshStorage.Verifiers.ValidateObanVariants,
-      AshStorage.Verifiers.ValidateAttachChanges
+      AshStorage.Verifiers.ValidateAttachChanges,
+      AshStorage.Verifiers.ValidateMultitenancy
     ]
 
   @doc """
