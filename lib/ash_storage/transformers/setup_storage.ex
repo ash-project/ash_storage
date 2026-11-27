@@ -152,6 +152,9 @@ defmodule AshStorage.Transformers.SetupStorage do
     end
   end
 
+  # The URL calculations load the attachment rows and their blobs with the
+  # reader's authorization (`authorize?: true`), so a reader the attachment or
+  # blob resource's read policies refuse gets no URL for that file
   # sobelow_skip ["DOS.BinToAtom"]
   defp add_url_calculations({:ok, dsl_state}, attachments) do
     resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
@@ -176,6 +179,7 @@ defmodule AshStorage.Transformers.SetupStorage do
           {AshStorage.Calculations.AttachmentUrl,
            attachment_name: attachment_def.name, resource: resource},
           public?: true,
+          authorize?: true,
           filterable?: false,
           sortable?: false
         )
@@ -188,6 +192,7 @@ defmodule AshStorage.Transformers.SetupStorage do
           {AshStorage.Calculations.AttachmentUrls,
            attachment_name: attachment_def.name, resource: resource},
           public?: true,
+          authorize?: true,
           filterable?: false,
           sortable?: false
         )
@@ -210,6 +215,7 @@ defmodule AshStorage.Transformers.SetupStorage do
              variant_name: variant_def.name,
              resource: resource},
             public?: true,
+            authorize?: true,
             filterable?: false,
             sortable?: false
           )
@@ -224,6 +230,7 @@ defmodule AshStorage.Transformers.SetupStorage do
              variant_name: variant_def.name,
              resource: resource},
             public?: true,
+            authorize?: true,
             filterable?: false,
             sortable?: false
           )

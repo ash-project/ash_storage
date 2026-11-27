@@ -93,6 +93,7 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
       :string,
       {AshStorage.Calculations.Url, parent_resources: parent_resources},
       public?: true,
+      authorize?: true,
       filterable?: false,
       sortable?: false
     )

@@ -534,15 +534,17 @@ options given explicitly win over the scope's. `attach/4`, `detach/3`,
 `run_analyzer/3` now read it too. A context given explicitly is merged with
 the scope's, its keys winning, as Ash does.
 
-AshStorage now requires Ash 3.5.27 or later. `Ash.Scope` exists from 3.5.13,
-and from 3.5.27 Ash's handling of `scope:` merges the scope's context
-with the caller's, which the functions that hand `scope:` on to Ash rely on.
+AshStorage now requires Ash 3.37 or later, for the URL calculations described
+in "URL calculations follow the read policies of attachments and blobs" below.
+`scope:` needs less: `Ash.Scope` exists from 3.5.13, and from 3.5.27 Ash's
+handling of `scope:` merges the scope's context with the caller's, which the
+functions that hand `scope:` on to Ash rely on.
 
-Who this affects: applications on Ash 3.5.0 to 3.5.26, which have to update
+Who this affects: applications on an Ash older than 3.37, which have to update
 Ash. Nothing else changes for code that works today.
 
-What to do: update Ash to 3.5.27 or later if you are on an older 3.5. Pass
-`scope:` instead of `actor:` and `tenant:` if you prefer.
+What to do: update Ash to 3.37 or later. Pass `scope:` instead of `actor:` and
+`tenant:` if you prefer.
 
 ## Policies on blob and attachment resources
 
@@ -706,3 +708,64 @@ from a verifier, so it fails a build that uses `--warnings-as-errors`.
 What to do: give the host resource a multitenancy strategy, or make the blob
 and attachment resources usable without a tenant with `global? true` in their
 `multitenancy` section.
+
+## URL calculations follow the read policies of attachments and blobs
+
+What changed: the URL calculations AshStorage generates, `<name>_url`,
+`<name>_urls`, `<name>_<variant>_url` and `<name>_<variant>_urls` on the host
+resource and `url` on the attachment resource, are now `authorize?: true`
+calculations. They load the attachment rows and blobs behind them with the
+reader's authorization, the way a relationship load does. Before, a
+calculation was trusted, and its loads ignored the read policies of the
+attachment and blob resources: a reader who got `nil` from `Ash.load(post,
+:cover)` got the URL from `Ash.load(post, :cover_url)`.
+
+- A row a filter policy hides from the reader gives no URL: `nil` for a
+  `_url` calculation; for a `_urls` calculation, the attachment is left out,
+  or its entry is `nil` when only its blob is hidden.
+- A read policy that refuses without a filter, such as
+  `actor_attribute_equals/2`, makes the whole read fail with
+  `Ash.Error.Forbidden`, as it does for a relationship load.
+- A blob or attachment resource without any read policy that applies to the
+  reader refuses the read; with only the `AshStorage.Checks.AshStorageInteraction`
+  bypass, readers get `Ash.Error.Forbidden` for URLs as for relationships.
+- Variants generated on demand for a URL are still created as one of the
+  library's calls.
+
+Ash 3.37.0 added `authorize?` on calculations, so AshStorage now requires Ash
+3.37 or later.
+
+Who this affects: applications with read policies on their attachment or blob
+resources that relied on URLs being returned anyway, and applications on an
+Ash older than 3.37.
+
+What to do: to give whoever can read a host record its URLs, allow reads of
+the rows through the host with `accessing_from`:
+
+```elixir
+# blob resource
+policies do
+  bypass AshStorage.Checks.AshStorageInteraction do
+    authorize_if always()
+  end
+
+  policy action_type(:read) do
+    authorize_if accessing_from(MyApp.StorageAttachment, :blob)
+    authorize_if accessing_from(MyApp.StorageBlob, :variants)
+  end
+end
+
+# attachment resource
+policies do
+  bypass AshStorage.Checks.AshStorageInteraction do
+    authorize_if always()
+  end
+
+  policy action_type(:read) do
+    authorize_if accessing_from(MyApp.Post, :cover)
+  end
+end
+```
+
+Use filter policies rather than checks that cannot be turned into a filter
+where a reader should get `nil` instead of an error.

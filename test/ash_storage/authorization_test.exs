@@ -459,7 +459,9 @@ defmodule AshStorage.AuthorizationTest do
       assert Ash.load!(post, [plain: :blob], m.inspect).plain.blob.id == blob.id
     end
 
-    test "an on-demand variant is generated for its URL", %{m: m, post: post} do
+    # URLs follow the read policies of the rows behind them, which allow no
+    # reader here
+    test "a reader's URL loads are refused like its relationship loads", %{m: m, post: post} do
       {:ok, _} =
         Operations.attach(post, :lazy, "shout",
           filename: "lazy.txt",
@@ -467,10 +469,8 @@ defmodule AshStorage.AuthorizationTest do
           actor: @actor
         )
 
-      post = Ash.load!(post, :lazy_upper_url, actor: @actor)
-
-      assert "http://test.local/storage/" <> _ = post.lazy_upper_url
-      assert [_] = Ash.load!(post, [lazy: [blob: :variants]], m.inspect).lazy.blob.variants
+      assert {:error, %Ash.Error.Forbidden{}} = Ash.load(post, :lazy_upper_url, actor: @actor)
+      assert [] = Ash.load!(post, [lazy: [blob: :variants]], m.inspect).lazy.blob.variants
     end
   end
 

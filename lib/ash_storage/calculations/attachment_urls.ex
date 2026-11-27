@@ -34,16 +34,21 @@ defmodule AshStorage.Calculations.AttachmentUrls do
            []
 
          attachments when is_list(attachments) ->
-           Enum.map(attachments, fn att ->
-             blob = att.blob
+           Enum.map(attachments, fn
+             # a blob the reader may not read
+             %{blob: nil} ->
+               nil
 
-             url_ctx =
-               AshStorage.Service.Context.put_blob_metadata(ctx,
-                 content_type: blob.content_type,
-                 filename: blob.filename
-               )
+             att ->
+               blob = att.blob
 
-             service_mod.url(blob.key, url_ctx)
+               url_ctx =
+                 AshStorage.Service.Context.put_blob_metadata(ctx,
+                   content_type: blob.content_type,
+                   filename: blob.filename
+                 )
+
+               service_mod.url(blob.key, url_ctx)
            end)
 
          _other ->

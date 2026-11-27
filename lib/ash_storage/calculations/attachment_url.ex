@@ -30,6 +30,10 @@ defmodule AshStorage.Calculations.AttachmentUrl do
     {:ok,
      Enum.map(records, fn record ->
        case Map.get(record, attachment_name) do
+         # an attachment or a blob the reader may not read
+         %{blob: nil} ->
+           nil
+
          nil ->
            nil
 
