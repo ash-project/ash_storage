@@ -595,3 +595,36 @@ Without the bypass nothing changes. Other Ash options, such as `load:` or
 What to do: authorize the caller before you call
 `prepare_direct_upload/3`. The function has no host record and no host action
 to do it.
+
+## Background jobs get the caller's actor and tenant
+
+What changed: the analyzer, variant and purge jobs AshStorage enqueues now
+carry the actor and the tenant of the call that enqueued them.
+
+- The actor is stored when the trigger, or the `:ash_oban` application config,
+  has an actor persister. The job then runs as the actor that attached or
+  removed the file, instead of with no actor. Without a persister nothing
+  changes for the actor.
+- The tenant is stored as `Ash.ToTenant` converts it for the blob resource, so
+  a struct tenant works with background analyzers and variants. Before, an
+  attach with a struct tenant and an `analyze: :oban` analyzer failed, because
+  the struct could not be written to the job arguments or the analyzer entry.
+  The tenant is converted the same way where it is recorded on an analyzer's
+  entry: for the blob resource on the entry, for the host resource on its
+  write target.
+- The `:purge_blob` jobs of an asynchronous `dependent` purge carry a tenant
+  for the first time. Before, they ran without one, and under multitenancy
+  their read of the blob failed.
+
+Who this affects: applications with an AshOban actor persister, and
+applications with multitenant blob resources and AshOban triggers. The
+persister's `store/1` is now called in the caller's action, so a persister that
+raises for an actor now fails that action. A job whose actor cannot be restored
+falls back to the trigger's `default_actor` (AshOban 0.8.11 or later).
+
+What to do: make sure the actor persister can store every actor that attaches
+or removes files. The converted tenant must be something the job arguments can
+hold, a string or a number. Nothing stored has to be migrated: string and
+number tenants were stored as they are converted. A workaround for the missing
+tenant on `:purge_blob`, such as `use_tenant_from_record?` on the trigger,
+keeps working.

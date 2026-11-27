@@ -205,7 +205,7 @@ defmodule AshStorage.Pipeline.Analysis do
   defp entry({module, _analyze, opts, write_attributes}, target, scope, record) do
     entry =
       %{"status" => "pending", "opts" => Map.new(opts, fn {k, v} -> {to_string(k), v} end)}
-      |> put_tenant(scope.tenant)
+      |> put_tenant(Scope.to_tenant(scope.tenant, target.blob_resource))
 
     entry =
       if write_attributes == [] do
@@ -223,7 +223,9 @@ defmodule AshStorage.Pipeline.Analysis do
   end
 
   defp write_target(target, record, scope) do
-    target |> Owner.write_target(record) |> put_tenant(scope.tenant)
+    target
+    |> Owner.write_target(record)
+    |> put_tenant(Scope.to_tenant(scope.tenant, target.resource))
   end
 
   defp put_tenant(map, nil), do: map
@@ -250,7 +252,9 @@ defmodule AshStorage.Pipeline.Analysis do
 
     if write_attributes && write_target && map_size(write_attributes) > 0 do
       resource = String.to_existing_atom(write_target["resource"])
-      opts = scope |> Scope.put_new_tenant(write_target["tenant"]) |> Scope.to_opts()
+      # The host's tenant can differ from the blob's, so the one recorded for
+      # the host wins over the job's
+      opts = %{scope | tenant: write_target["tenant"] || scope.tenant} |> Scope.to_opts()
 
       attrs =
         Enum.reduce(write_attributes, %{}, fn {result_key, attr_name}, acc ->
