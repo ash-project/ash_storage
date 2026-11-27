@@ -66,6 +66,10 @@ defmodule AshStorage.AttachmentResource do
   - `:create` (create)
   - `:read` (read)
   - `:destroy` (destroy)
+
+  For policies on an attachment resource, and for what its `url` calculation
+  and the host's URL calculations return to readers those policies refuse, see
+  [Authorization and multitenancy](authorization.md).
   """
 
   defmodule BelongsToResource do

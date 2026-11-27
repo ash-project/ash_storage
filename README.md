@@ -121,6 +121,26 @@ This automatically adds:
 - A `cover_image_url` calculation for each `has_one_attached`
 - A `url` calculation on each attachment record
 
+### Policies and multitenancy
+
+A file operation is authorized at the host resource's action, such as
+`attach_cover_image`. What AshStorage does after that, on blob and attachment
+rows and in background jobs, carries the caller's actor and tenant and a
+private marker that `AshStorage.Checks.AshStorageInteraction` matches. To let
+only the library change those rows, give the blob and attachment resources a
+bypass:
+
+```elixir
+policies do
+  bypass AshStorage.Checks.AshStorageInteraction do
+    authorize_if always()
+  end
+end
+```
+
+See [Authorization and multitenancy](documentation/topics/authorization.md) for
+read policies, direct uploads, background jobs and tenants.
+
 ## Usage
 
 ### Attaching files

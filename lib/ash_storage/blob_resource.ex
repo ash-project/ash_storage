@@ -43,6 +43,9 @@ defmodule AshStorage.BlobResource do
   - `:purge_blob` (destroy) - destroys the blob's variants and then the record, and
     deletes their files from storage
 
+  For policies on a blob resource, see
+  [Authorization and multitenancy](authorization.md).
+
   ## AshOban integration
 
   To enable async file purging, add `AshOban` to your blob resource's extensions

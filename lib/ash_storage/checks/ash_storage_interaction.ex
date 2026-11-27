@@ -36,6 +36,9 @@ defmodule AshStorage.Checks.AshStorageInteraction do
   `AshStorage.Operations.prepare_direct_upload/3` creates its blob as a
   marked call too, since there is no host action in front of it: authorize
   the caller before you call it.
+
+  See [Authorization and multitenancy](authorization.md) for the policies to
+  put on blob, attachment and host resources.
   """
   use Ash.Policy.SimpleCheck
 

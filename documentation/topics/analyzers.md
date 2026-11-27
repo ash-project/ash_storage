@@ -118,7 +118,8 @@ blocks that apply to updates do run, and see the analyzer's values.
 The job reads and updates the parent record with the job's actor, which is `nil`
 unless the trigger restores one, in the tenant the attach was made in. A parent
 resource with policies has to allow that read and that update, for example
-with the `AshStorage.Checks.AshStorageInteraction` bypass:
+with the `AshStorage.Checks.AshStorageInteraction` bypass (see
+[Authorization and multitenancy](authorization.md)):
 
 ```elixir
 policies do
@@ -211,6 +212,13 @@ end
 ```
 
 The `where` clause ensures only blobs with pending analyzers are picked up. When the trigger fires, the `:run_pending_analyzers` action downloads the file from storage and runs each pending analyzer.
+
+A job carries the actor of the call that enqueued it only when the trigger, or
+the `:ash_oban` application config, has an actor persister. Otherwise it runs
+with no actor, or with the trigger's `default_actor` (AshOban 0.8.11 or later).
+With policies on the blob resource, see
+[Authorization and multitenancy](authorization.md) for the bypasses the jobs
+need.
 
 If you use `analyze: :oban` without this trigger configured, a compile-time verifier will raise an error telling you what to add.
 

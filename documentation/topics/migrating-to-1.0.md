@@ -580,6 +580,9 @@ What to do: nothing. To lock the blob and attachment resources down to the
 library, add the bypass. A host resource that adds it allows the analyzer
 job's write-back too.
 
+See [Authorization and multitenancy](authorization.md) for the recommended
+policies.
+
 ## `prepare_direct_upload/3` creates its blob as one of the library's calls
 
 What changed: `AshStorage.Operations.prepare_direct_upload/3` creates the blob
@@ -596,7 +599,8 @@ Without the bypass nothing changes. Other Ash options, such as `load:` or
 
 What to do: authorize the caller before you call
 `prepare_direct_upload/3`. The function has no host record and no host action
-to do it.
+to do it. [Authorization and multitenancy](authorization.md#direct-uploads)
+has an example.
 
 ## Background jobs get the caller's actor and tenant
 
@@ -629,7 +633,8 @@ or removes files. The converted tenant must be something the job arguments can
 hold, a string or a number. Nothing stored has to be migrated: string and
 number tenants were stored as they are converted. A workaround for the missing
 tenant on `:purge_blob`, such as `use_tenant_from_record?` on the trigger,
-keeps working.
+keeps working. See [Authorization and multitenancy](authorization.md#background-jobs)
+for the actor a job runs as.
 
 ## Background analyzers write to the host through `:write_analyzer_attributes`
 
@@ -674,7 +679,8 @@ What to do: move logic that has to run on the write into the resource's global
 read of the record and the `:write_analyzer_attributes` update, with the
 `AshStorage.Checks.AshStorageInteraction` bypass or with policies for that
 action and the read. Rename an application action with that name: Ash refuses
-two actions with one name when the resource compiles.
+two actions with one name when the resource compiles. See
+[Authorization and multitenancy](authorization.md#background-jobs).
 
 ## A warning for a host without multitenancy over tenant-scoped storage
 
@@ -768,4 +774,5 @@ end
 ```
 
 Use filter policies rather than checks that cannot be turned into a filter
-where a reader should get `nil` instead of an error.
+where a reader should get `nil` instead of an error. See
+[Authorization and multitenancy](authorization.md#reads).

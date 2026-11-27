@@ -158,6 +158,13 @@ end
 
 When a file is attached with oban variants, the pending variant definitions are stored in `blob.metadata["__pending_variants__"]`. The Oban trigger picks up blobs with pending variants, downloads the source, runs each transformation, uploads the results, and updates the status to `"complete"`.
 
+A job carries the actor of the call that enqueued it only when the trigger, or
+the `:ash_oban` application config, has an actor persister. Otherwise it runs
+with no actor, or with the trigger's `default_actor` (AshOban 0.8.11 or later).
+With policies on the blob resource, see
+[Authorization and multitenancy](authorization.md) for the bypasses the jobs
+need.
+
 If you use `generate: :oban` without this trigger configured, a compile-time verifier will raise an error.
 
 ## Mixing generation modes
