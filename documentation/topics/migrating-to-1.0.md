@@ -628,3 +628,48 @@ hold, a string or a number. Nothing stored has to be migrated: string and
 number tenants were stored as they are converted. A workaround for the missing
 tenant on `:purge_blob`, such as `use_tenant_from_record?` on the trigger,
 keeps working.
+
+## Background analyzers write to the host through `:write_analyzer_attributes`
+
+What changed: an analyzer with `analyze: :oban` and `write_attributes` writes
+its values to the host record through a generated update action,
+`:write_analyzer_attributes`, instead of the host's `:update` action. The
+action exists on a host resource when one of its analyzers declares
+`write_attributes`. It accepts no input, sets only the attributes those
+analyzers name, and is not public: it is not meant to be called by the
+application.
+
+- The `:update` action no longer runs for the write, so its changes,
+  validations and per-action policies do not apply. A host without an action
+  named `:update` now works; before, the job raised.
+- Changes and validations in the resource's `changes` and `validations`
+  blocks that apply to updates still run, and they now see the analyzer's
+  values.
+- A write that fails before the host's update opens its transaction, because
+  a policy refuses it, the changeset is invalid, or the entry is stale (it
+  names a resource that no longer exists, a resource without the action, or an
+  attribute no analyzer declares), or a write that raises,
+  is recorded as text in the analyzer entry's `"write_error"` and logged as a
+  warning, and the analysis completes. Before, a refused or invalid write was
+  dropped and the entry only said `"complete"`, and an entry whose host
+  resource was renamed or removed made the job raise. A later write that
+  succeeds removes the error. A host record that is not found, or that the job
+  cannot read, is logged and skipped.
+- A write that fails inside the host update's transaction, on a data layer
+  with transactions, is not recorded: for example a hook that returns an
+  error, a validation declared with `before_action?: true`, or a database
+  constraint. It rolls back the job's transaction, the analyzer's outcome
+  included, so the job fails as it did before and is retried as far as the
+  trigger's `max_attempts` allows, and the entry stays `"pending"`.
+
+Who this affects: applications that relied on their `:update` action's changes
+or validations running when a background analyzer wrote its attributes, hosts
+with policies, and hosts with an application action named
+`:write_analyzer_attributes`.
+
+What to do: move logic that has to run on the write into the resource's global
+`changes` or `validations`. A host with policies must allow the job's
+read of the record and the `:write_analyzer_attributes` update, with the
+`AshStorage.Checks.AshStorageInteraction` bypass or with policies for that
+action and the read. Rename an application action with that name: Ash refuses
+two actions with one name when the resource compiles.

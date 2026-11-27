@@ -103,7 +103,74 @@ end
 
 When `ImageDimensions` returns `%{"width" => 1920, "height" => 1080}`, the values are written to `:image_width` and `:image_height` on the parent record as part of the same action — no extra update query.
 
-For eager analyzers, this happens in a `before_action` hook via `force_change_attributes`. For oban analyzers, a separate update is performed when the background job completes.
+For eager analyzers, this happens in a `before_action` hook via `force_change_attributes`.
+
+For oban analyzers, the job writes the values through an update action that
+AshStorage generates on the parent resource, `:write_analyzer_attributes`. It
+exists when an analyzer on the resource declares `write_attributes`, accepts no
+input, and sets only the attributes those analyzers name. It is not public
+(`public?: false`), so API extensions do not expose it, and it is not meant to
+be called by the application. The resource's
+`:update` action is not involved, so its changes and validations do not run.
+The changes and validations in the resource's `changes` and `validations`
+blocks that apply to updates do run, and see the analyzer's values.
+
+The job reads and updates the parent record with the job's actor, which is `nil`
+unless the trigger restores one, in the tenant the attach was made in. A parent
+resource with policies has to allow that read and that update, for example
+with the `AshStorage.Checks.AshStorageInteraction` bypass:
+
+```elixir
+policies do
+  bypass AshStorage.Checks.AshStorageInteraction do
+    authorize_if always()
+  end
+
+  # the application's policies
+end
+```
+
+The outcome of the write is on the analyzer's entry, next to its status:
+
+- written: no `"write_error"`, and one an earlier run left is removed;
+- the parent record is not found, or the job cannot read it: no
+  `"write_error"`, and a warning is logged;
+- the write fails before the parent's update opens its transaction, because a
+  policy refuses it, the changeset is invalid (a validation that runs before
+  the transaction fails, for example), or the entry is stale: it names a
+  resource that no longer exists, a resource without the action, or an
+  attribute no analyzer declares; or the write raises. The reason is kept as
+  text in `"write_error"`, and a warning is logged. When the result has a value
+  for an attribute no analyzer declares, none of the attributes are written.
+
+In these three cases the analysis itself has succeeded: the entry's status is
+`"complete"` and the result is in the blob's metadata. After a raise in an
+`after_action` hook of the parent's update, the attributes may have been
+written although an error is recorded.
+
+A write that fails inside the parent update's transaction, on a data layer with
+transactions, is not recorded: for example a `before_action` or
+`after_action` hook that returns an error, a validation declared with
+`before_action?: true`, or a database constraint such as `NOT NULL`. The job
+runs the analyzer in a transaction, and the failure rolls all of it back, the
+analyzer's outcome included. The job fails, as it did before the write-back
+had its dedicated action, and is retried as far as the trigger's
+`max_attempts` allows; the entry stays `"pending"` until a run succeeds.
+
+```elixir
+blob.analyzers
+#=> %{
+#   "MyApp.ImageDimensions" => %{
+#     "status" => "complete",
+#     "write_error" => "...",
+#     "opts" => %{},
+#     ...
+#   }
+# }
+```
+
+An application action named `:write_analyzer_attributes` on a resource whose
+analyzers write attributes is refused when the resource compiles.
 
 ## Background analysis with AshOban
 
