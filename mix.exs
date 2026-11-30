@@ -214,7 +214,7 @@ defmodule AshStorage.MixProject do
       "test.setup": ["ash_postgres.create", "ash_postgres.migrate"],
       "test.reset": ["ash_postgres.drop", "test.setup"],
       "test.generate_migrations":
-        "ash_postgres.generate_migrations --domains AshStorage.Test.PgDomain --snapshot-path priv/resource_snapshots/test_repo --migration-path priv/test_repo/migrations",
+        "ash_postgres.generate_migrations --domains AshStorage.Test.PgDomain --snapshot-path priv/resource_snapshots --migration-path priv/test_repo/migrations",
       docs: [
         "docs",
         "spark.replace_doc_links"
