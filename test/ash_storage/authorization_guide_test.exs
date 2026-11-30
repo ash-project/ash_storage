@@ -8,8 +8,6 @@ defmodule AshStorage.AuthorizationGuideTest do
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
 
-  @moduletag :oban
-
   @guide Path.expand("../../documentation/topics/authorization.md", __DIR__)
   @external_resource @guide
 

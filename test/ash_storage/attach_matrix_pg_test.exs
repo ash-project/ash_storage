@@ -17,8 +17,6 @@ defmodule AshStorage.AttachMatrixPgTest do
   alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.{KnownGap, PgAttachment, PgBlob, PgPost}
 
-  @moduletag :oban
-
   defmodule Domain do
     @moduledoc false
     use Ash.Domain, validate_config_inclusion?: false

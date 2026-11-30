@@ -5,8 +5,6 @@ defmodule AshStorage.DependentPgTest do
 
   alias AshStorage.Operations
 
-  @moduletag :oban
-
   defmodule Domain do
     @moduledoc false
     use Ash.Domain

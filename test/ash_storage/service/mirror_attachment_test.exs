@@ -1,4 +1,4 @@
-defmodule AshStorage.Service.MirrorIntegrationTest do
+defmodule AshStorage.Service.MirrorAttachmentTest do
   use ExUnit.Case, async: false
 
   alias AshStorage.Service.Test, as: TestService

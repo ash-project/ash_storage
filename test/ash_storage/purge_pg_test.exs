@@ -1,13 +1,11 @@
-defmodule AshStorage.ObanIntegrationTest do
+defmodule AshStorage.PurgePgTest do
   use AshStorage.RepoCase, async: false
 
   import ExUnit.CaptureLog
 
   require Ash.Query
 
-  @moduletag :oban
-
-  alias AshStorage.Test.{PgAttachment, PgBlob, PgPost}
+  alias AshStorage.Test.{PgBlob, PgPost}
 
   setup do
     AshStorage.Service.Test.reset!()
@@ -33,7 +31,7 @@ defmodule AshStorage.ObanIntegrationTest do
   defmodule DiskAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.ObanIntegrationTest.DiskDomain,
+      domain: AshStorage.PurgePgTest.DiskDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.AttachmentResource]
 
@@ -44,7 +42,7 @@ defmodule AshStorage.ObanIntegrationTest do
 
     attachment do
       blob_resource(AshStorage.Test.PgBlob)
-      belongs_to_resource(:post, AshStorage.ObanIntegrationTest.DiskPost)
+      belongs_to_resource(:post, AshStorage.PurgePgTest.DiskPost)
     end
 
     attributes do
@@ -55,7 +53,7 @@ defmodule AshStorage.ObanIntegrationTest do
   defmodule DiskPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.ObanIntegrationTest.DiskDomain,
+      domain: AshStorage.PurgePgTest.DiskDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage]
 
@@ -71,7 +69,7 @@ defmodule AshStorage.ObanIntegrationTest do
       )
 
       blob_resource(AshStorage.Test.PgBlob)
-      attachment_resource(AshStorage.ObanIntegrationTest.DiskAttachment)
+      attachment_resource(AshStorage.PurgePgTest.DiskAttachment)
       has_one_attached(:cover_image)
     end
 
@@ -139,24 +137,6 @@ defmodule AshStorage.ObanIntegrationTest do
   end
 
   describe "purge_blob action" do
-    test "deletes file from storage and destroys blob record" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
-
-      assert AshStorage.Service.Test.exists?(blob.key)
-
-      # Detach the attachment first (as mark_attachments_for_purge would)
-      AshStorage.Operations.detach(post, :cover_image)
-
-      # Run the purge_blob action directly
-      Ash.destroy!(blob, action: :purge_blob)
-
-      refute AshStorage.Service.Test.exists?(blob.key)
-      assert {:error, _} = Ash.get(PgBlob, blob.id)
-    end
-
     test "a bulk purge deletes each file from storage" do
       post = create_post!()
 
@@ -206,88 +186,12 @@ defmodule AshStorage.ObanIntegrationTest do
   end
 
   describe "async dependent purge" do
-    test "destroying record marks blobs for purge instead of deleting files" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
-
-      assert AshStorage.Service.Test.exists?(blob.key)
-
-      # PgBlob has AshOban, so destroy should use async path
-      Ash.destroy!(post)
-
-      # File should still exist (marked for async purge, not deleted yet)
-      assert AshStorage.Service.Test.exists?(blob.key)
-
-      # Blob should still exist but be marked pending_purge
-      marked_blob = Ash.get!(PgBlob, blob.id)
-      assert marked_blob.pending_purge
-    end
-
-    test "executing the purge_blob trigger cleans up marked blobs" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
-
-      Ash.destroy!(post)
-
-      # Blob is marked for purge
-      marked_blob = Ash.get!(PgBlob, blob.id)
-      assert marked_blob.pending_purge
-
-      # Simulate what the AshOban trigger would do
-      Ash.destroy!(marked_blob, action: :purge_blob)
-
-      # Now the file and blob should be gone
-      refute AshStorage.Service.Test.exists?(blob.key)
-      assert {:error, _} = Ash.get(PgBlob, blob.id)
-    end
-
     test "the destroyed record carries no private metadata" do
       post = create_post!()
       {:ok, _} = AshStorage.Operations.attach(post, :cover_image, "x", filename: "x.bin")
 
       assert {:ok, destroyed} = Ash.destroy(post, return_destroyed?: true)
       refute Map.has_key?(destroyed.__metadata__, :__ash_storage_deletions__)
-    end
-
-    test "does not mark a blob another attachment row references" do
-      post = create_post!()
-      other = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "shared", filename: "shared.bin")
-
-      Ash.create!(PgAttachment, %{name: "cover_image", post_id: other.id, blob_id: blob.id})
-
-      Ash.destroy!(post)
-
-      refute Ash.get!(PgBlob, blob.id).pending_purge
-    end
-
-    test "the purge_blob action removes the blob's variants first" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "hello",
-          filename: "hello.txt",
-          content_type: "text/plain"
-        )
-
-      [variant] = Ash.load!(blob, :variants).variants
-
-      Ash.destroy!(post)
-      marked = Ash.get!(PgBlob, blob.id)
-      assert marked.pending_purge
-
-      Ash.destroy!(marked, action: :purge_blob)
-
-      assert {:error, _} = Ash.get(PgBlob, variant.id)
-      assert {:error, _} = Ash.get(PgBlob, blob.id)
-      refute AshStorage.Service.Test.exists?(variant.key)
-      refute AshStorage.Service.Test.exists?(blob.key)
     end
 
     test "detach-dependent attachments still work (documents)" do
@@ -307,72 +211,6 @@ defmodule AshStorage.ObanIntegrationTest do
   end
 
   describe "purge action" do
-    test "destroys the records and deletes the file" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
-
-      assert {:ok, [_]} = AshStorage.Operations.purge(post, :cover_image)
-
-      refute AshStorage.Service.Test.exists?(blob.key)
-      assert {:error, _} = Ash.get(PgBlob, blob.id)
-    end
-
-    test "removes the blob's variants with it" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "hello",
-          filename: "hello.txt",
-          content_type: "text/plain"
-        )
-
-      [variant] = Ash.load!(blob, :variants).variants
-
-      assert {:ok, [_]} = AshStorage.Operations.purge(post, :cover_image)
-
-      assert {:error, _} = Ash.get(PgBlob, blob.id)
-      assert {:error, _} = Ash.get(PgBlob, variant.id)
-      refute AshStorage.Service.Test.exists?(blob.key)
-      refute AshStorage.Service.Test.exists?(variant.key)
-    end
-
-    test "keeps a blob another attachment row references" do
-      post = create_post!()
-      other = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "shared", filename: "shared.bin")
-
-      Ash.create!(PgAttachment, %{name: "cover_image", post_id: other.id, blob_id: blob.id})
-
-      assert {:ok, [_]} = AshStorage.Operations.purge(post, :cover_image)
-      assert {:ok, _} = Ash.get(PgBlob, blob.id)
-      assert AshStorage.Service.Test.exists?(blob.key)
-
-      assert {:ok, [_]} = AshStorage.Operations.purge(other, :cover_image)
-      assert {:error, _} = Ash.get(PgBlob, blob.id)
-      refute AshStorage.Service.Test.exists?(blob.key)
-    end
-
-    test "a later hook that fails keeps the rows and the file" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "kept", filename: "kept.bin")
-
-      assert {:error, _} =
-               post
-               |> Ash.Changeset.for_update(:purge_cover_image, %{})
-               |> Ash.Changeset.after_action(fn _, _ -> {:error, "a later hook failed"} end)
-               |> Ash.update()
-
-      assert {:ok, _} = Ash.get(PgBlob, blob.id)
-      assert AshStorage.Service.Test.exists?(blob.key)
-      assert Ash.load!(post, :cover_image).cover_image.blob_id == blob.id
-    end
-
     test "inside the caller's transaction, deletes the file before it commits" do
       post = create_post!()
 

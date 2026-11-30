@@ -7,8 +7,6 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
 
-  @moduletag :oban
-
   defmodule Domain do
     @moduledoc false
     use Ash.Domain, validate_config_inclusion?: false

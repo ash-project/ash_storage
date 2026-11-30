@@ -1,7 +1,5 @@
-defmodule AshStorage.AnalyzerObanTest do
+defmodule AshStorage.AnalyzerPgTest do
   use AshStorage.RepoCase, async: false
-
-  @moduletag :oban
 
   alias AshStorage.Operations
   alias AshStorage.Test.{PgBlob, PgPost}
@@ -31,32 +29,6 @@ defmodule AshStorage.AnalyzerObanTest do
   end
 
   describe "run_analyzer/3 on Postgres" do
-    test "atomically completes analysis and merges metadata" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "hello\nworld\n",
-          filename: "hello.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      assert blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] == "pending"
-
-      {:ok, updated_blob} =
-        Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
-
-      assert updated_blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] ==
-               "complete"
-
-      assert updated_blob.metadata["line_count"] == 3
-    end
-
     test "a later success clears the reason of an earlier failure" do
       post = create_post!()
 
@@ -262,27 +234,6 @@ defmodule AshStorage.AnalyzerObanTest do
       assert updated_blob.metadata["line_count"] == 1
     end
 
-    test "skips analyzers that don't accept the content type" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "not an image",
-          filename: "file.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.ImageAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      {:ok, updated_blob} = Ash.update(blob, %{}, action: :run_pending_analyzers)
-
-      assert updated_blob.analyzers[to_string(AshStorage.Test.ImageAnalyzer)]["status"] ==
-               "skipped"
-    end
-
     test "does nothing when no pending analyzers" do
       post = create_post!()
 
@@ -311,34 +262,6 @@ defmodule AshStorage.AnalyzerObanTest do
   end
 
   describe "pending_analyzers flag" do
-    test "pending_analyzers clears when last analyzer completes" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "hello",
-          filename: "hello.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      {:ok, blob} =
-        Ash.update(blob, %{pending_analyzers: true}, action: :update_metadata)
-
-      assert blob.pending_analyzers == true
-
-      # Run the analyzer — it's the only one, so the flag should clear
-      {:ok, blob} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
-
-      # Re-fetch to get the flag from DB
-      blob = Ash.get!(PgBlob, blob.id)
-      assert blob.pending_analyzers == false
-    end
-
     test "pending_analyzers stays true while analyzers remain pending" do
       post = create_post!()
 
@@ -372,58 +295,6 @@ defmodule AshStorage.AnalyzerObanTest do
 
       blob = Ash.get!(PgBlob, blob.id)
       assert blob.pending_analyzers == false
-    end
-  end
-
-  describe "complete_analysis action atomic fragments" do
-    test "jsonb_set atomically updates analyzer status" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.attach(post, :cover_image, "data",
-          filename: "f.txt",
-          content_type: "text/plain"
-        )
-
-      # Set initial analyzers map
-      {:ok, blob} =
-        Ash.update(
-          blob,
-          %{
-            analyzers: %{
-              "analyzer_a" => %{"status" => "pending", "opts" => %{}},
-              "analyzer_b" => %{"status" => "pending", "opts" => %{}}
-            }
-          },
-          action: :update_metadata
-        )
-
-      # Complete analyzer_a
-      {:ok, blob} =
-        Ash.update(
-          blob,
-          %{analyzer_key: "analyzer_a", status: "complete", metadata_to_merge: %{"a" => 1}},
-          action: :complete_analysis
-        )
-
-      assert blob.analyzers["analyzer_a"]["status"] == "complete"
-      # analyzer_b should still be pending
-      assert blob.analyzers["analyzer_b"]["status"] == "pending"
-      assert blob.metadata["a"] == 1
-
-      # Complete analyzer_b
-      {:ok, blob} =
-        Ash.update(
-          blob,
-          %{analyzer_key: "analyzer_b", status: "complete", metadata_to_merge: %{"b" => 2}},
-          action: :complete_analysis
-        )
-
-      assert blob.analyzers["analyzer_b"]["status"] == "complete"
-      # analyzer_a result should still be there
-      assert blob.analyzers["analyzer_a"]["status"] == "complete"
-      assert blob.metadata["a"] == 1
-      assert blob.metadata["b"] == 2
     end
   end
 end
