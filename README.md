@@ -449,7 +449,6 @@ from a separate origin.
 - **Managed Identity / Azure AD** — Add OAuth-based requests and user delegation SAS generation for environments that disable shared key access.
 - **Block uploads** — Support `Put Block` / `Put Block List` for very large files and resumable direct uploads.
 - **Checksum verification follow-ups** — `Content-MD5` is sent on `Put Blob` so Azure rejects corrupted uploads. Persisting `x-ms-blob-content-md5` and wiring it into download-side verification remain.
-- **CI integration** — Run the Azurite-backed `:azure_integration` suite in CI when Docker is available.
 
 ### Future services
 
