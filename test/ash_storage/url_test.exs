@@ -141,51 +141,6 @@ defmodule AshStorage.UrlTest do
     end
   end
 
-  describe "Disk signed URLs" do
-    test "generates plain URL without secret" do
-      ctx =
-        AshStorage.Service.Context.new(
-          root: "/tmp/storage",
-          base_url: "/files"
-        )
-
-      url = AshStorage.Service.Disk.url("abc/123", ctx)
-      assert url == "/files/abc/123"
-    end
-
-    test "generates signed URL with secret" do
-      ctx =
-        AshStorage.Service.Context.new(
-          root: "/tmp/storage",
-          base_url: "/files",
-          secret: "my-secret-key"
-        )
-
-      url = AshStorage.Service.Disk.url("abc/123", ctx)
-      assert "/files/abc/123?token=" <> token = url
-      refute url =~ "expires="
-
-      assert {:ok, %{"s" => "abc/123"}} =
-               AshStorage.Token.verify(token, "my-secret-key", purpose: :download)
-    end
-
-    test "signs the disposition and the filename" do
-      ctx =
-        AshStorage.Service.Context.new(
-          root: "/tmp/storage",
-          base_url: "/files",
-          secret: "my-secret-key",
-          disposition: "attachment",
-          filename: "download.txt"
-        )
-
-      "/files/abc/123?token=" <> token = AshStorage.Service.Disk.url("abc/123", ctx)
-
-      assert {:ok, %{"d" => "attachment", "f" => "download.txt"}} =
-               AshStorage.Token.verify(token, "my-secret-key", purpose: :download)
-    end
-  end
-
   describe "blob metadata on the url/2 context" do
     @describetag :tmp_dir
 

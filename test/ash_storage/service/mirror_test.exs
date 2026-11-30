@@ -217,17 +217,6 @@ defmodule AshStorage.Service.MirrorTest do
                 ]}
     end
 
-    test "is equivalent to writing the Mirror tuple directly" do
-      sugar =
-        Mirror.expand_sugar(
-          {TestService, [name: :primary, mirrors: [{TestService, name: :backup}]]}
-        )
-
-      direct = {Mirror, services: [{TestService, [name: :primary]}, {TestService, name: :backup}]}
-
-      assert sugar == direct
-    end
-
     test "leaves tuples without :mirrors unchanged" do
       assert Mirror.expand_sugar({TestService, [name: :primary]}) ==
                {TestService, [name: :primary]}

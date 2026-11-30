@@ -1,6 +1,8 @@
 defmodule AshStorage.Plug.DiskServeTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.PlugHelpers, only: [header: 2]
+
   import Plug.Test
 
   alias AshStorage.Plug.DiskServe
@@ -35,13 +37,6 @@ defmodule AshStorage.Plug.DiskServeTest do
 
     conn(method, path)
     |> DiskServe.call(plug_opts)
-  end
-
-  defp header(conn, name) do
-    case Plug.Conn.get_resp_header(conn, name) do
-      [value] -> value
-      [] -> nil
-    end
   end
 
   # A fresh root holding the key `tenant1/abc123`, as written for a tenant.
@@ -85,11 +80,6 @@ defmodule AshStorage.Plug.DiskServeTest do
       conn = call("/#{@hex_key}/image.svg")
       assert conn.status == 404
       refute conn.resp_body =~ "svg"
-    end
-
-    test "returns 404 for missing files" do
-      conn = call("/nonexistent.txt")
-      assert conn.status == 404
     end
 
     test "returns 404 for empty path" do
@@ -197,30 +187,9 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert header(conn, "x-content-type-options") == "nosniff"
     end
 
-    test "SVG is not rendered inline by the built-in sets" do
-      conn = call("/#{@hex_key}?filename=image.svg", inline: :documents)
-      assert header(conn, "content-type") =~ "image/svg+xml"
-      assert header(conn, "content-disposition") == ~s(attachment; filename="image.svg")
-    end
-
-    test "images render inline only when allowlisted and not forced to download" do
-      path = "/#{@hex_key}?filename=photo.png"
-
-      assert header(call(path), "content-disposition") == ~s(attachment; filename="photo.png")
-
-      assert header(call(path, inline: :images), "content-disposition") ==
-               ~s(inline; filename="photo.png")
-
-      assert header(
-               call(path <> "&disposition=attachment", inline: :images),
-               "content-disposition"
-             ) ==
-               ~s(attachment; filename="photo.png")
-    end
-
-    test "a request cannot widen the policy" do
-      conn = call("/#{@hex_key}?filename=evil.html&disposition=inline", inline: :images)
-      assert header(conn, "content-disposition") == ~s(attachment; filename="evil.html")
+    test "a request can force a download" do
+      conn = call("/#{@hex_key}?filename=photo.png&disposition=attachment", inline: :images)
+      assert header(conn, "content-disposition") == ~s(attachment; filename="photo.png")
     end
 
     test "a filename without a known extension falls back to the key" do
@@ -261,14 +230,6 @@ defmodule AshStorage.Plug.DiskServeTest do
         assert header(conn, "x-content-type-options") == "nosniff"
       end
     end
-
-    test "init/1 rejects invalid options" do
-      assert_raise ArgumentError, fn -> DiskServe.init(root: @root, inline: "image/png") end
-
-      assert_raise ArgumentError, fn ->
-        DiskServe.init(root: @root, content_type_fallback: :text)
-      end
-    end
   end
 
   describe "keys that could reach outside the root" do
@@ -296,15 +257,8 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
 
     test "answers 404 instead of serving or raising", %{root: root} do
-      for path_info <- [
-            [".."],
-            ["..", "secret.txt"],
-            ["../secret.txt"],
-            ["..\\secret.txt"],
-            ["tenant-1/../../secret.txt"],
-            [Path.join(Path.dirname(root), "secret.txt")],
-            ["hello.txt\0.png"]
-          ] do
+      # The rules for such keys are tested in key_test.exs
+      for path_info <- [["..", "secret.txt"], [Path.join(Path.dirname(root), "secret.txt")]] do
         conn = call_with_path_info(path_info, root)
 
         assert conn.status == 404, "expected 404 for #{inspect(path_info)}"

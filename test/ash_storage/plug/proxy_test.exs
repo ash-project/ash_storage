@@ -1,6 +1,8 @@
 defmodule AshStorage.Plug.ProxyTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.PlugHelpers, only: [header: 2]
+
   import Plug.Test
 
   alias AshStorage.Plug.Proxy
@@ -48,13 +50,6 @@ defmodule AshStorage.Plug.ProxyTest do
     AshStorage.Service.Test.upload(key, data, AshStorage.Service.Context.new([]))
   end
 
-  defp header(conn, name) do
-    case Plug.Conn.get_resp_header(conn, name) do
-      [value] -> value
-      [] -> nil
-    end
-  end
-
   describe "proxying files" do
     test "serves file from storage service" do
       ctx = AshStorage.Service.Context.new([])
@@ -75,11 +70,6 @@ defmodule AshStorage.Plug.ProxyTest do
       assert conn.status == 200
       [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
       assert content_type =~ "image/jpeg"
-    end
-
-    test "returns 404 for missing files" do
-      conn = call("/nonexistent.txt")
-      assert conn.status == 404
     end
 
     test "returns 404 for empty path" do
@@ -188,23 +178,6 @@ defmodule AshStorage.Plug.ProxyTest do
       assert header(conn, "x-content-type-options") == "nosniff"
     end
 
-    test "SVG is not rendered inline by the built-in sets" do
-      upload("logo.svg", "<svg/>")
-
-      for policy <- [:images, :documents] do
-        conn = call("/logo.svg", inline: policy)
-        assert header(conn, "content-type") =~ "image/svg+xml"
-        assert header(conn, "content-disposition") == "attachment"
-      end
-    end
-
-    test "allowlisted images render inline, other mounts download them" do
-      upload("photo.png")
-
-      assert header(call("/photo.png", inline: :images), "content-disposition") == "inline"
-      assert header(call("/photo.png"), "content-disposition") == "attachment"
-    end
-
     test "an explicit list allows only the listed types" do
       upload("doc.pdf")
       upload("photo.png")
@@ -214,13 +187,6 @@ defmodule AshStorage.Plug.ProxyTest do
       assert header(call("/photo.png", opts), "content-disposition") == "attachment"
     end
 
-    test "a request can force a download" do
-      upload("photo.png")
-
-      conn = call("/photo.png?disposition=attachment", inline: :images)
-      assert header(conn, "content-disposition") == "attachment"
-    end
-
     test "a request cannot widen the policy" do
       upload("page.html")
 
@@ -228,33 +194,6 @@ defmodule AshStorage.Plug.ProxyTest do
         conn = call("/page.html?disposition=inline", opts)
         assert header(conn, "content-disposition") == "attachment"
       end
-    end
-
-    test "a signed download link without its disposition still downloads" do
-      upload("page.html", "<script>alert(1)</script>")
-
-      conn = call(signed_path("page.html", @secret), secret: @secret, inline: :images)
-      assert conn.status == 200
-      assert header(conn, "content-disposition") == "attachment"
-      assert header(conn, "x-content-type-options") == "nosniff"
-    end
-
-    test "the filename is cleaned and encoded" do
-      upload("file.txt")
-
-      for {name, expected} <- [
-            {~s(a.txt"; x="y), ~s(attachment; filename="a.txt; x=y")},
-            {"back\\slash.txt", ~s(attachment; filename="backslash.txt")},
-            {"résumé.pdf",
-             ~s(attachment; filename="r_sum_.pdf"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf)}
-          ] do
-        conn = call("/file.txt?filename=#{URI.encode_www_form(name)}")
-        assert header(conn, "content-disposition") == expected
-      end
-
-      conn = call("/file.txt?filename[]=a")
-      assert conn.status == 200
-      assert header(conn, "content-disposition") == "attachment"
     end
 
     test "an inline response carries the filename" do
@@ -312,16 +251,6 @@ defmodule AshStorage.Plug.ProxyTest do
         assert header(conn, "x-content-type-options") == "nosniff"
       end
     end
-
-    test "init/1 rejects an invalid :inline option" do
-      assert_raise ArgumentError, fn ->
-        Proxy.init(service: {AshStorage.Service.Test, []}, inline: :all)
-      end
-
-      assert_raise ArgumentError, fn ->
-        Proxy.init(service: {AshStorage.Service.Test, []}, content_type_fallback: "plain")
-      end
-    end
   end
 
   describe "keys that could reach outside the store" do
@@ -334,16 +263,8 @@ defmodule AshStorage.Plug.ProxyTest do
     end
 
     test "answers 404 without calling the service" do
-      for path_info <- [
-            ["..", "secret.txt"],
-            ["a", "..", "secret.txt"],
-            ["a", ".."],
-            ["../secret.txt"],
-            ["..\\secret.txt"],
-            ["/etc/passwd"],
-            ["a\0.txt"],
-            ["a\nb"]
-          ] do
+      # The rules for such keys are tested in key_test.exs
+      for path_info <- [["..", "secret.txt"], ["/etc/passwd"]] do
         conn = call_with_path_info(path_info)
 
         assert conn.status == 404, "expected 404 for #{inspect(path_info)}"

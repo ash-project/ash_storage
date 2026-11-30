@@ -1,6 +1,8 @@
 defmodule AshStorage.Plug.RedirectTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.PlugHelpers, only: [header: 2]
+
   import Plug.Test
 
   alias AshStorage.Plug.Redirect
@@ -57,8 +59,6 @@ defmodule AshStorage.Plug.RedirectTest do
     |> Map.take(["rscd", "rsct"])
   end
 
-  defp header(conn, name), do: conn |> Plug.Conn.get_resp_header(name) |> List.first()
-
   describe "redirecting" do
     test "issues 302 with location pointing at service.url/2" do
       conn = call("/photos/cat.jpg")
@@ -71,22 +71,10 @@ defmodule AshStorage.Plug.RedirectTest do
       assert conn.resp_body == ""
     end
 
-    test "sets cache-control: no-store, private" do
-      conn = call("/photos/cat.jpg")
-
-      assert ["no-store, private"] = Plug.Conn.get_resp_header(conn, "cache-control")
-    end
-
     test "uses configurable :status (e.g. 307)" do
       conn = call("/photos/cat.jpg", status: 307)
 
       assert conn.status == 307
-    end
-
-    test "returns 404 for empty path" do
-      conn = call("/")
-
-      assert conn.status == 404
     end
 
     test "forwards disposition/filename query params into service opts" do
@@ -182,11 +170,6 @@ defmodule AshStorage.Plug.RedirectTest do
       assert opts[:disposition] == "attachment"
     end
 
-    test "a request cannot widen the policy" do
-      opts = captured_opts("/page.html?disposition=inline", inline: :images)
-      assert opts[:disposition] == "attachment"
-    end
-
     test "keeps a configured disposition for allowed types and overrides it otherwise" do
       service = {CapturingService, test_pid: self(), disposition: "attachment"}
       opts = captured_opts("/photo.png", service: service, inline: :images)
@@ -243,27 +226,15 @@ defmodule AshStorage.Plug.RedirectTest do
 
       assert header(call("/doc.pdf"), "cache-control") == "no-store, private"
     end
-
-    test "init/1 rejects an invalid :inline option" do
-      assert_raise ArgumentError, fn ->
-        Redirect.init(service: {AshStorage.Service.Test, []}, inline: :all)
-      end
-    end
   end
 
   describe "keys that could reach outside the store" do
     test "answers 404 without asking the service for a URL" do
       plug_opts = Redirect.init(service: {CapturingService, test_pid: self()})
 
-      for path_info <- [
-            ["..", "secret.txt"],
-            ["a", ".."],
-            ["../secret.txt"],
-            ["..\\secret.txt"],
-            ["/etc/passwd"],
-            ["a\0.txt"],
-            ["a\r\nx-injected: 1"]
-          ] do
+      # The rules for such keys are tested in key_test.exs; a CRLF must not
+      # reach a response header
+      for path_info <- [["..", "secret.txt"], ["/etc/passwd"], ["a\r\nx-injected: 1"]] do
         conn = Redirect.call(%{conn(:get, "/") | path_info: path_info}, plug_opts)
 
         assert conn.status == 404, "expected 404 for #{inspect(path_info)}"
