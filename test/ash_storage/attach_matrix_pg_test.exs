@@ -242,10 +242,21 @@ defmodule AshStorage.AttachMatrixPgTest do
 
           blob = Ash.get!(m.blob, blob.id, m.inspect)
           assert blob.pending_variants
-          assert blob.metadata["__pending_variants__"]["oban_upper"]["status"] == "pending"
+          pending = blob.metadata["__pending_variants__"]["oban_upper"]
+          assert pending["status"] == "pending"
+          assert pending["module"] == to_string(AshStorage.Test.UppercaseVariant)
           assert_enqueued(worker: worker(m, :run_pending_variants))
 
+          # before the job: the eager variant only
+          assert [eager] = Ash.load!(blob, :variants, m.inspect).variants
+          assert eager.variant_name == "eager_upper"
+          assert {:ok, "SHOUT"} = Store.download(eager.key, [])
+
           drain(m, :run_pending_variants)
+
+          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          refute blob.pending_variants
+          assert blob.metadata["__pending_variants__"]["oban_upper"]["status"] == "complete"
 
           variants = Ash.load!(blob, :variants, m.inspect).variants
           assert variant = Enum.find(variants, &(&1.variant_name == "oban_upper"))
@@ -330,6 +341,28 @@ defmodule AshStorage.AttachMatrixPgTest do
       end)
     end
 
+    test "P2. purge_<name> keeps a blob another record uses, and the last purge removes it", %{
+      m: m
+    } do
+      KnownGap.check(@gaps, {:purge, :keeps_shared_blob}, fn ->
+        post = post!(m)
+        other = post!(m)
+        {:ok, %{blob: shared}} = attach(m, :action, post, :cover_image, "shared", binary())
+        {:ok, _} = attach_blob(m, other, :cover_image, shared)
+
+        assert {:ok, [_]} = Operations.purge(post, :cover_image, m.caller)
+        assert {:ok, _} = Ash.get(m.blob, shared.id, m.inspect)
+        assert Store.exists?(shared.key)
+
+        assert Ash.load!(other, [cover_image: :blob], m.inspect).cover_image.blob.id ==
+                 shared.id
+
+        assert {:ok, [_]} = Operations.purge(other, :cover_image, m.caller)
+        assert {:error, _} = Ash.get(m.blob, shared.id, m.inspect)
+        refute Store.exists?(shared.key)
+      end)
+    end
+
     test "P3. a later after_action hook that fails after a purge keeps the rows and file", %{m: m} do
       KnownGap.check(@gaps, {:purge, :failed_hook_keeps_file}, fn ->
         post = post!(m)
@@ -370,6 +403,7 @@ defmodule AshStorage.AttachMatrixPgTest do
 
         marked = Ash.get!(m.blob, blob.id, m.inspect)
         assert marked.pending_purge
+        assert Store.exists?(blob.key)
 
         assert_enqueued(worker: worker(m, :purge_blob))
         drain(m, :purge_blob)

@@ -51,7 +51,7 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert blob.filename == "plain.txt"
           assert attachment.blob_id == blob.id
-          assert Store.exists?(blob.key)
+          assert {:ok, "hello"} = Store.download(blob.key, [])
           assert Ash.load!(record, [plain: :blob], m.inspect).plain.blob.id == blob.id
         end)
       end
@@ -129,6 +129,7 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert [attachment] = attachments(m, post, :plain)
           assert attachment.blob_id == new.id
+          assert {:ok, "new"} = Store.download(new.key, [])
           assert {:error, _} = Ash.get(m.blob, old.id, m.inspect)
           refute Store.exists?(old.key)
         end)
@@ -142,6 +143,9 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert Enum.sort([one.id, two.id]) ==
                    m |> attachments(post, :files) |> Enum.map(& &1.blob_id) |> Enum.sort()
+
+          assert Store.exists?(one.key)
+          assert Store.exists?(two.key)
         end)
       end
 
@@ -205,10 +209,12 @@ defmodule AshStorage.AttachMatrixTest do
   describe "through file_argument only" do
     test "2. a nil argument attaches nothing", %{m: m} do
       KnownGap.check(gaps(m), {:file_argument, :nil_argument}, fn ->
-        post =
-          Ash.create!(m.post, %{slug: slug(), doc: nil}, [action: :create_with_doc] ++ m.caller)
+        # given as nil, and left out
+        for input <- [%{slug: slug(), doc: nil}, %{slug: slug()}] do
+          post = Ash.create!(m.post, input, [action: :create_with_doc] ++ m.caller)
+          assert Ash.load!(post, :doc, m.inspect).doc == nil
+        end
 
-        assert Ash.load!(post, :doc, m.inspect).doc == nil
         assert Store.list_keys() == []
       end)
     end
@@ -232,20 +238,42 @@ defmodule AshStorage.AttachMatrixTest do
 
     test "25. a bulk create where some inputs have no file", %{m: m} do
       KnownGap.check(gaps(m), {:file_argument, :bulk_create}, fn ->
-        with_file = slug()
+        first = slug()
+        second = slug()
         without_file = slug()
 
         assert %Ash.BulkResult{status: :success, records: records} =
                  Ash.bulk_create(
-                   [%{slug: with_file, doc: upload(:doc, "one")}, %{slug: without_file}],
+                   [
+                     %{slug: first, doc: upload(:doc, "one")},
+                     %{slug: without_file},
+                     %{slug: second, doc: upload(:doc, "two")}
+                   ],
                    m.post,
                    :create_with_doc,
-                   [return_records?: true] ++ m.caller
+                   [return_records?: true, sorted?: true] ++ m.caller
                  )
 
-        records = Map.new(records, &{&1.slug, Ash.load!(&1, [doc: :blob], m.inspect)})
-        assert records[with_file].doc.blob.filename == "doc.txt"
+        assert Enum.map(records, & &1.slug) == [first, without_file, second]
+
+        records =
+          Map.new(records, &{&1.slug, Ash.load!(&1, [doc: [blob: :variants]], m.inspect)})
+
         assert records[without_file].doc == nil
+
+        # each record has the file it was given, and nothing else was stored
+        for {slug, content} <- [{first, "one"}, {second, "two"}] do
+          assert records[slug].doc.blob.filename == "doc.txt"
+          assert {:ok, ^content} = Store.download(records[slug].doc.blob.key, [])
+        end
+
+        stored =
+          for slug <- [first, second],
+              blob = records[slug].doc.blob,
+              key <- [blob.key | Enum.map(blob.variants, & &1.key)],
+              do: key
+
+        assert Enum.sort(Store.list_keys()) == Enum.sort(stored)
       end)
     end
   end
@@ -253,14 +281,12 @@ defmodule AshStorage.AttachMatrixTest do
   describe "through direct_upload only" do
     test "2. a nil argument attaches nothing", %{m: m} do
       KnownGap.check(gaps(m), {:direct_upload, :nil_argument}, fn ->
-        post =
-          Ash.create!(
-            m.post,
-            %{slug: slug(), doc_blob_id: nil},
-            [action: :create_with_doc_blob] ++ m.caller
-          )
+        # given as nil, and left out
+        for input <- [%{slug: slug(), doc_blob_id: nil}, %{slug: slug()}] do
+          post = Ash.create!(m.post, input, [action: :create_with_doc_blob] ++ m.caller)
+          assert Ash.load!(post, :doc, m.inspect).doc == nil
+        end
 
-        assert Ash.load!(post, :doc, m.inspect).doc == nil
         assert Store.list_keys() == []
       end)
     end
@@ -295,6 +321,7 @@ defmodule AshStorage.AttachMatrixTest do
         assert {:ok, _} = attach_blob(m, post, :plain, blob)
         assert [attachment] = attachments(m, post, :plain)
         assert attachment.blob_id == blob.id
+        assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
       end)
     end
 
@@ -304,11 +331,13 @@ defmodule AshStorage.AttachMatrixTest do
         [variant] = Ash.load!(source, :variants, m.inspect).variants
 
         post = post!(m)
-        assert {:error, _} = attach_blob(m, post, :plain, variant)
+        assert {:error, error} = attach_blob(m, post, :plain, variant)
+        assert Exception.message(error) =~ "blob_not_found"
 
         marked = direct_upload!(m, :plain, "marked")
         marked = Ash.Seed.update!(marked, %{pending_purge: true})
-        assert {:error, _} = attach_blob(m, post, :plain, marked)
+        assert {:error, error} = attach_blob(m, post, :plain, marked)
+        assert Exception.message(error) =~ "blob_not_found"
 
         assert attachments(m, post, :plain) == []
       end)
@@ -356,6 +385,7 @@ defmodule AshStorage.AttachMatrixTest do
         assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
         refute Store.exists?(blob.key)
         refute Store.exists?(variant.key)
+        assert Store.list_keys() == []
       end)
     end
 
@@ -387,7 +417,10 @@ defmodule AshStorage.AttachMatrixTest do
 
         log = capture_log(fn -> assert {:ok, [_]} = Operations.purge(post, :plain, m.caller) end)
 
-        assert log =~ blob.key
+        # one warning for the file, naming the service; the file is still there
+        assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ blob.key))
+        assert line =~ "FailingDeleteService"
+        assert Store.exists?(blob.key)
         assert attachments(m, post, :plain) == []
         assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
       end)
@@ -481,6 +514,7 @@ defmodule AshStorage.AttachMatrixTest do
         )
         |> Ash.update()
         |> entry_result(name)
+        |> reports_prepared(blob)
     end
   end
 
@@ -552,7 +586,16 @@ defmodule AshStorage.AttachMatrixTest do
     )
     |> Ash.create()
     |> entry_result(:doc)
+    |> reports_prepared(blob)
   end
+
+  # A direct upload attaches the blob that was prepared, not another one
+  defp reports_prepared({:ok, %{blob: reported}} = result, prepared) do
+    assert reported.id == prepared.id
+    result
+  end
+
+  defp reports_prepared(error, _prepared), do: error
 
   # Reads the rows directly: loading a has_one relationship hides duplicates.
   defp attachments(m, post, name) do
