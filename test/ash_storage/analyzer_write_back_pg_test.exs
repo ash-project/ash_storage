@@ -3,7 +3,6 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   # with policies, and the write's failure recorded atomically next to other
   # analyzers' entries.
   use AshStorage.RepoCase, async: false
-  use Oban.Testing, repo: AshStorage.TestRepo
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store

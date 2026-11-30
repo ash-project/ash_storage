@@ -1,6 +1,5 @@
 defmodule AshStorage.AnalyzerObanTest do
   use AshStorage.RepoCase, async: false
-  use Oban.Testing, repo: AshStorage.TestRepo
 
   @moduletag :oban
 

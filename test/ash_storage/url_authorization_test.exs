@@ -435,7 +435,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   end
 
   test "the attachment resource's url follows the blob's read policy" do
-    post = post_with_files!("doc.txt")
+    post_with_files!("doc.txt")
 
     assert [attachment, _] = Ash.read!(Attachment, actor: @owner, load: :url)
     assert url?(attachment.url)

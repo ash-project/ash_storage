@@ -16,6 +16,4 @@ config :ash_storage,
 
 config :ash_storage, :oban,
   testing: :manual,
-  repo: AshStorage.TestRepo,
-  plugins: [{Oban.Plugins.Cron, []}],
-  queues: [ash_storage_purge_blob: 1]
+  repo: AshStorage.TestRepo

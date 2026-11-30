@@ -1,6 +1,5 @@
 defmodule AshStorage.ObanIntegrationTest do
   use AshStorage.RepoCase, async: false
-  use Oban.Testing, repo: AshStorage.TestRepo
 
   import ExUnit.CaptureLog
 

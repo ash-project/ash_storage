@@ -8,10 +8,6 @@ defmodule AshStorage.Test.IntegerPost do
     private? true
   end
 
-  actions do
-    defaults [:read, :destroy, create: []]
-  end
-
   attributes do
     integer_primary_key :id
   end

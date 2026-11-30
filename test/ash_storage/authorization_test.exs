@@ -5,7 +5,7 @@ defmodule AshStorage.AuthorizationTest do
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
-  alias AshStorage.Test.{Matrix, MatrixConfig}
+  alias AshStorage.Test.MatrixConfig
 
   @actor %{id: "user-1"}
 

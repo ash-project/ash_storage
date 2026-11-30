@@ -2,7 +2,6 @@ defmodule AshStorage.AuthorizationGuideTest do
   # The code of the "Authorization and multitenancy" guide, compiled from the
   # guide itself and exercised, so its recommendations are known to work.
   use AshStorage.RepoCase, async: false
-  use Oban.Testing, repo: AshStorage.TestRepo
 
   require Ash.Query
 
