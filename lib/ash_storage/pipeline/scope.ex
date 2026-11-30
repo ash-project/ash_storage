@@ -32,9 +32,18 @@ defmodule AshStorage.Pipeline.Scope do
     }
   end
 
-  @doc "The scope of a direct call that takes Ash options."
+  @doc """
+  The scope of a direct call that takes Ash options. A `:scope` is expanded
+  with `Ash.Scope.to_opts/2`.
+  """
   @spec from_opts(keyword()) :: t()
   def from_opts(opts) do
+    opts =
+      case Keyword.pop(opts, :scope) do
+        {nil, opts} -> opts
+        {scope, opts} -> apply_scope(scope, opts)
+      end
+
     %__MODULE__{
       actor: opts[:actor],
       tenant: opts[:tenant],
@@ -44,22 +53,74 @@ defmodule AshStorage.Pipeline.Scope do
     }
   end
 
+  # As Ash does for `scope:` on its own functions: explicit options win over
+  # the scope's, and the two contexts are merged, explicit keys winning
+  defp apply_scope(scope, opts) do
+    scope_opts = Ash.Scope.to_opts(scope)
+    merged = Keyword.merge(scope_opts, opts)
+
+    if Keyword.has_key?(scope_opts, :context) and Keyword.has_key?(opts, :context) do
+      Keyword.put(merged, :context, deep_merge(scope_opts[:context], opts[:context]))
+    else
+      merged
+    end
+  end
+
+  # A `nil` context keeps the other. Below that: an empty map keeps the other
+  # side, plain maps merge key by key, and anything else, a struct or `nil`
+  # included, is taken whole from the right.
+  defp deep_merge(left, nil), do: left
+  defp deep_merge(nil, right), do: right
+  defp deep_merge(left, right), do: merge_values(left, right)
+
+  defp merge_values(left, right) when left == %{}, do: right
+  defp merge_values(left, right) when right == %{}, do: left
+
+  defp merge_values(left, right)
+       when is_map(left) and is_map(right) and not is_struct(left) and not is_struct(right) do
+    Map.merge(left, right, fn _key, l, r -> merge_values(l, r) end)
+  end
+
+  defp merge_values(_left, right), do: right
+
   @doc "Sets the tenant when the scope has none."
   @spec put_new_tenant(t(), term()) :: t()
   def put_new_tenant(%__MODULE__{tenant: nil} = scope, tenant), do: %{scope | tenant: tenant}
   def put_new_tenant(%__MODULE__{} = scope, _tenant), do: scope
 
   @doc """
-  Options for `Ash.read/2`, `Ash.create/3` and the like. `actor` and `tenant`
-  are always present; the other fields only when set.
+  Options for `Ash.read/2`, `Ash.create/3` and the like. `actor`, `tenant`
+  and `context` are always present; `authorize?` and `tracer` only when set.
+  The context marks the call as the library's own (see `context/1`).
   """
   @spec to_opts(t(), keyword()) :: keyword()
   def to_opts(%__MODULE__{} = scope, extra \\ []) do
-    [actor: scope.actor, tenant: scope.tenant]
+    [actor: scope.actor, tenant: scope.tenant, context: context(scope)]
     |> put_set(:authorize?, scope.authorize?)
     |> put_set(:tracer, scope.tracer)
-    |> put_set(:context, scope.context)
     |> Keyword.merge(extra)
+  end
+
+  @doc """
+  The context of every call the library makes for itself: the caller's shared
+  context, and the private marker `AshStorage.Checks.AshStorageInteraction`
+  matches. Ash passes only shared context on to nested calls, so the marker
+  does not reach what an action on a blob or attachment resource calls in turn.
+  """
+  @spec context(t()) :: map()
+  def context(%__MODULE__{context: context}) do
+    context = context || %{}
+    Map.put(context, :private, Map.put(context[:private] || %{}, :ash_storage?, true))
+  end
+
+  @doc """
+  A query for a relationship the library loads for itself. A relationship load
+  does not take on the context of the record or query it hangs from, so it is
+  marked here.
+  """
+  @spec related(t(), Ash.Resource.t()) :: Ash.Query.t()
+  def related(%__MODULE__{} = scope, resource) do
+    resource |> Ash.Query.new() |> Ash.Query.set_context(context(scope))
   end
 
   defp put_set(opts, _key, nil), do: opts

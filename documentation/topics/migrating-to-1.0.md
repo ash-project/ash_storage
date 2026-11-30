@@ -290,7 +290,8 @@ removes the old file the same way `purge_<name>` does.
   foreign keys the variant rows and files were left behind.
 - `purge_<name>`, a replacement and the `dependent` option remove a blob only
   when no other attachment row references it. The `:purge_blob` action does
-  not check: it removes the blob it is given.
+  not check: it removes the blob it is given. The check counts every row in
+  the caller's tenant, also rows the caller's read policies would hide.
 - `purge_<name>` and a replacement delete the files after the transaction
   commits, as the `dependent` option already did. A failure later in the same
   action no longer leaves rows that point at deleted files. Inside a
@@ -521,3 +522,76 @@ The hook returns the record from the attach result, so the analyzers'
 `write_attributes` are on what the caller gets back. The attach runs inside
 the outer action's transaction, so a file it replaces is deleted before that
 transaction commits.
+
+## `scope:` on `AshStorage.Operations`
+
+What changed: the functions of `AshStorage.Operations` that take options
+accept `scope:`, a value implementing `Ash.Scope.ToOpts`, as Ash's 
+functions do. It supplies the actor, tenant, `authorize?`, tracer and context;
+options given explicitly win over the scope's. `attach/4`, `detach/3`,
+`detach_all/3` and `purge/3` already passed it to the host action;
+`prepare_direct_upload/3`, `download/2`, `stream_download/2` and
+`run_analyzer/3` now read it too. A context given explicitly is merged with
+the scope's, its keys winning, as Ash does.
+
+AshStorage now requires Ash 3.5.27 or later. `Ash.Scope` exists from 3.5.13,
+and from 3.5.27 Ash's handling of `scope:` merges the scope's context
+with the caller's, which the functions that hand `scope:` on to Ash rely on.
+
+Who this affects: applications on Ash 3.5.0 to 3.5.26, which have to update
+Ash. Nothing else changes for code that works today.
+
+What to do: update Ash to 3.5.27 or later if you are on an older 3.5. Pass
+`scope:` instead of `actor:` and `tenant:` if you prefer.
+
+## Policies on blob and attachment resources
+
+What changed: the calls AshStorage makes for itself still carry the caller's
+actor, tenant and `authorize?`, and now also the private context
+`%{ash_storage?: true}`. They are its calls to blob and attachment rows:
+storing, analyzing, linking, replacing and purging a file, generating
+variants, and the background jobs. Two more carry it:
+
+- an analyzer job that writes its `write_attributes` reads and updates the
+  host record as a marked call;
+- a read that generates a variant on demand, for its URL, creates that
+  variant's blob as a marked call, for whoever reads the host record.
+
+The marker is never on the caller's call to a host action, such as
+`attach_<name>`. The new policy check `AshStorage.Checks.AshStorageInteraction`
+matches it, so a blob or attachment resource can allow the library's calls
+with a bypass and deny everything else:
+
+```elixir
+policies do
+  bypass AshStorage.Checks.AshStorageInteraction do
+    authorize_if always()
+  end
+end
+```
+
+Who this affects: nobody who does not use the check. The marker is in the
+private context, which a policy only sees when it asks for it, and Ash does not
+pass private context on to nested calls.
+
+What to do: nothing. To lock the blob and attachment resources down to the
+library, add the bypass. A host resource that adds it allows the analyzer
+job's write-back too.
+
+## `prepare_direct_upload/3` creates its blob as one of the library's calls
+
+What changed: `AshStorage.Operations.prepare_direct_upload/3` creates the blob
+with the caller's actor, tenant, `authorize?`, tracer and context (directly or
+through `scope:`) and the private marker above, like the library's other
+calls. Before, it passed the caller's other options to the blob's `:create`
+action as they were.
+
+Who this affects: applications whose blob resource has the
+`AshStorage.Checks.AshStorageInteraction` bypass. With it, the blob
+resource's `:create` policies no longer decide who may start a direct upload.
+Without the bypass nothing changes. Other Ash options, such as `load:` or
+`domain:`, are no longer passed to the blob's create action.
+
+What to do: authorize the caller before you call
+`prepare_direct_upload/3`. The function has no host record and no host action
+to do it.

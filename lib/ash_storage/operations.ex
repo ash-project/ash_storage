@@ -40,6 +40,10 @@ defmodule AshStorage.Operations do
   - `:metadata` - additional metadata map
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
   """
   def attach(record, attachment_name, io, opts \\ []) do
     {arg_opts, action_opts} = Keyword.split(opts, [:filename, :content_type, :metadata])
@@ -79,6 +83,11 @@ defmodule AshStorage.Operations do
   When the key breaks the rules in `AshStorage.Key`, the result is
   `{:error, {:invalid_storage_key, reason, key}}` and no blob is created.
 
+  There is no host record and no host action to authorize the upload, so the
+  blob is created as one of the library's own calls, which
+  `AshStorage.Checks.AshStorageInteraction` matches. Authorize the caller
+  before you call this function.
+
   ## Options
 
   - `:filename` - (required) the original filename
@@ -88,12 +97,17 @@ defmodule AshStorage.Operations do
   - `:metadata` - additional metadata map
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
   """
   def prepare_direct_upload(resource, attachment_name, opts \\ []) do
+    scope = Scope.from_opts(opts)
+
     with {:ok, target} <- resolve_for_direct_upload(resource, attachment_name),
-         {:ok, {service_mod, ctx}} <- Target.service_context(target, Scope.from_opts(opts)) do
-      {arg_opts, action_opts} =
-        Keyword.split(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])
+         {:ok, {service_mod, ctx}} <- Target.service_context(target, scope) do
+      arg_opts = Keyword.take(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])
 
       filename = Keyword.fetch!(arg_opts, :filename)
       content_type = Keyword.get(arg_opts, :content_type, "application/octet-stream")
@@ -115,7 +129,9 @@ defmodule AshStorage.Operations do
                  service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
                  metadata: metadata
                },
-               Keyword.merge(action_opts, action: :create)
+               # No host action authorizes this, so the blob is created as one
+               # of the library's own calls; the caller authorizes beforehand
+               Scope.to_opts(scope, action: :create)
              ),
            {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do
         {:ok, Map.put(upload_info, :blob, blob)}
@@ -139,6 +155,12 @@ defmodule AshStorage.Operations do
   ## Options
 
   - `:blob_id` - (required for `has_many_attached`) which attachment to detach
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
   """
   def detach(record, attachment_name, opts \\ []) do
     {arg_opts, action_opts} = Keyword.split(opts, [:blob_id])
@@ -161,6 +183,15 @@ defmodule AshStorage.Operations do
   Detach all attachments for a given name from a record.
 
   Calls the `:detach_<name>` action with `all: true`.
+
+  ## Options
+
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
   """
   def detach_all(record, attachment_name, opts \\ []) do
     args = %{all: true}
@@ -188,6 +219,10 @@ defmodule AshStorage.Operations do
   - `:all` - purge all attachments for this name (default: `false`)
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
   """
   def purge(record, attachment_name, opts \\ []) do
     {arg_opts, action_opts} = Keyword.split(opts, [:blob_id, :all])
@@ -228,6 +263,8 @@ defmodule AshStorage.Operations do
   ## Options
   - `:actor` - the current actor
   - `:tenant` - the current tenant
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
   """
   def download(blob, opts \\ []) do
     ctx =
@@ -260,6 +297,8 @@ defmodule AshStorage.Operations do
   ## Options
   - `:actor` - the current actor
   - `:tenant` - the current tenant
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
   """
   def stream_download(blob, opts \\ []) do
     ctx = Target.blob_context(blob, Scope.from_opts(opts))
@@ -300,6 +339,17 @@ defmodule AshStorage.Operations do
 
   When `write_attributes` is configured on the analyzer, it finds the parent record
   via stored target info and writes the mapped values.
+
+  ## Options
+
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+
+  Without a tenant, the tenant recorded on the analyzer's entry is used.
   """
   def run_analyzer(blob, analyzer_module, opts \\ []) do
     AshStorage.Pipeline.Analysis.run_pending(blob, analyzer_module, opts)
