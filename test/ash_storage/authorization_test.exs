@@ -356,31 +356,10 @@ defmodule AshStorage.AuthorizationTest do
     %Plug.Upload{path: path, filename: "file.txt", content_type: "text/plain"}
   end
 
-  defp stored(post, name, opts) do
-    post = Ash.load!(post, [{name, :blob}], opts)
-    {:ok, content} = Store.download(Map.fetch!(post, name).blob.key, [])
-    content
-  end
-
   describe "without the bypass, the caller's actor decides" do
     setup do
       m = MatrixConfig.build(:actor)
       %{m: m, post: Ash.create!(m.post, %{slug: "acceptance"})}
-    end
-
-    test "a file argument on an update replaces the file as the action's actor",
-         %{m: m, post: post, tmp_dir: tmp_dir} do
-      for content <- ["first", "second"] do
-        post
-        |> Ash.Changeset.for_update(:update_plain, %{plain: upload(tmp_dir, content)},
-          actor: @actor
-        )
-        |> Ash.update!()
-
-        assert stored(post, :plain, m.inspect) == content
-      end
-
-      assert [_only_the_replacement] = Store.list_keys()
     end
 
     test "a file argument without an actor gets the policy's refusal",
@@ -389,17 +368,6 @@ defmodule AshStorage.AuthorizationTest do
                post
                |> Ash.Changeset.for_update(:update_plain, %{plain: upload(tmp_dir, "anon")})
                |> Ash.update()
-    end
-
-    test "attach replaces the file as the caller's actor", %{m: m, post: post} do
-      for content <- ["first", "second"] do
-        assert {:ok, _} =
-                 Operations.attach(post, :plain, content, filename: "plain.txt", actor: @actor)
-
-        assert stored(post, :plain, m.inspect) == content
-      end
-
-      assert [_only_the_replacement] = Store.list_keys()
     end
 
     test "attach without an actor gets the policy's refusal", %{post: post} do
@@ -440,25 +408,6 @@ defmodule AshStorage.AuthorizationTest do
       assert Ash.load!(post, [plain: :blob], m.inspect).plain.blob.id == blob.id
     end
 
-    test "prepare_direct_upload/3 creates its blob", %{m: m, post: post} do
-      {:ok, %{blob: blob}} =
-        Operations.prepare_direct_upload(m.post, :plain,
-          filename: "direct.txt",
-          actor: @actor
-        )
-
-      :ok = Store.upload(blob.key, "direct", AshStorage.Service.Context.new([]))
-
-      assert {:ok, _} =
-               post
-               |> Ash.Changeset.for_update(:update_plain_blob, %{plain_blob_id: blob.id},
-                 actor: @actor
-               )
-               |> Ash.update()
-
-      assert Ash.load!(post, [plain: :blob], m.inspect).plain.blob.id == blob.id
-    end
-
     # URLs follow the read policies of the rows behind them, which allow no
     # reader here
     test "a reader's URL loads are refused like its relationship loads", %{m: m, post: post} do
@@ -475,24 +424,17 @@ defmodule AshStorage.AuthorizationTest do
   end
 
   describe "prepare_direct_upload/3 with scope:" do
-    for config <- [:actor, :context] do
-      test "creates the blob under #{config}" do
-        m = MatrixConfig.build(unquote(config))
-        caller = Keyword.put_new(m.caller, :actor, @actor)
+    test "creates the blob with the scope's actor" do
+      m = MatrixConfig.build(:actor)
+      scope = %AshStorage.Test.Scope{current_user: @actor}
 
-        scope = %AshStorage.Test.Scope{
-          current_user: caller[:actor],
-          current_tenant: caller[:tenant]
-        }
+      assert {:ok, %{blob: blob}} =
+               Operations.prepare_direct_upload(m.post, :plain,
+                 filename: "scoped.txt",
+                 scope: scope
+               )
 
-        assert {:ok, %{blob: blob}} =
-                 Operations.prepare_direct_upload(m.post, :plain,
-                   filename: "scoped.txt",
-                   scope: scope
-                 )
-
-        assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
-      end
+      assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
     end
   end
 

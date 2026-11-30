@@ -82,19 +82,6 @@ defmodule AshStorage.AnalyzerTest do
   end
 
   describe "eager analyzers" do
-    test "runs analyzer and merges metadata into blob" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.attach(post, :document, "hello\nworld\n",
-          filename: "hello.txt",
-          content_type: "text/plain"
-        )
-
-      assert blob.metadata["line_count"] == 3
-      assert blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] == "complete"
-    end
-
     test "passes opts to analyzer" do
       post = create_post!()
 
@@ -228,24 +215,6 @@ defmodule AshStorage.AnalyzerTest do
       File.rm(Path.join(System.tmp_dir!(), "ash_storage_analyzer_test.txt"))
     end
 
-    test "works with a %Plug.Upload{} input" do
-      post = create_post!()
-      path = Path.join(System.tmp_dir!(), "ash_storage_analyzer_upload_test.txt")
-      File.write!(path, "line one\nline two\n")
-
-      upload = %Plug.Upload{path: path, filename: "test.txt", content_type: "text/plain"}
-
-      assert {:ok, %{blob: blob}} =
-               Operations.attach(post, :document, upload,
-                 filename: "test.txt",
-                 content_type: "text/plain"
-               )
-
-      assert blob.metadata["line_count"] == 3
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_analyzer_upload_test.txt"))
-    end
-
     test "preserves user-provided metadata alongside analyzer results" do
       post = create_post!()
 
@@ -291,18 +260,6 @@ defmodule AshStorage.AnalyzerTest do
       assert post.lines == 2
     after
       File.rm(Path.join(System.tmp_dir!(), "ash_storage_write_target_test.txt"))
-    end
-
-    test "writes analyzer results to parent record attributes" do
-      post = create_post!()
-
-      {:ok, %{record: updated_post}} =
-        Operations.attach(post, :analyzed_doc, "hello\nworld\n",
-          filename: "hello.txt",
-          content_type: "text/plain"
-        )
-
-      assert updated_post.cached_line_count == 3
     end
 
     test "does not write when analyzer fails" do

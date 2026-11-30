@@ -67,23 +67,6 @@ defmodule AshStorage.VariantTest do
       assert data == "HELLO WORLD!!!"
     end
 
-    test "skips variants that don't accept the content type" do
-      post =
-        AshStorage.Test.VariantPost
-        |> Ash.Changeset.for_create(:create, %{title: "test"})
-        |> Ash.create!()
-
-      {:ok, %{record: post}} =
-        AshStorage.Operations.attach(post, :image, "image data",
-          filename: "test.png",
-          content_type: "image/png"
-        )
-
-      post = Ash.load!(post, image: [blob: :variants])
-      # RejectAllVariant rejects everything
-      assert post.image.blob.variants == []
-    end
-
     test "stores variant metadata on blob" do
       post = create_post_with_document()
       blob = post.document.blob

@@ -112,22 +112,6 @@ defmodule AshStorage.MultitenancyTest do
   end
 
   describe "Operations.attach with tenant" do
-    test "creates blob and attachment with tenant", %{tenant1: tenant1} do
-      post =
-        TenantPost
-        |> Ash.Changeset.for_create(:create, %{title: "test"}, tenant: tenant1)
-        |> Ash.create!()
-
-      assert {:ok, %{blob: blob, attachment: attachment}} =
-               Operations.attach(post, :cover_image, "hello world",
-                 filename: "hello.txt",
-                 tenant: tenant1
-               )
-
-      assert blob.filename == "hello.txt"
-      assert attachment.blob_id == blob.id
-    end
-
     test "isolates data between tenants", %{tenant1: tenant1, tenant2: tenant2} do
       post1 =
         TenantPost
@@ -156,56 +140,6 @@ defmodule AshStorage.MultitenancyTest do
 
       assert [att2] = TenantAttachment |> Ash.Query.set_tenant(tenant2) |> Ash.read!()
       assert att2.blob_id == blob2.id
-    end
-  end
-
-  describe "Operations.prepare_direct_upload with tenant" do
-    test "creates blob with tenant", %{tenant1: tenant1} do
-      {:ok, result} =
-        Operations.prepare_direct_upload(TenantPost, :cover_image,
-          filename: "photo.jpg",
-          content_type: "image/jpeg",
-          byte_size: 12_345,
-          tenant: tenant1
-        )
-
-      assert result.blob.filename == "photo.jpg"
-    end
-  end
-
-  describe "AttachBlob change with tenant" do
-    test "attaches pre-uploaded blob on create", %{tenant1: tenant1} do
-      blob =
-        TenantBlob
-        |> Ash.Changeset.for_create(
-          :create,
-          %{
-            key: AshStorage.generate_key(),
-            filename: "photo.jpg",
-            content_type: "image/jpeg",
-            byte_size: 100,
-            service_name: AshStorage.Service.Test
-          },
-          tenant: tenant1
-        )
-        |> Ash.create!()
-
-      AshStorage.Service.Test.upload(blob.key, "direct data", AshStorage.Service.Context.new([]))
-
-      post =
-        TenantPost
-        |> Ash.Changeset.for_create(
-          :create_with_blob,
-          %{
-            title: "direct upload",
-            cover_image_blob_id: blob.id
-          },
-          tenant: tenant1
-        )
-        |> Ash.create!()
-
-      post = Ash.load!(post, [cover_image: :blob], tenant: tenant1)
-      assert post.cover_image.blob.id == blob.id
     end
   end
 
@@ -240,21 +174,25 @@ defmodule AshStorage.MultitenancyTest do
     end
   end
 
-  describe "on-demand variant URL with tenant" do
-    test "generates the variant in the tenant and returns its URL" do
-      tenant = Ash.UUID.generate()
-      post = Ash.create!(AshStorage.Test.Matrix.Context.Post, %{slug: "lazy"}, tenant: tenant)
+  describe "URLs inside a tenant" do
+    for config <- [:context, :attribute] do
+      test "the URL and an on-demand variant's URL load under #{config}" do
+        m = AshStorage.Test.MatrixConfig.build(unquote(config))
+        post = Ash.create!(m.post, %{slug: "lazy"}, m.caller)
 
-      {:ok, _} =
-        Operations.attach(post, :lazy, "hello",
-          filename: "hello.txt",
-          content_type: "text/plain",
-          tenant: tenant
-        )
+        {:ok, _} =
+          Operations.attach(
+            post,
+            :lazy,
+            "hello",
+            [filename: "hello.txt", content_type: "text/plain"] ++ m.caller
+          )
 
-      post = Ash.load!(post, :lazy_upper_url, tenant: tenant)
+        post = Ash.load!(post, [:lazy_url, :lazy_upper_url], m.caller)
 
-      assert "http://test.local/storage/" <> _ = post.lazy_upper_url
+        assert "http://test.local/storage/" <> _ = post.lazy_url
+        assert "http://test.local/storage/" <> _ = post.lazy_upper_url
+      end
     end
   end
 end

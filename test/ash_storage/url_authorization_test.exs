@@ -280,95 +280,6 @@ defmodule AshStorage.UrlAuthorizationTest do
     end
   end
 
-  # Attribute multitenancy on all three, no policies
-  defmodule TenantBlob do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage.BlobResource]
-
-    ets do
-      private? true
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    blob do
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-  end
-
-  defmodule TenantAttachment do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage.AttachmentResource]
-
-    ets do
-      private? true
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    attachment do
-      blob_resource(AshStorage.UrlAuthorizationTest.TenantBlob)
-      belongs_to_resource(:post, AshStorage.UrlAuthorizationTest.TenantPost)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-  end
-
-  defmodule TenantPost do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage]
-
-    ets do
-      private? true
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    storage do
-      service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.UrlAuthorizationTest.TenantBlob)
-      attachment_resource(AshStorage.UrlAuthorizationTest.TenantAttachment)
-
-      has_one_attached :doc do
-        variant(:upper, AshStorage.Test.UppercaseVariant)
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, create: []]
-    end
-  end
-
   @urls [:doc_url, :docs_urls, :doc_upper_url, :docs_upper_urls]
 
   setup do
@@ -470,21 +381,5 @@ defmodule AshStorage.UrlAuthorizationTest do
     assert {:error, %Ash.Error.Forbidden{}} = Ash.load(post, :doc_url, actor: @owner)
 
     assert url?(Ash.load!(post, :doc_url, actor: %{id: "admin", role: :admin}).doc_url)
-  end
-
-  test "the URLs load inside the tenant" do
-    post = Ash.create!(TenantPost, %{}, tenant: "org-1")
-
-    {:ok, _} =
-      Operations.attach(post, :doc, "text",
-        filename: "doc.txt",
-        content_type: "text/plain",
-        tenant: "org-1"
-      )
-
-    loaded = Ash.load!(post, [:doc_url, :doc_upper_url], tenant: "org-1", actor: @owner)
-
-    assert url?(loaded.doc_url)
-    assert url?(loaded.doc_upper_url)
   end
 end

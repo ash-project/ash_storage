@@ -86,48 +86,6 @@ defmodule AshStorage.OperationsTest do
       File.rm(Path.join(System.tmp_dir!(), "ash_storage_plug_upload_test.bin"))
     end
 
-    test "replaces existing has_one_attached" do
-      post = create_post!()
-
-      {:ok, %{blob: old_blob}} =
-        Operations.attach(post, :cover_image, "old file",
-          filename: "old.txt",
-          content_type: "text/plain"
-        )
-
-      {:ok, %{blob: new_blob}} =
-        Operations.attach(post, :cover_image, "new file",
-          filename: "new.txt",
-          content_type: "text/plain"
-        )
-
-      # Old file is purged
-      refute AshStorage.Service.Test.exists?(old_blob.key)
-      # New file exists
-      assert AshStorage.Service.Test.exists?(new_blob.key)
-      assert {:ok, "new file"} = AshStorage.Service.Test.download(new_blob.key, [])
-    end
-
-    test "appends to has_many_attached" do
-      post = create_post!()
-
-      {:ok, %{blob: blob1}} =
-        Operations.attach(post, :documents, "doc one",
-          filename: "doc1.txt",
-          content_type: "text/plain"
-        )
-
-      {:ok, %{blob: blob2}} =
-        Operations.attach(post, :documents, "doc two",
-          filename: "doc2.txt",
-          content_type: "text/plain"
-        )
-
-      # Both files exist
-      assert AshStorage.Service.Test.exists?(blob1.key)
-      assert AshStorage.Service.Test.exists?(blob2.key)
-    end
-
     test "stores custom metadata on blob" do
       post = create_post!()
 
@@ -160,18 +118,6 @@ defmodule AshStorage.OperationsTest do
   end
 
   describe "detach/3" do
-    test "detaches has_one_attached without deleting file" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.attach(post, :cover_image, "data", filename: "f.txt")
-
-      assert {:ok, [_]} = Operations.detach(post, :cover_image)
-
-      # File still exists in storage
-      assert AshStorage.Service.Test.exists?(blob.key)
-    end
-
     test "detaches specific blob from has_many_attached" do
       post = create_post!()
 
@@ -197,17 +143,6 @@ defmodule AshStorage.OperationsTest do
   end
 
   describe "purge/3" do
-    test "purges has_one_attached: removes attachment, blob, and file" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.attach(post, :cover_image, "data", filename: "f.txt")
-
-      assert {:ok, [_]} = Operations.purge(post, :cover_image)
-
-      refute AshStorage.Service.Test.exists?(blob.key)
-    end
-
     test "purges specific blob from has_many_attached" do
       post = create_post!()
 

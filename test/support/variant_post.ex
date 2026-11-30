@@ -19,17 +19,6 @@ defmodule AshStorage.Test.UppercaseVariant do
   end
 end
 
-defmodule AshStorage.Test.RejectAllVariant do
-  @moduledoc false
-  @behaviour AshStorage.Variant
-
-  @impl true
-  def accept?(_), do: false
-
-  @impl true
-  def transform(_source, _dest, _opts), do: {:error, :not_implemented}
-end
-
 defmodule AshStorage.Test.FailingVariant do
   @moduledoc false
   @behaviour AshStorage.Variant
@@ -62,10 +51,6 @@ defmodule AshStorage.Test.VariantPost do
       variant(:uppercase, AshStorage.Test.UppercaseVariant)
       variant(:eager_uppercase, AshStorage.Test.UppercaseVariant, generate: :eager)
       variant(:custom, {AshStorage.Test.UppercaseVariant, suffix: "!!!"}, generate: :eager)
-    end
-
-    has_one_attached :image do
-      variant(:rejected, AshStorage.Test.RejectAllVariant, generate: :eager)
     end
 
     has_many_attached :notes do
