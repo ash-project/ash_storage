@@ -1,10 +1,5 @@
 defmodule AshStorage.UrlTest do
-  use ExUnit.Case, async: false
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
+  use AshStorage.StorageCase, async: false
 
   defp create_post!(title \\ "test post") do
     AshStorage.Test.Post

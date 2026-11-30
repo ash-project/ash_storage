@@ -1,12 +1,9 @@
 defmodule AshStorage.OperationsTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   alias AshStorage.Operations
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp create_post!(title \\ "test post") do
     AshStorage.Test.Post
@@ -40,7 +37,7 @@ defmodule AshStorage.OperationsTest do
 
     test "accepts Ash.Type.File" do
       post = create_post!()
-      path = Path.join(System.tmp_dir!(), "ash_storage_test_file.txt")
+      path = tmp_path("ash_storage_test_file.txt")
       File.write!(path, "file type data")
 
       file = Ash.Type.File.from_path(path)
@@ -53,8 +50,6 @@ defmodule AshStorage.OperationsTest do
 
       assert blob.filename == "from_file_type.txt"
       assert {:ok, "file type data"} = AshStorage.Service.Test.download(blob.key, [])
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_test_file.txt"))
     end
 
     test "accepts %Plug.Upload{} and uploads the file bytes (not the path string)" do
@@ -62,7 +57,7 @@ defmodule AshStorage.OperationsTest do
       # `:path` was a binary that matched the generic `is_binary/1` clause
       # and the literal path string was uploaded as the blob body.
       post = create_post!()
-      path = Path.join(System.tmp_dir!(), "ash_storage_plug_upload_test.bin")
+      path = tmp_path("ash_storage_plug_upload_test.bin")
       contents = "actual file bytes via Plug.Upload"
       File.write!(path, contents)
 
@@ -82,8 +77,6 @@ defmodule AshStorage.OperationsTest do
       # most economical proof — a regression would store the ~50-char path.
       assert blob.byte_size == byte_size(contents)
       assert {:ok, ^contents} = AshStorage.Service.Test.download(blob.key, [])
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_plug_upload_test.bin"))
     end
 
     test "stores custom metadata on blob" do

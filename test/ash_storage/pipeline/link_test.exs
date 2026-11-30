@@ -1,12 +1,11 @@
 defmodule AshStorage.Pipeline.LinkTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Pipeline
   alias AshStorage.Pipeline.{Scope, Source}
   alias AshStorage.Test.{Blob, Post}
 
   setup do
-    AshStorage.Service.Test.reset!()
     %{post: Ash.create!(Post, %{title: "link"})}
   end
 

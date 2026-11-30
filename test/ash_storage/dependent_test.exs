@@ -1,22 +1,13 @@
 defmodule AshStorage.DependentTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   # A host whose destroy only marks the record
   defmodule SoftPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.DependentTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -46,11 +37,6 @@ defmodule AshStorage.DependentTest do
         change set_attribute(:archived?, true)
       end
     end
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   defp create_post!(title \\ "test post") do

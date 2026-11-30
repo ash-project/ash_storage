@@ -1,28 +1,18 @@
 defmodule AshStorage.UrlAuthorizationTest do
   # The URL calculations see the attachment and blob rows the reader may read,
   # by the read policies of the attachment and blob resources.
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
-  alias AshStorage.Service.Test, as: Store
 
   @owner %{id: "owner"}
   @stranger %{id: "stranger"}
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   # Blob rows anyone may read, except files named secret.txt
   defmodule Blob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource]
@@ -54,7 +44,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   defmodule Attachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -86,7 +76,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   defmodule Post do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -123,7 +113,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   defmodule ClosedBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource]
@@ -154,7 +144,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   defmodule ClosedAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -186,7 +176,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   defmodule ClosedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage]
@@ -224,7 +214,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   defmodule AdminAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -256,7 +246,7 @@ defmodule AshStorage.UrlAuthorizationTest do
   defmodule AdminPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.UrlAuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -281,11 +271,6 @@ defmodule AshStorage.UrlAuthorizationTest do
   end
 
   @urls [:doc_url, :docs_urls, :doc_upper_url, :docs_upper_urls]
-
-  setup do
-    Store.reset!()
-    :ok
-  end
 
   defp post_with_files!(filename) do
     post = Ash.create!(Post, %{owner: @owner.id})

@@ -4,23 +4,15 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   # analyzers' entries.
   use AshStorage.RepoCase, async: false
 
+  import AshStorage.Test.Helpers, only: [drain: 2, pending_analyzers: 1]
+
   alias AshStorage.Operations
-  alias AshStorage.Service.Test, as: Store
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   # Jobs run without an actor: the triggers have no actor persister
   defmodule Blob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.BlobResource, AshOban]
 
@@ -58,7 +50,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
     defmodule attachment do
       @moduledoc false
       use Ash.Resource,
-        domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+        domain: AshStorage.Test.OpenDomain,
         data_layer: AshPostgres.DataLayer,
         extensions: [AshStorage.AttachmentResource]
 
@@ -82,7 +74,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
     defmodule host do
       @moduledoc false
       use Ash.Resource,
-        domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+        domain: AshStorage.Test.OpenDomain,
         data_layer: AshPostgres.DataLayer,
         authorizers: [Ash.Policy.Authorizer],
         extensions: [AshStorage]
@@ -147,7 +139,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   defmodule HookedAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.AttachmentResource]
 
@@ -169,7 +161,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   defmodule HookedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage]
 
@@ -210,7 +202,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   defmodule TenantBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.BlobResource, AshOban]
 
@@ -250,7 +242,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   defmodule TenantAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.AttachmentResource]
 
@@ -278,7 +270,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   defmodule TenantPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage]
 
@@ -322,11 +314,6 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   @actor %{id: "writer"}
   @analyzer to_string(AshStorage.Test.TestAnalyzer)
 
-  setup do
-    Store.reset!()
-    :ok
-  end
-
   defp run_job!(host) do
     post = Ash.create!(host, %{title: "job"}, actor: @actor)
 
@@ -337,10 +324,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
         actor: @actor
       )
 
-    assert %{success: 1, failure: 0} =
-             Oban.drain_queue(
-               queue: AshOban.Info.oban_trigger(Blob, :run_pending_analyzers).queue
-             )
+    assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
     {Ash.get!(host, post.id, authorize?: false), Ash.get!(Blob, blob.id)}
   end
@@ -372,10 +356,9 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
     {:ok, %{blob: blob}} =
       Operations.attach(post, :report, "one\ntwo", filename: "r.txt", content_type: "text/plain")
 
-    queue = AshOban.Info.oban_trigger(Blob, :run_pending_analyzers).queue
-
     assert %{success: 0, discard: 1} =
-             ExUnit.CaptureLog.with_log(fn -> Oban.drain_queue(queue: queue) end) |> elem(0)
+             ExUnit.CaptureLog.with_log(fn -> drain(Blob, :run_pending_analyzers) end)
+             |> elem(0)
 
     blob = Ash.get!(Blob, blob.id)
     assert blob.pending_analyzers
@@ -396,8 +379,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
         tenant: tenant
       )
 
-    queue = AshOban.Info.oban_trigger(TenantBlob, :run_pending_analyzers).queue
-    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: queue)
+    assert %{success: 1, failure: 0} = drain(TenantBlob, :run_pending_analyzers)
 
     {Ash.get!(TenantPost, post.id, tenant: host_tenant, authorize?: false), blob}
   end
@@ -430,12 +412,10 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
           actor: @actor
         )
 
-      pending = %{"status" => "pending", "opts" => %{}}
-
       blob =
         Ash.update!(
           blob,
-          %{analyzers: %{"a" => pending, "b" => pending}, pending_analyzers: true},
+          %{analyzers: pending_analyzers(["a", "b"]), pending_analyzers: true},
           action: :update_metadata
         )
 

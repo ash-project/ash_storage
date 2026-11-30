@@ -1,5 +1,7 @@
 defmodule AshStorage.AuthorizationTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [plug_upload: 2]
 
   require Ash.Query
 
@@ -8,15 +10,6 @@ defmodule AshStorage.AuthorizationTest do
   alias AshStorage.Test.MatrixConfig
 
   @actor %{id: "user-1"}
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   defmodule RecordMarker do
     @moduledoc false
@@ -34,7 +27,7 @@ defmodule AshStorage.AuthorizationTest do
     @moduledoc false
     # A resource that allows nothing but the library's own calls
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer]
 
@@ -74,7 +67,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule GuardedBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource]
@@ -110,7 +103,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule GuardedAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -142,7 +135,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule GuardedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -184,7 +177,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule FieldBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource]
@@ -220,7 +213,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule FieldAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.AttachmentResource]
 
@@ -241,7 +234,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule FieldPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -272,7 +265,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule OwnedAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -304,7 +297,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule OwnedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -339,23 +332,6 @@ defmodule AshStorage.AuthorizationTest do
     end
   end
 
-  setup do
-    Store.reset!()
-
-    tmp_dir =
-      Path.join(System.tmp_dir!(), "ash_storage_authorization_#{System.unique_integer()}")
-
-    File.mkdir_p!(tmp_dir)
-    on_exit(fn -> File.rm_rf!(tmp_dir) end)
-    %{tmp_dir: tmp_dir}
-  end
-
-  defp upload(tmp_dir, content) do
-    path = Path.join(tmp_dir, "#{System.unique_integer([:positive])}")
-    File.write!(path, content)
-    %Plug.Upload{path: path, filename: "file.txt", content_type: "text/plain"}
-  end
-
   describe "without the bypass, the caller's actor decides" do
     setup do
       m = MatrixConfig.build(:actor)
@@ -363,10 +339,12 @@ defmodule AshStorage.AuthorizationTest do
     end
 
     test "a file argument without an actor gets the policy's refusal",
-         %{post: post, tmp_dir: tmp_dir} do
+         %{post: post} do
       assert {:error, %Ash.Error.Forbidden{}} =
                post
-               |> Ash.Changeset.for_update(:update_plain, %{plain: upload(tmp_dir, "anon")})
+               |> Ash.Changeset.for_update(:update_plain, %{
+                 plain: plug_upload("anon", "file.txt")
+               })
                |> Ash.update()
     end
 
@@ -460,7 +438,7 @@ defmodule AshStorage.AuthorizationTest do
 
   describe "the marker does not leak" do
     test "the host action does not see it, through attach, a file argument, detach and purge",
-         %{tmp_dir: tmp_dir} do
+         _context do
       post = Ash.create!(GuardedPost, %{}, actor: @actor)
       assert_received {:marker, GuardedPost, nil}
 
@@ -472,7 +450,9 @@ defmodule AshStorage.AuthorizationTest do
       assert_received {:marker, GuardedBlob, true}
 
       post
-      |> Ash.Changeset.for_update(:update_cover, %{cover: upload(tmp_dir, "two")}, actor: @actor)
+      |> Ash.Changeset.for_update(:update_cover, %{cover: plug_upload("two", "file.txt")},
+        actor: @actor
+      )
       |> Ash.update!()
 
       assert_received {:marker, GuardedPost, nil}

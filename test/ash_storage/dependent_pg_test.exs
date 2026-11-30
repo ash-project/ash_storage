@@ -5,21 +5,10 @@ defmodule AshStorage.DependentPgTest do
 
   alias AshStorage.Operations
 
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.DependentPgTest.SyncBlob
-      resource AshStorage.DependentPgTest.SyncAttachment
-      resource AshStorage.DependentPgTest.SyncPost
-    end
-  end
-
   defmodule SyncBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.DependentPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.BlobResource]
 
@@ -39,7 +28,7 @@ defmodule AshStorage.DependentPgTest do
   defmodule SyncAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.DependentPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.AttachmentResource]
 
@@ -61,7 +50,7 @@ defmodule AshStorage.DependentPgTest do
   defmodule SyncPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.DependentPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage]
 
@@ -86,11 +75,6 @@ defmodule AshStorage.DependentPgTest do
     actions do
       defaults [:read, :destroy, create: [:title]]
     end
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   test "a destroy in the caller's transaction that fails later keeps the rows and the file" do

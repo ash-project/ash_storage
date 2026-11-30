@@ -1,5 +1,5 @@
 defmodule AshStorage.Plug.RedirectTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   import Plug.Test
 
@@ -34,11 +34,6 @@ defmodule AshStorage.Plug.RedirectTest do
           account_key: Base.encode64("test account key"),
           container: "c",
           presigned: true}
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp call(path, opts \\ []) do
     plug_opts =

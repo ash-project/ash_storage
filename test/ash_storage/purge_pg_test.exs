@@ -7,31 +7,16 @@ defmodule AshStorage.PurgePgTest do
 
   alias AshStorage.Test.{PgBlob, PgPost}
 
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
-
   defp create_post!(title \\ "test post") do
     PgPost
     |> Ash.Changeset.for_create(:create, %{title: title})
     |> Ash.create!()
   end
 
-  # A host on the Disk service, which persists its root on the blob
-  defmodule DiskDomain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
-
   defmodule DiskAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.PurgePgTest.DiskDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.AttachmentResource]
 
@@ -53,7 +38,7 @@ defmodule AshStorage.PurgePgTest do
   defmodule DiskPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.PurgePgTest.DiskDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage]
 

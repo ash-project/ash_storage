@@ -2,26 +2,19 @@ defmodule AshStorage.JobScopePgTest do
   # Background jobs under attribute multitenancy and policies: the jobs get the
   # tenant and the actor of the call that enqueued them.
   use AshStorage.RepoCase, async: false
+
+  import AshStorage.Test.Helpers, only: [drain: 2, worker: 2]
   use Oban.Testing, repo: AshStorage.TestRepo
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   # Blob rows a caller without an actor may not touch; AshOban's calls are
   # allowed, the library's calls inside a job run as the job's actor
   defmodule Blob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.JobScopePgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource, AshOban]
@@ -79,7 +72,7 @@ defmodule AshStorage.JobScopePgTest do
   defmodule Attachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.JobScopePgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage.AttachmentResource]
 
@@ -107,7 +100,7 @@ defmodule AshStorage.JobScopePgTest do
   defmodule Post do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.JobScopePgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       extensions: [AshStorage]
 
@@ -149,15 +142,8 @@ defmodule AshStorage.JobScopePgTest do
   @analyzer to_string(AshStorage.Test.TestAnalyzer)
 
   setup do
-    Store.reset!()
     tenant = Ash.UUID.generate()
     %{tenant: tenant, post: Ash.create!(Post, %{title: "jobs"}, tenant: tenant)}
-  end
-
-  defp worker(trigger), do: AshOban.Info.oban_trigger(Blob, trigger).worker
-
-  defp drain(trigger) do
-    Oban.drain_queue(queue: AshOban.Info.oban_trigger(Blob, trigger).queue)
   end
 
   defp attach_report!(post, tenant) do
@@ -192,7 +178,7 @@ defmodule AshStorage.JobScopePgTest do
     attach_report!(post, tenant)
 
     for trigger <- [:run_pending_analyzers, :run_pending_variants] do
-      assert [job] = all_enqueued(worker: worker(trigger))
+      assert [job] = all_enqueued(worker: worker(Blob, trigger))
       assert job.args["tenant"] == tenant
       assert job.args["actor"] == %{"id" => @actor.id}
     end
@@ -202,7 +188,7 @@ defmodule AshStorage.JobScopePgTest do
        %{post: post, tenant: tenant} do
     blob = attach_report!(post, tenant)
 
-    assert %{success: 1, failure: 0} = drain(:run_pending_analyzers)
+    assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
     blob = Ash.get!(Blob, blob.id, tenant: tenant, authorize?: false)
     assert blob.analyzers[@analyzer]["status"] == "complete"
@@ -212,7 +198,7 @@ defmodule AshStorage.JobScopePgTest do
   test "the variant job creates its variant inside the tenant", %{post: post, tenant: tenant} do
     blob = attach_report!(post, tenant)
 
-    assert %{success: 1, failure: 0} = drain(:run_pending_variants)
+    assert %{success: 1, failure: 0} = drain(Blob, :run_pending_variants)
 
     assert [variant] = Ash.load!(blob, :variants, tenant: tenant, authorize?: false).variants
     assert variant.org_id == tenant
@@ -225,11 +211,11 @@ defmodule AshStorage.JobScopePgTest do
 
     Ash.destroy!(post, tenant: tenant, actor: @actor)
 
-    assert [job] = all_enqueued(worker: worker(:purge_blob))
+    assert [job] = all_enqueued(worker: worker(Blob, :purge_blob))
     assert job.args["tenant"] == tenant
     assert job.args["actor"] == %{"id" => @actor.id}
 
-    assert %{success: 1, failure: 0} = drain(:purge_blob)
+    assert %{success: 1, failure: 0} = drain(Blob, :purge_blob)
     assert {:error, _} = Ash.get(Blob, blob.id, tenant: tenant, authorize?: false)
     refute Store.exists?(blob.key)
   end

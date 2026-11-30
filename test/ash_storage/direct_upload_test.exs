@@ -1,5 +1,7 @@
 defmodule AshStorage.DirectUploadTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4]
 
   require Ash.Query
 
@@ -40,19 +42,10 @@ defmodule AshStorage.DirectUploadTest do
     def direct_upload(key, ctx), do: Test.direct_upload(key, ctx)
   end
 
-  defmodule CountingDomain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.DirectUploadTest.CountingPost
-    end
-  end
-
   defmodule CountingPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.DirectUploadTest.CountingDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -94,27 +87,10 @@ defmodule AshStorage.DirectUploadTest do
     end
   end
 
-  defp uploaded!(resource, name, content, content_type \\ "text/plain") do
-    {:ok, %{blob: blob}} =
-      Operations.prepare_direct_upload(resource, name,
-        filename: "f.txt",
-        content_type: content_type,
-        byte_size: byte_size(content)
-      )
-
-    :ok = AshStorage.Service.Test.upload(blob.key, content, AshStorage.Service.Context.new([]))
-    blob
-  end
-
   defp attach_counting(post, name, blob) do
     post
     |> Ash.Changeset.for_update(:"attach_#{name}_blob", %{blob_id: blob.id})
     |> Ash.update()
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   defp create_post!(title \\ "test post") do
@@ -206,7 +182,7 @@ defmodule AshStorage.DirectUploadTest do
   describe "AttachBlob reads the object only when it has to" do
     test "no download without an analyzer or an eager variant" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :plain, "hello")
+      blob = direct_upload!(CountingPost, :plain, "hello", filename: "f.txt")
 
       assert {:ok, _} = attach_counting(post, :plain, blob)
       refute_received {:download, _}
@@ -214,7 +190,7 @@ defmodule AshStorage.DirectUploadTest do
 
     test "no download when no analyzer accepts the content type" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :images_only, "hello")
+      blob = direct_upload!(CountingPost, :images_only, "hello", filename: "f.txt")
 
       assert {:ok, _} = attach_counting(post, :images_only, blob)
       refute_received {:download, _}
@@ -222,7 +198,7 @@ defmodule AshStorage.DirectUploadTest do
 
     test "one download for an eager analyzer that accepts the content type" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :analyzed, "one\ntwo")
+      blob = direct_upload!(CountingPost, :analyzed, "one\ntwo", filename: "f.txt")
 
       assert {:ok, post} = attach_counting(post, :analyzed, blob)
       key = blob.key
@@ -233,7 +209,7 @@ defmodule AshStorage.DirectUploadTest do
 
     test "the blob already attached, sent again, asks the service nothing" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :analyzed, "one\ntwo")
+      blob = direct_upload!(CountingPost, :analyzed, "one\ntwo", filename: "f.txt")
       {:ok, post} = attach_counting(post, :analyzed, blob)
       analyzers = post.__metadata__[:analyzed_blob].analyzers
       flush_reads()
@@ -248,7 +224,7 @@ defmodule AshStorage.DirectUploadTest do
 
   describe "AttachBlob on an upsert" do
     test "re-sending the blob the record already has does not derive it again" do
-      blob = uploaded!(AshStorage.Test.MatrixPost, :doc, "shout")
+      blob = direct_upload!(AshStorage.Test.MatrixPost, :doc, "shout", filename: "f.txt")
 
       for _ <- 1..2 do
         Ash.create!(AshStorage.Test.MatrixPost, %{slug: "resent", doc_blob_id: blob.id},

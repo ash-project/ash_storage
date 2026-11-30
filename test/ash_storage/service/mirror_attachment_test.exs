@@ -1,5 +1,5 @@
 defmodule AshStorage.Service.MirrorAttachmentTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Service.Test, as: TestService
   alias AshStorage.Test.ConfigurablePost
@@ -26,7 +26,6 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
 
   setup do
     TestService.start()
-    TestService.reset!()
 
     for name <- @all_named do
       TestService.start(name: name)

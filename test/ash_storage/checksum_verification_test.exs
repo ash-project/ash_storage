@@ -1,14 +1,11 @@
 defmodule AshStorage.ChecksumVerificationTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   alias AshStorage.Service.Context
   alias AshStorage.Test.ChecksumVerifyingPost
   alias AshStorage.Test.ChecksumVerifyingService
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp create_post!(title \\ "test post") do
     ChecksumVerifyingPost
@@ -52,7 +49,7 @@ defmodule AshStorage.ChecksumVerificationTest do
 
   describe "attach_file/2 threads expected_md5 to the service" do
     test "create_with_image succeeds against a verifying service" do
-      path = Path.join(System.tmp_dir!(), "checksum_attach_file.txt")
+      path = tmp_path("checksum_attach_file.txt")
       File.write!(path, "from disk")
 
       post =
@@ -68,17 +65,10 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert blob.checksum == encoded_md5("from disk")
       assert {:ok, "from disk"} = AshStorage.Service.Test.download(blob.key, [])
-    after
-      File.rm(Path.join(System.tmp_dir!(), "checksum_attach_file.txt"))
     end
   end
 
   describe "AttachBlob auto-confirm (Test service: returns content_md5)" do
-    setup do
-      AshStorage.Service.Test.reset!()
-      :ok
-    end
-
     test "attaches when blob.checksum matches storage" do
       data = "direct upload payload"
 
@@ -152,11 +142,6 @@ defmodule AshStorage.ChecksumVerificationTest do
   end
 
   describe "AttachBlob auto-confirm fallbacks" do
-    setup do
-      AshStorage.Service.Test.reset!()
-      :ok
-    end
-
     test "links without verification when service does not implement head/2" do
       {:ok, %{blob: blob}} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.NoHeadPost, :cover_image,

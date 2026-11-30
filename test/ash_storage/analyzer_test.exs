@@ -1,5 +1,7 @@
 defmodule AshStorage.AnalyzerTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   import ExUnit.CaptureLog
 
@@ -27,19 +29,10 @@ defmodule AshStorage.AnalyzerTest do
     def analyze(_path, _opts), do: {:error, {:unreadable, String.duplicate("x", 600)}}
   end
 
-  defmodule FailureDomain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.AnalyzerTest.FailurePost
-    end
-  end
-
   defmodule FailurePost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerTest.FailureDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -68,11 +61,6 @@ defmodule AshStorage.AnalyzerTest do
     actions do
       defaults [:read, create: []]
     end
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   defp create_post!(title \\ "test") do
@@ -180,8 +168,6 @@ defmodule AshStorage.AnalyzerTest do
     end
 
     test "no analyzers configured means no analysis" do
-      AshStorage.Service.Test.reset!()
-
       regular_post =
         AshStorage.Test.Post
         |> Ash.Changeset.for_create(:create, %{title: "regular"})
@@ -199,7 +185,7 @@ defmodule AshStorage.AnalyzerTest do
 
     test "works with Ash.Type.File input" do
       post = create_post!()
-      path = Path.join(System.tmp_dir!(), "ash_storage_analyzer_test.txt")
+      path = tmp_path("ash_storage_analyzer_test.txt")
       File.write!(path, "line one\nline two\n")
 
       file = Ash.Type.File.from_path(path)
@@ -211,8 +197,6 @@ defmodule AshStorage.AnalyzerTest do
         )
 
       assert blob.metadata["line_count"] == 3
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_analyzer_test.txt"))
     end
 
     test "preserves user-provided metadata alongside analyzer results" do
@@ -245,7 +229,7 @@ defmodule AshStorage.AnalyzerTest do
 
   describe "write_attributes" do
     test "a file argument on a create records the new record as the write target" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_write_target_test.txt")
+      path = tmp_path("ash_storage_write_target_test.txt")
       File.write!(path, "one\ntwo")
       upload = %Plug.Upload{path: path, filename: "doc.txt", content_type: "text/plain"}
 
@@ -258,8 +242,6 @@ defmodule AshStorage.AnalyzerTest do
 
       assert entry["write_target"]["id"] == post.id
       assert post.lines == 2
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_write_target_test.txt"))
     end
 
     test "does not write when analyzer fails" do

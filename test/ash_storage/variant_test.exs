@@ -1,10 +1,5 @@
 defmodule AshStorage.VariantTest do
-  use ExUnit.Case, async: false
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
+  use AshStorage.StorageCase, async: false
 
   defp create_post_with_document(content \\ "hello world") do
     post =

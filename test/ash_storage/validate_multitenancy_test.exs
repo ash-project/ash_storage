@@ -7,15 +7,6 @@ defmodule AshStorage.ValidateMultitenancyTest do
 
   alias AshStorage.Verifiers.ValidateMultitenancy
 
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
-
   # Storage resources with each kind of multitenancy, ETS, for the hosts
   # compiled below
   for {name, tenancy} <- [
@@ -33,7 +24,7 @@ defmodule AshStorage.ValidateMultitenancyTest do
       defmodule #{inspect(__MODULE__)}.#{name}#{kind} do
         @moduledoc false
         use Ash.Resource,
-          domain: #{inspect(__MODULE__)}.Domain,
+          domain: AshStorage.Test.OpenDomain,
           data_layer: Ash.DataLayer.Ets,
           extensions: [#{extension}]
 
@@ -61,7 +52,7 @@ defmodule AshStorage.ValidateMultitenancyTest do
         Code.compile_string("""
         defmodule #{inspect(module)} do
           use Ash.Resource,
-            domain: AshStorage.ValidateMultitenancyTest.Domain,
+            domain: AshStorage.Test.OpenDomain,
             data_layer: Ash.DataLayer.Ets,
             extensions: [AshStorage]
 

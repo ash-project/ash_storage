@@ -4,10 +4,12 @@ defmodule AshStorage.RepoCase do
 
   alias Ecto.Adapters.SQL.Sandbox
 
-  # Tests that need the Postgres test database; test_helper.exs excludes the
-  # tag when the database cannot be reached
+  # Tests that need the Postgres test database, on top of the storage case;
+  # test_helper.exs excludes the tag when the database cannot be reached
   using do
     quote do
+      use AshStorage.StorageCase
+
       @moduletag :postgres
 
       alias AshStorage.TestRepo

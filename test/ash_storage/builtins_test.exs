@@ -1,24 +1,17 @@
 defmodule AshStorage.BuiltinsTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   import ExUnit.CaptureIO
 
   alias AshStorage.Changes.Builtins
   alias AshStorage.Verifiers.ValidateAttachChanges
 
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
-
   defmodule BuiltinPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.BuiltinsTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -56,11 +49,6 @@ defmodule AshStorage.BuiltinsTest do
     code_interface do
       define :attach_blob, action: :create_from_blob, args: [:cover_blob_id]
     end
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   describe "attach_file/2 and attach_blob/2" do
@@ -106,14 +94,12 @@ defmodule AshStorage.BuiltinsTest do
     end
 
     test "attaches a file on create" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_builtins_test.txt")
+      path = tmp_path("ash_storage_builtins_test.txt")
       File.write!(path, "hello")
 
       post = Ash.create!(BuiltinPost, %{cover: Ash.Type.File.from_path(path)})
 
       assert Ash.load!(post, cover: :blob).cover.blob.id == post.__metadata__[:cover_blob].id
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_builtins_test.txt"))
     end
 
     test "keeps a code interface function with the same name" do
@@ -210,7 +196,7 @@ defmodule AshStorage.BuiltinsTest do
       Code.compile_string("""
       defmodule #{inspect(module)} do
         use Ash.Resource,
-          domain: AshStorage.BuiltinsTest.Domain,
+          domain: AshStorage.Test.OpenDomain,
           data_layer: Ash.DataLayer.Ets,
           extensions: [AshStorage]
 

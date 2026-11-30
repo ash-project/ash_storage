@@ -1,23 +1,12 @@
 defmodule AshStorage.MultitenancyTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
-
-  defmodule TenantDomain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.MultitenancyTest.TenantBlob
-      resource AshStorage.MultitenancyTest.TenantAttachment
-      resource AshStorage.MultitenancyTest.TenantPost
-    end
-  end
 
   defmodule TenantBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.MultitenancyTest.TenantDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.BlobResource]
 
@@ -40,7 +29,7 @@ defmodule AshStorage.MultitenancyTest do
   defmodule TenantAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.MultitenancyTest.TenantDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.AttachmentResource]
 
@@ -65,7 +54,7 @@ defmodule AshStorage.MultitenancyTest do
   defmodule TenantPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.MultitenancyTest.TenantDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -107,7 +96,6 @@ defmodule AshStorage.MultitenancyTest do
   end
 
   setup do
-    AshStorage.Service.Test.reset!()
     %{tenant1: Ash.UUID.generate(), tenant2: Ash.UUID.generate()}
   end
 

@@ -1,13 +1,10 @@
 defmodule AshStorage.AnalyzerPgTest do
   use AshStorage.RepoCase, async: false
 
+  import AshStorage.Test.Helpers, only: [pending_analyzers: 1, put_analyzers!: 2]
+
   alias AshStorage.Operations
   alias AshStorage.Test.{PgBlob, PgPost}
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp create_post!(title \\ "test post") do
     PgPost
@@ -16,16 +13,11 @@ defmodule AshStorage.AnalyzerPgTest do
   end
 
   defp attach_with_analyzers!(post, content, opts) do
+    {analyzers, opts} = Keyword.pop!(opts, :analyzers_map)
     {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, content, opts)
 
-    # Simulate what the attach flow does when analyzers are configured:
-    # set the analyzers map with pending entries
-    analyzers_map = Keyword.fetch!(opts, :analyzers_map)
-
-    {:ok, blob} =
-      Ash.update(blob, %{analyzers: analyzers_map}, action: :update_metadata)
-
-    blob
+    # The cover image declares no analyzers; the test sets the entries
+    put_analyzers!(blob, analyzers)
   end
 
   describe "run_analyzer/3 on Postgres" do
@@ -60,12 +52,7 @@ defmodule AshStorage.AnalyzerPgTest do
         attach_with_analyzers!(post, "some data",
           filename: "file.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map: pending_analyzers([AshStorage.Test.FailingAnalyzer])
         )
 
       {:ok, updated_blob} =
@@ -88,12 +75,7 @@ defmodule AshStorage.AnalyzerPgTest do
         attach_with_analyzers!(post, "not an image",
           filename: "file.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.ImageAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map: pending_analyzers([AshStorage.Test.ImageAnalyzer])
         )
 
       {:ok, updated_blob} =
@@ -110,12 +92,10 @@ defmodule AshStorage.AnalyzerPgTest do
         attach_with_analyzers!(post, "hello world",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{"include_word_count" => true}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([
+              {AshStorage.Test.TestAnalyzer, %{"opts" => %{"include_word_count" => true}}}
+            ])
         )
 
       {:ok, updated_blob} =
@@ -132,16 +112,8 @@ defmodule AshStorage.AnalyzerPgTest do
         attach_with_analyzers!(post, "hello world",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            },
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([AshStorage.Test.TestAnalyzer, AshStorage.Test.FailingAnalyzer])
         )
 
       # Run both analyzers sequentially (simulating concurrent AshOban jobs)
@@ -211,16 +183,8 @@ defmodule AshStorage.AnalyzerPgTest do
         attach_with_analyzers!(post, "hello world",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            },
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([AshStorage.Test.TestAnalyzer, AshStorage.Test.FailingAnalyzer])
         )
 
       {:ok, updated_blob} = Ash.update(blob, %{}, action: :run_pending_analyzers)
@@ -269,16 +233,8 @@ defmodule AshStorage.AnalyzerPgTest do
         attach_with_analyzers!(post, "hello",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            },
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([AshStorage.Test.TestAnalyzer, AshStorage.Test.FailingAnalyzer])
         )
 
       {:ok, blob} =

@@ -13,23 +13,17 @@ defmodule AshStorage.AttachMatrixPgTest do
 
   require Ash.Query
 
+  import AshStorage.Test.Helpers,
+    only: [direct_upload!: 4, drain: 2, drain: 3, plug_upload: 3, update_with_blob: 4, worker: 2]
+
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.{KnownGap, PgAttachment, PgBlob, PgPost}
 
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
-
   defmodule DenyBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AttachMatrixPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource, AshOban]
@@ -80,7 +74,7 @@ defmodule AshStorage.AttachMatrixPgTest do
   defmodule DenyAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AttachMatrixPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -109,7 +103,7 @@ defmodule AshStorage.AttachMatrixPgTest do
   defmodule DenyPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AttachMatrixPgTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: AshPostgres.DataLayer,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage]
@@ -187,15 +181,6 @@ defmodule AshStorage.AttachMatrixPgTest do
   @analyzer to_string(AshStorage.Test.TestAnalyzer)
 
   setup %{config: config} do
-    Store.reset!()
-
-    tmp_dir =
-      Path.join(System.tmp_dir!(), "ash_storage_matrix_pg_#{System.unique_integer([:positive])}")
-
-    File.mkdir_p!(tmp_dir)
-    Process.put(:matrix_tmp_dir, tmp_dir)
-    on_exit(fn -> File.rm_rf!(tmp_dir) end)
-
     %{m: configuration(config)}
   end
 
@@ -223,9 +208,9 @@ defmodule AshStorage.AttachMatrixPgTest do
           blob = Ash.get!(m.blob, blob.id, m.inspect)
           assert blob.pending_analyzers
           assert blob.analyzers[@analyzer]["status"] == "pending"
-          assert_enqueued(worker: worker(m, :run_pending_analyzers))
+          assert_enqueued(worker: worker(m.blob, :run_pending_analyzers))
 
-          drain(m, :run_pending_analyzers)
+          assert %{failure: 0} = drain(m.blob, :run_pending_analyzers)
 
           blob = Ash.get!(m.blob, blob.id, m.inspect)
           assert blob.analyzers[@analyzer]["status"] == "complete"
@@ -243,14 +228,14 @@ defmodule AshStorage.AttachMatrixPgTest do
           pending = blob.metadata["__pending_variants__"]["oban_upper"]
           assert pending["status"] == "pending"
           assert pending["module"] == to_string(AshStorage.Test.UppercaseVariant)
-          assert_enqueued(worker: worker(m, :run_pending_variants))
+          assert_enqueued(worker: worker(m.blob, :run_pending_variants))
 
           # before the job: the eager variant only
           assert [eager] = Ash.load!(blob, :variants, m.inspect).variants
           assert eager.variant_name == "eager_upper"
           assert {:ok, "SHOUT"} = Store.download(eager.key, [])
 
-          drain(m, :run_pending_variants)
+          assert %{failure: 0} = drain(m.blob, :run_pending_variants)
 
           blob = Ash.get!(m.blob, blob.id, m.inspect)
           refute blob.pending_variants
@@ -346,7 +331,7 @@ defmodule AshStorage.AttachMatrixPgTest do
         post = post!(m)
         other = post!(m)
         {:ok, %{blob: shared}} = attach(m, :action, post, :cover_image, "shared", binary())
-        {:ok, _} = attach_blob(m, other, :cover_image, shared)
+        {:ok, _} = update_with_blob(other, :cover_image, shared, m.caller)
 
         assert {:ok, [_]} = Operations.purge(post, :cover_image, m.caller)
         assert {:ok, _} = Ash.get(m.blob, shared.id, m.inspect)
@@ -403,8 +388,8 @@ defmodule AshStorage.AttachMatrixPgTest do
         assert marked.pending_purge
         assert Store.exists?(blob.key)
 
-        assert_enqueued(worker: worker(m, :purge_blob))
-        drain(m, :purge_blob)
+        assert_enqueued(worker: worker(m.blob, :purge_blob))
+        assert %{failure: 0} = drain(m.blob, :purge_blob)
 
         assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
         assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
@@ -418,7 +403,7 @@ defmodule AshStorage.AttachMatrixPgTest do
         post = post!(m)
         other = post!(m)
         {:ok, %{blob: shared}} = attach(m, :action, post, :cover_image, "shared", binary())
-        {:ok, _} = attach_blob(m, other, :cover_image, shared)
+        {:ok, _} = update_with_blob(other, :cover_image, shared, m.caller)
 
         Ash.destroy!(post, m.caller)
 
@@ -440,15 +425,14 @@ defmodule AshStorage.AttachMatrixPgTest do
           })
 
         AshOban.run_trigger(blob, :purge_blob)
-        queue = AshOban.Info.oban_trigger(m.blob, :purge_blob).queue
-        assert %{failure: 1} = Oban.drain_queue(queue: queue)
+        assert %{failure: 1} = drain(m.blob, :purge_blob)
 
         assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
         assert Store.exists?(blob.key)
 
         # The retry, once the file can be deleted, removes both
         Ash.Seed.update!(blob, %{service_name: AshStorage.Service.Test})
-        assert %{success: 1} = Oban.drain_queue(queue: queue, with_scheduled: true)
+        assert %{success: 1} = drain(m.blob, :purge_blob, with_scheduled: true)
         assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
         refute Store.exists?(blob.key)
       end)
@@ -480,13 +464,6 @@ defmodule AshStorage.AttachMatrixPgTest do
 
   defp fail(_changeset, _record), do: {:error, "a later hook failed"}
 
-  defp worker(m, trigger), do: AshOban.Info.oban_trigger(m.blob, trigger).worker
-
-  defp drain(m, trigger) do
-    queue = AshOban.Info.oban_trigger(m.blob, trigger).queue
-    assert %{failure: 0} = Oban.drain_queue(queue: queue)
-  end
-
   defp assert_old_intact(m, post, name, old) do
     assert [%{blob_id: blob_id}] =
              m.attachment
@@ -499,7 +476,7 @@ defmodule AshStorage.AttachMatrixPgTest do
   end
 
   # Attaches `content` to `record` through `entry`; `:after_action` adds a hook
-  # that runs after the entry point's own.
+  # that runs after the entry point's hooks.
   defp attach(m, entry, record, name, content, opts \\ []) do
     content_type = Keyword.get(opts, :content_type, "text/plain")
     filename = "#{name}.txt"
@@ -518,12 +495,18 @@ defmodule AshStorage.AttachMatrixPgTest do
           Ash.Changeset.for_update(
             record,
             :"update_#{name}",
-            %{name => upload(filename, content, content_type)},
+            %{name => plug_upload(content, filename, content_type)},
             m.caller
           )
 
         :direct_upload ->
-          blob = direct_upload!(m, name, filename, content, content_type)
+          blob =
+            direct_upload!(
+              m.post,
+              name,
+              content,
+              [filename: filename, content_type: content_type] ++ m.caller
+            )
 
           Ash.Changeset.for_update(
             record,
@@ -552,34 +535,5 @@ defmodule AshStorage.AttachMatrixPgTest do
          attachment: record.__metadata__[attachment_key]
        }}
     end
-  end
-
-  defp attach_blob(m, record, name, blob) do
-    record
-    |> Ash.Changeset.for_update(
-      :"update_#{name}_blob",
-      %{:"#{name}_blob_id" => blob.id},
-      m.caller
-    )
-    |> Ash.update()
-  end
-
-  defp direct_upload!(m, name, filename, content, content_type) do
-    {:ok, %{blob: blob}} =
-      Operations.prepare_direct_upload(
-        m.post,
-        name,
-        [filename: filename, content_type: content_type, byte_size: byte_size(content)] ++
-          m.caller
-      )
-
-    :ok = Store.upload(blob.key, content, AshStorage.Service.Context.new([]))
-    blob
-  end
-
-  defp upload(filename, content, content_type) do
-    path = Path.join(Process.get(:matrix_tmp_dir), "#{System.unique_integer([:positive])}")
-    File.write!(path, content)
-    %Plug.Upload{path: path, filename: filename, content_type: content_type}
   end
 end

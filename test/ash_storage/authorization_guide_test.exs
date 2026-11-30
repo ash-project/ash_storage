@@ -3,6 +3,8 @@ defmodule AshStorage.AuthorizationGuideTest do
   # guide itself and exercised, so its recommendations are known to work.
   use AshStorage.RepoCase, async: false
 
+  import AshStorage.Test.Helpers, only: [drain: 2]
+
   require Ash.Query
 
   alias AshStorage.Operations
@@ -57,7 +59,6 @@ defmodule AshStorage.AuthorizationGuideTest do
   @reader %{id: "reader"}
 
   setup do
-    Store.reset!()
     %{post: Ash.create!(Post, %{title: "guide", author_id: @author.id}, actor: @author)}
   end
 
@@ -107,8 +108,7 @@ defmodule AshStorage.AuthorizationGuideTest do
         actor: @author
       )
 
-    queue = AshOban.Info.oban_trigger(StorageBlob, :run_pending_analyzers).queue
-    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: queue)
+    assert %{success: 1, failure: 0} = drain(StorageBlob, :run_pending_analyzers)
 
     assert Ash.get!(Post, post.id, actor: @reader).cover_width == 5
 

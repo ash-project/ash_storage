@@ -5,19 +5,10 @@ defmodule AshStorage.Pipeline.TargetTest do
   alias AshStorage.Pipeline.{Scope, Target}
   alias AshStorage.Service.Disk
 
-  defmodule NoServiceDomain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.Pipeline.TargetTest.NoServicePost
-    end
-  end
-
   defmodule NoServicePost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.Pipeline.TargetTest.NoServiceDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 

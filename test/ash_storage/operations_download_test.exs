@@ -1,14 +1,9 @@
 defmodule AshStorage.OperationsDownloadTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
   alias AshStorage.Service.Context
   alias AshStorage.Service.Test, as: TestService
-
-  setup do
-    TestService.reset!()
-    :ok
-  end
 
   defp create_post! do
     AshStorage.Test.Post

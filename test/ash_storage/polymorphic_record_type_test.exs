@@ -1,25 +1,15 @@
 defmodule AshStorage.PolymorphicRecordTypeTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   require Ash.Query
 
   alias AshStorage.Operations
   alias AshStorage.Test.{ExtraAttrsPost, NoHeadPost, PolymorphicAttachment}
 
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.PolymorphicRecordTypeTest.Article
-      resource AshStorage.PolymorphicRecordTypeTest.Profile
-    end
-  end
-
   defmodule Article do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.PolymorphicRecordTypeTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -58,7 +48,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   defmodule Profile do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.PolymorphicRecordTypeTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -95,7 +85,6 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   end
 
   setup do
-    AshStorage.Service.Test.reset!()
     id = Ash.UUID.generate()
     article = Ash.create!(Article, %{id: id})
     profile = Ash.create!(Profile, %{id: id})

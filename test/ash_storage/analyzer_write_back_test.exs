@@ -1,23 +1,15 @@
 defmodule AshStorage.AnalyzerWriteBackTest do
   # A background analyzer's `write_attributes`, written to the host record by
   # `AshStorage.Operations.run_analyzer/3`, which is what its job calls.
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [pending_analyzers: 1, put_analyzers!: 2]
 
   import ExUnit.CaptureLog
 
   alias AshStorage.Operations
-  alias AshStorage.Service.Test, as: Store
 
   @analyzer to_string(AshStorage.Test.TestAnalyzer)
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   defmodule SetByUpdate do
     @moduledoc false
@@ -49,7 +41,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
   defmodule RaisingHost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -86,7 +78,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
   defmodule Host do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -134,7 +126,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
   defmodule EditOnlyHost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -167,7 +159,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
   defmodule TenantHost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -205,7 +197,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
   defmodule NoWritesHost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerWriteBackTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -233,11 +225,6 @@ defmodule AshStorage.AnalyzerWriteBackTest do
     end
   end
 
-  setup do
-    Store.reset!()
-    :ok
-  end
-
   # A blob with a pending entry for `TestAnalyzer` that writes to `record`, as
   # an attach with an `analyze: :oban` analyzer leaves it
   defp pending_blob!(
@@ -254,23 +241,19 @@ defmodule AshStorage.AnalyzerWriteBackTest do
         nil
       )
 
-    Ash.update!(
+    put_analyzers!(
       blob,
-      %{
-        analyzers: %{
-          @analyzer => %{
-            "status" => "pending",
-            "opts" => %{},
-            "write_attributes" => write_attributes,
-            "write_target" =>
-              Map.merge(
-                %{"resource" => to_string(record.__struct__), "id" => record.id},
-                write_target
-              )
-          }
-        }
-      },
-      action: :update_metadata
+      pending_analyzers([
+        {AshStorage.Test.TestAnalyzer,
+         %{
+           "write_attributes" => write_attributes,
+           "write_target" =>
+             Map.merge(
+               %{"resource" => to_string(record.__struct__), "id" => record.id},
+               write_target
+             )
+         }}
+      ])
     )
   end
 
@@ -430,7 +413,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
       Code.compile_string("""
       defmodule AshStorage.AnalyzerWriteBackTest.CollidingHost do
         use Ash.Resource,
-          domain: AshStorage.AnalyzerWriteBackTest.Domain,
+          domain: AshStorage.Test.OpenDomain,
           data_layer: Ash.DataLayer.Ets,
           extensions: [AshStorage]
 

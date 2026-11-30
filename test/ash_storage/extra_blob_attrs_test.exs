@@ -1,15 +1,12 @@
 defmodule AshStorage.ExtraBlobAttrsTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   alias AshStorage.Test.KnownGap
 
   # Fails today, with the issue that explains it; flunks once it passes
   @gaps %{service_metadata_replaces_callers: "#176"}
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp create_post!(title \\ "test post") do
     AshStorage.Test.ExtraAttrsPost
@@ -51,7 +48,7 @@ defmodule AshStorage.ExtraBlobAttrsTest do
 
   describe "attach_file/2 with extra blob attrs" do
     test "create action merges service attrs into blob" do
-      path = Path.join(System.tmp_dir!(), "extra_attrs_create.txt")
+      path = tmp_path("extra_attrs_create.txt")
       File.write!(path, "create test data")
 
       post =
@@ -67,14 +64,12 @@ defmodule AshStorage.ExtraBlobAttrsTest do
 
       assert blob.metadata["injected"] == "from_service"
       assert blob.metadata["key"] == blob.key
-    after
-      File.rm(Path.join(System.tmp_dir!(), "extra_attrs_create.txt"))
     end
 
     test "update action merges service attrs into blob" do
       post = create_post!()
 
-      path = Path.join(System.tmp_dir!(), "extra_attrs_update.txt")
+      path = tmp_path("extra_attrs_update.txt")
       File.write!(path, "update test data")
 
       post =
@@ -89,8 +84,6 @@ defmodule AshStorage.ExtraBlobAttrsTest do
 
       assert blob.metadata["injected"] == "from_service"
       assert blob.metadata["key"] == blob.key
-    after
-      File.rm(Path.join(System.tmp_dir!(), "extra_attrs_update.txt"))
     end
   end
 

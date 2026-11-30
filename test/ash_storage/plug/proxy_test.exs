@@ -1,5 +1,5 @@
 defmodule AshStorage.Plug.ProxyTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   import Plug.Test
 
@@ -30,11 +30,6 @@ defmodule AshStorage.Plug.ProxyTest do
     def exists?(_, _), do: {:ok, true}
     @impl true
     def url(key, _), do: "https://example.test/#{key}"
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   defp call(path, opts \\ []), do: request(:get, path, opts)
@@ -398,14 +393,10 @@ defmodule AshStorage.Plug.ProxyTest do
       assert call_with_path_info(["..", "secret.txt"], secret: @secret).status == 404
     end
 
-    test "a key that is not a file over the Disk service is a 404" do
+    test "a key that is not a file over the Disk service is a 404", %{tmp_dir: root} do
       KnownGap.check(@gaps, :disk_key_not_a_file, fn ->
-        root =
-          Path.join(System.tmp_dir!(), "ash_storage_proxy_#{System.unique_integer([:positive])}")
-
         File.mkdir_p!(Path.join(root, "a-dir"))
         File.write!(Path.join(root, "a-file.txt"), "data")
-        on_exit(fn -> File.rm_rf!(root) end)
 
         service = {AshStorage.Service.Disk, root: root, base_url: "/files"}
 

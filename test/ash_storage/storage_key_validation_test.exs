@@ -1,17 +1,14 @@
 defmodule AshStorage.StorageKeyValidationTest do
   # async: false, because it uses the shared AshStorage.Service.Test store.
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   alias AshStorage.Operations
 
   alias AshStorage.Test.Blob
   alias AshStorage.Test.KeyRulesPost, as: Post
   alias AshStorage.Test.PolymorphicAttachment, as: Attachment
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp post! do
     Post
@@ -107,14 +104,8 @@ defmodule AshStorage.StorageKeyValidationTest do
 
   describe "file arguments" do
     test "an invalid key fails the action, and neither the record nor the file is created" do
-      path =
-        Path.join(
-          System.tmp_dir!(),
-          "ash_storage_key_validation_#{System.unique_integer([:positive])}"
-        )
-
+      path = tmp_path("key_validation")
       File.write!(path, "data")
-      on_exit(fn -> File.rm(path) end)
 
       assert {:error, error} =
                Post

@@ -1,5 +1,7 @@
 defmodule AshStorage.FileArgumentTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   import ExUnit.CaptureLog
 
@@ -14,21 +16,12 @@ defmodule AshStorage.FileArgumentTest do
     end
   end
 
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
-
   defmodule NestedAttachPost do
     @moduledoc false
     # Attaches the file argument by running the generated `attach_cover_image`
     # action from an `after_action` hook, as the "Migrating to 1.0" guide shows
     use Ash.Resource,
-      domain: AshStorage.FileArgumentTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage],
       simple_notifiers: [AshStorage.FileArgumentTest.Notifier]
@@ -95,14 +88,9 @@ defmodule AshStorage.FileArgumentTest do
     end
   end
 
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
-
   describe "create with :file argument" do
     test "stores the bytes of an Ash.Type.File on create" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_create_test.txt")
+      path = tmp_path("ash_storage_create_test.txt")
       File.write!(path, "hello from create")
 
       post =
@@ -119,12 +107,10 @@ defmodule AshStorage.FileArgumentTest do
 
       assert {:ok, "hello from create"} =
                AshStorage.Service.Test.download(post.cover_image.blob.key, [])
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_create_test.txt"))
     end
 
     test "the actor reaches the service" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_actor_opts_test.txt")
+      path = tmp_path("ash_storage_actor_opts_test.txt")
       File.write!(path, "actor opts")
 
       post =
@@ -142,13 +128,11 @@ defmodule AshStorage.FileArgumentTest do
       post = Ash.load!(post, cover_image: :blob)
 
       assert {:ok, "actor opts"} = AshStorage.Service.Test.download(post.cover_image.blob.key, [])
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_actor_opts_test.txt"))
     end
 
     test "the actor reaches the service during bulk create" do
-      path1 = Path.join(System.tmp_dir!(), "ash_storage_bulk_actor_opts_1.txt")
-      path2 = Path.join(System.tmp_dir!(), "ash_storage_bulk_actor_opts_2.txt")
+      path1 = tmp_path("ash_storage_bulk_actor_opts_1.txt")
+      path2 = tmp_path("ash_storage_bulk_actor_opts_2.txt")
 
       File.write!(path1, "bulk actor opts 1")
       File.write!(path2, "bulk actor opts 2")
@@ -174,15 +158,12 @@ defmodule AshStorage.FileArgumentTest do
 
       assert {:ok, "bulk actor opts 2"} =
                AshStorage.Service.Test.download(post2.cover_image.blob.key, [])
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_bulk_actor_opts_1.txt"))
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_bulk_actor_opts_2.txt"))
     end
   end
 
   describe "end-to-end with URL" do
     test "create, load attachment URL" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_url_test.png")
+      path = tmp_path("ash_storage_url_test.png")
       File.write!(path, "png data")
 
       post =
@@ -195,14 +176,12 @@ defmodule AshStorage.FileArgumentTest do
 
       post = Ash.load!(post, :cover_image_url)
       assert post.cover_image_url =~ "http://test.local/storage/"
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_url_test.png"))
     end
   end
 
   describe "attaching through the generated action from an after_action hook" do
     test "runs that action and returns its record" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_nested_attach.txt")
+      path = tmp_path("ash_storage_nested_attach.txt")
       File.write!(path, "one\ntwo")
       upload = %Plug.Upload{path: path, filename: "nested.txt", content_type: "text/plain"}
 
@@ -222,14 +201,12 @@ defmodule AshStorage.FileArgumentTest do
       assert_received {:notified, :attach_cover_image}
       assert DateTime.compare(post.updated_at, post.inserted_at) == :gt
       assert post.lines == 2
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_nested_attach.txt"))
     end
   end
 
   describe "attach_file/2 with an argument of another name" do
     test "puts the blob and the attachment on the result" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_file_arg_metadata.txt")
+      path = tmp_path("ash_storage_file_arg_metadata.txt")
       File.write!(path, "hello")
 
       post =
@@ -242,8 +219,6 @@ defmodule AshStorage.FileArgumentTest do
 
       assert %{id: blob_id} = post.__metadata__[:document_blob]
       assert post.__metadata__[:document_attachment].blob_id == blob_id
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_file_arg_metadata.txt"))
     end
 
     test "requires the argument and the attachment" do

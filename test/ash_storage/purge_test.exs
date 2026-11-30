@@ -1,14 +1,9 @@
 defmodule AshStorage.PurgeTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.{Blob, Post}
-
-  setup do
-    Store.reset!()
-    :ok
-  end
 
   test "a variant that another record has attached is kept" do
     post = Ash.create!(AshStorage.Test.MatrixPost, %{slug: "source"})

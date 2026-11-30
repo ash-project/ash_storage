@@ -1,23 +1,13 @@
 defmodule AshStorage.OperationsScopeTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
-  alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.ContextCapturingService, as: Capture
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   defmodule Blob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.OperationsScopeTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.BlobResource]
 
@@ -40,7 +30,7 @@ defmodule AshStorage.OperationsScopeTest do
   defmodule Attachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.OperationsScopeTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.AttachmentResource]
 
@@ -65,7 +55,7 @@ defmodule AshStorage.OperationsScopeTest do
   defmodule Post do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.OperationsScopeTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -101,7 +91,6 @@ defmodule AshStorage.OperationsScopeTest do
   @actor %{id: "scoped-user"}
 
   setup do
-    Store.reset!()
     tenant = Ash.UUID.generate()
 
     scopes = [

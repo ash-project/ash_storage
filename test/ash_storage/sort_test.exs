@@ -1,25 +1,12 @@
 defmodule AshStorage.SortTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
-
-  defmodule SortDomain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.SortTest.SortBlob
-      resource AshStorage.SortTest.SortAttachment
-      resource AshStorage.SortTest.SortedPost
-      resource AshStorage.SortTest.DoBlockSortedPost
-      resource AshStorage.SortTest.UnsortedPost
-    end
-  end
 
   defmodule SortBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.SortTest.SortDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.BlobResource]
 
@@ -38,7 +25,7 @@ defmodule AshStorage.SortTest do
   defmodule SortAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.SortTest.SortDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.AttachmentResource]
 
@@ -61,7 +48,7 @@ defmodule AshStorage.SortTest do
   defmodule SortedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.SortTest.SortDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -90,7 +77,7 @@ defmodule AshStorage.SortTest do
   defmodule DoBlockSortedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.SortTest.SortDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -121,7 +108,7 @@ defmodule AshStorage.SortTest do
   defmodule UnsortedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.SortTest.SortDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -145,11 +132,6 @@ defmodule AshStorage.SortTest do
     actions do
       defaults [:read, :destroy, create: [:title], update: [:title]]
     end
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   describe "sort option on has_many_attached" do
