@@ -58,6 +58,8 @@ defmodule MyApp.StorageBlob do
         scheduler_cron "* * * * *"
         # the actor a job runs as when the call that enqueued it stored none
         default_actor %{role: :system}
+        scheduler_module_name MyApp.StorageBlob.RunPendingAnalyzersScheduler
+        worker_module_name MyApp.StorageBlob.RunPendingAnalyzersWorker
       end
     end
   end

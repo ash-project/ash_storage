@@ -146,6 +146,8 @@ defmodule MyApp.StorageBlob do
 
         scheduler_cron("* * * * *")
         max_attempts(3)
+        scheduler_module_name(MyApp.StorageBlob.RunPendingVariantsScheduler)
+        worker_module_name(MyApp.StorageBlob.RunPendingVariantsWorker)
       end
     end
   end

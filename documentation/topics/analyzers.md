@@ -201,6 +201,8 @@ defmodule MyApp.StorageBlob do
         where expr(pending_analyzers == true)
         scheduler_cron("* * * * *")
         max_attempts(3)
+        scheduler_module_name(MyApp.StorageBlob.RunPendingAnalyzersScheduler)
+        worker_module_name(MyApp.StorageBlob.RunPendingAnalyzersWorker)
       end
     end
   end
