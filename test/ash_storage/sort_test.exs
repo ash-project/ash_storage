@@ -3,25 +3,6 @@ defmodule AshStorage.SortTest do
 
   alias AshStorage.Operations
 
-  defmodule SortBlob do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage.BlobResource]
-
-    ets do
-      private? true
-    end
-
-    blob do
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-  end
-
   defmodule SortAttachment do
     @moduledoc false
     use Ash.Resource,
@@ -34,7 +15,7 @@ defmodule AshStorage.SortTest do
     end
 
     attachment do
-      blob_resource(AshStorage.SortTest.SortBlob)
+      blob_resource(AshStorage.Test.Blob)
       belongs_to_resource(:sorted_post, AshStorage.SortTest.SortedPost)
       belongs_to_resource(:do_block_sorted_post, AshStorage.SortTest.DoBlockSortedPost)
       belongs_to_resource(:unsorted_post, AshStorage.SortTest.UnsortedPost)
@@ -58,7 +39,7 @@ defmodule AshStorage.SortTest do
 
     storage do
       service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.SortTest.SortBlob)
+      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
       has_many_attached :documents, sort: [{:blob_id, :asc}]
@@ -87,7 +68,7 @@ defmodule AshStorage.SortTest do
 
     storage do
       service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.SortTest.SortBlob)
+      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
       has_many_attached :documents do
@@ -118,7 +99,7 @@ defmodule AshStorage.SortTest do
 
     storage do
       service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.SortTest.SortBlob)
+      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
       has_many_attached :documents

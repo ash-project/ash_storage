@@ -1,90 +1,68 @@
 defmodule AshStorage.Test.MatrixResources do
   @moduledoc false
-  # Defines `Blob`, `Attachment` and `Post` under the calling module: the
-  # attachments and actions of `AshStorage.Test.MatrixPost`, over a blob and an
-  # attachment resource (with `belongs_to_resource`) of their own, with the
-  # given resource configuration.
+  # Defines `Post` under the calling module, the host the attach matrix runs
+  # through, over a blob and an attachment resource (`AshStorage.Test.StorageResources`,
+  # with `belongs_to_resource`) defined next to it, or over existing ones.
   #
   # Options:
   #
+  #   * `:storage` - `{blob, attachment}` to use instead of defining them
+  #   * `:service` - the host's service (default the test service)
+  #   * `:domain` - default `AshStorage.Test.Domain`
   #   * `:multitenancy` - `nil`, `:context`, or `:attribute` (on `:org_id`, on
   #     all three resources)
   #   * `:policies` - `nil`; `:actor` for `authorize_if actor_present()` on
-  #     the blob and the attachment resource; or `:deny`, where the blob and
-  #     the attachment resource allow nothing but AshStorage's own calls and
-  #     the host requires an actor
+  #     the blob and the attachment resource; `:deny`, where the blob and the
+  #     attachment resource allow nothing but the library's calls and the host
+  #     requires an actor; or `:through_host`, which is `:deny` plus reads of
+  #     the rows through the host record
+
+  @attachments [:doc, :files, :fragile, :plain, :lazy]
 
   defmacro __using__(opts) do
     parent = __CALLER__.module
-    blob = Module.concat(parent, Blob)
-    attachment = Module.concat(parent, Attachment)
     post = Module.concat(parent, Post)
 
+    domain = Keyword.get(opts, :domain, AshStorage.Test.Domain)
     multitenancy = Keyword.get(opts, :multitenancy)
     policies = Keyword.get(opts, :policies)
+    service = Keyword.get(opts, :service, quote(do: {AshStorage.Service.Test, []}))
 
-    tenancy = tenancy(multitenancy)
-    org_id = org_id(multitenancy)
-    storage_policies = storage_policies(policies)
-    storage_authorizers = if policies, do: [Ash.Policy.Authorizer], else: []
+    {blob, attachment, storage} =
+      case Keyword.fetch(opts, :storage) do
+        {:ok, {:{}, _, _} = given} ->
+          raise ArgumentError,
+                "storage: must be {blob, attachment}, got: #{Macro.to_string(given)}"
+
+        {:ok, {blob, attachment}} ->
+          {Macro.expand(blob, __CALLER__), Macro.expand(attachment, __CALLER__), nil}
+
+        :error ->
+          {Module.concat(parent, Blob), Module.concat(parent, Attachment),
+           quote do
+             use AshStorage.Test.StorageResources,
+               domain: unquote(domain),
+               multitenancy: unquote(multitenancy),
+               policies: unquote(policies),
+               host: unquote(post),
+               attachments: unquote(@attachments)
+           end}
+      end
+
+    tenancy = AshStorage.Test.StorageResources.tenancy(multitenancy)
+    org_id = AshStorage.Test.StorageResources.org_id(multitenancy)
     host_policies = host_policies(policies)
-    host_authorizers = if policies == :deny, do: [Ash.Policy.Authorizer], else: []
+
+    host_authorizers =
+      if policies in [:deny, :through_host], do: [Ash.Policy.Authorizer], else: []
 
     quote do
-      defmodule unquote(blob) do
-        @moduledoc false
-        use Ash.Resource,
-          domain: AshStorage.Test.Domain,
-          data_layer: Ash.DataLayer.Ets,
-          authorizers: unquote(storage_authorizers),
-          extensions: [AshStorage.BlobResource]
-
-        ets do
-          private? true
-        end
-
-        unquote(tenancy)
-        unquote(storage_policies)
-
-        blob do
-        end
-
-        attributes do
-          uuid_primary_key :id
-          unquote(org_id)
-        end
-      end
-
-      defmodule unquote(attachment) do
-        @moduledoc false
-        use Ash.Resource,
-          domain: AshStorage.Test.Domain,
-          data_layer: Ash.DataLayer.Ets,
-          authorizers: unquote(storage_authorizers),
-          extensions: [AshStorage.AttachmentResource]
-
-        ets do
-          private? true
-        end
-
-        unquote(tenancy)
-        unquote(storage_policies)
-
-        attachment do
-          blob_resource(unquote(blob))
-          belongs_to_resource(:post, unquote(post))
-        end
-
-        attributes do
-          uuid_primary_key :id
-          unquote(org_id)
-        end
-      end
+      unquote(storage)
 
       defmodule unquote(post) do
         @moduledoc false
         use Ash.Resource,
-          domain: AshStorage.Test.Domain,
+          domain: unquote(domain),
           data_layer: Ash.DataLayer.Ets,
           authorizers: unquote(host_authorizers),
           extensions: [AshStorage]
@@ -97,7 +75,7 @@ defmodule AshStorage.Test.MatrixResources do
         unquote(host_policies)
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(unquote(service))
           blob_resource(unquote(blob))
           attachment_resource(unquote(attachment))
 
@@ -130,7 +108,7 @@ defmodule AshStorage.Test.MatrixResources do
         end
 
         identities do
-          identity :unique_slug, [:slug], pre_check_with: AshStorage.Test.Domain
+          identity :unique_slug, [:slug], pre_check_with: unquote(domain)
         end
 
         actions do
@@ -190,56 +168,7 @@ defmodule AshStorage.Test.MatrixResources do
     end
   end
 
-  defp tenancy(nil), do: nil
-
-  defp tenancy(:context) do
-    quote do
-      multitenancy do
-        strategy :context
-      end
-    end
-  end
-
-  defp tenancy(:attribute) do
-    quote do
-      multitenancy do
-        strategy :attribute
-        attribute :org_id
-      end
-    end
-  end
-
-  defp org_id(:attribute) do
-    quote do
-      attribute :org_id, :uuid, allow_nil?: false, public?: true
-    end
-  end
-
-  defp org_id(_multitenancy), do: nil
-
-  defp storage_policies(nil), do: nil
-
-  defp storage_policies(:deny) do
-    quote do
-      policies do
-        bypass AshStorage.Checks.AshStorageInteraction do
-          authorize_if always()
-        end
-      end
-    end
-  end
-
-  defp storage_policies(:actor) do
-    quote do
-      policies do
-        policy always() do
-          authorize_if actor_present()
-        end
-      end
-    end
-  end
-
-  defp host_policies(:deny) do
+  defp host_policies(policies) when policies in [:deny, :through_host] do
     quote do
       policies do
         policy always() do

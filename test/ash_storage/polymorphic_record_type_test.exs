@@ -6,83 +6,50 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   alias AshStorage.Operations
   alias AshStorage.Test.{ExtraAttrsPost, NoHeadPost, PolymorphicAttachment}
 
-  defmodule Article do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage]
+  # Two hosts that differ only in their name, so attachments on the same id
+  # differ only in their record type
+  for name <- [Article, Profile] do
+    defmodule Module.concat(__MODULE__, name) do
+      @moduledoc false
+      use Ash.Resource,
+        domain: AshStorage.Test.OpenDomain,
+        data_layer: Ash.DataLayer.Ets,
+        extensions: [AshStorage]
 
-    ets do
-      private? true
-    end
-
-    storage do
-      service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
-
-      has_one_attached :image do
-        variant(:uppercase, AshStorage.Test.UppercaseVariant)
+      ets do
+        private? true
       end
 
-      has_many_attached :files do
-        sort blob_id: :asc
-        variant(:uppercase, AshStorage.Test.UppercaseVariant)
+      storage do
+        service({AshStorage.Service.Test, []})
+        blob_resource(AshStorage.Test.Blob)
+        attachment_resource(AshStorage.Test.PolymorphicAttachment)
+
+        has_one_attached :image do
+          variant(:uppercase, AshStorage.Test.UppercaseVariant)
+        end
+
+        has_many_attached :files do
+          sort blob_id: :asc
+          variant(:uppercase, AshStorage.Test.UppercaseVariant)
+        end
       end
-    end
 
-    attributes do
-      uuid_primary_key :id, writable?: true
-    end
+      attributes do
+        uuid_primary_key :id, writable?: true
+      end
 
-    aggregates do
-      count :files_count, :files
-    end
+      aggregates do
+        count :files_count, :files
+      end
 
-    actions do
-      defaults [:read, :destroy, create: [:id], update: []]
+      actions do
+        defaults [:read, :destroy, create: [:id], update: []]
+      end
     end
   end
 
-  defmodule Profile do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage]
-
-    ets do
-      private? true
-    end
-
-    storage do
-      service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
-
-      has_one_attached :image do
-        variant(:uppercase, AshStorage.Test.UppercaseVariant)
-      end
-
-      has_many_attached :files do
-        sort blob_id: :asc
-        variant(:uppercase, AshStorage.Test.UppercaseVariant)
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id, writable?: true
-    end
-
-    aggregates do
-      count :files_count, :files
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:id], update: []]
-    end
-  end
+  alias __MODULE__.{Article, Profile}
 
   setup do
     id = Ash.UUID.generate()

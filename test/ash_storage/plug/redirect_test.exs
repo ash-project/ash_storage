@@ -10,16 +10,7 @@ defmodule AshStorage.Plug.RedirectTest do
   defmodule CapturingService do
     @moduledoc false
     # Reports the options `url/2` receives to the test process.
-    @behaviour AshStorage.Service
-
-    @impl true
-    def upload(_, _, _), do: :ok
-    @impl true
-    def download(_, _), do: {:error, :not_found}
-    @impl true
-    def delete(_, _), do: :ok
-    @impl true
-    def exists?(_, _), do: {:ok, false}
+    use AshStorage.Test.StubService
 
     @impl true
     def url(key, ctx) do

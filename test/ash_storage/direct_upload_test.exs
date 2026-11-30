@@ -10,36 +10,19 @@ defmodule AshStorage.DirectUploadTest do
   defmodule CountingService do
     @moduledoc false
     # The Test service, telling the test process about every read
-    @behaviour AshStorage.Service
-
-    alias AshStorage.Service.Test
-
-    @impl true
-    def upload(key, data, ctx), do: Test.upload(key, data, ctx)
+    use AshStorage.Test.DelegatingService
 
     @impl true
     def download(key, ctx) do
       send(self(), {:download, key})
-      Test.download(key, ctx)
+      AshStorage.Service.Test.download(key, ctx)
     end
 
     @impl true
     def head(key, ctx) do
       send(self(), {:head, key})
-      Test.head(key, ctx)
+      AshStorage.Service.Test.head(key, ctx)
     end
-
-    @impl true
-    def delete(key, ctx), do: Test.delete(key, ctx)
-
-    @impl true
-    def exists?(key, ctx), do: Test.exists?(key, ctx)
-
-    @impl true
-    def url(key, ctx), do: Test.url(key, ctx)
-
-    @impl true
-    def direct_upload(key, ctx), do: Test.direct_upload(key, ctx)
   end
 
   defmodule CountingPost do
@@ -224,10 +207,10 @@ defmodule AshStorage.DirectUploadTest do
 
   describe "AttachBlob on an upsert" do
     test "re-sending the blob the record already has does not derive it again" do
-      blob = direct_upload!(AshStorage.Test.MatrixPost, :doc, "shout", filename: "f.txt")
+      blob = direct_upload!(AshStorage.Test.Matrix.Plain.Post, :doc, "shout", filename: "f.txt")
 
       for _ <- 1..2 do
-        Ash.create!(AshStorage.Test.MatrixPost, %{slug: "resent", doc_blob_id: blob.id},
+        Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "resent", doc_blob_id: blob.id},
           action: :upsert_with_doc_blob
         )
       end

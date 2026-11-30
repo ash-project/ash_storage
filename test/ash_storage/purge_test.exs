@@ -6,8 +6,8 @@ defmodule AshStorage.PurgeTest do
   alias AshStorage.Test.{Blob, Post}
 
   test "a variant that another record has attached is kept" do
-    post = Ash.create!(AshStorage.Test.MatrixPost, %{slug: "source"})
-    other = Ash.create!(AshStorage.Test.MatrixPost, %{slug: "other"})
+    post = Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "source"})
+    other = Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "other"})
 
     {:ok, %{blob: source}} =
       Operations.attach(post, :doc, "shout", filename: "a.txt", content_type: "text/plain")
@@ -16,7 +16,7 @@ defmodule AshStorage.PurgeTest do
 
     Ash.create!(AshStorage.Test.PolymorphicAttachment, %{
       name: "plain",
-      record_type: AshStorage.Info.record_type(AshStorage.Test.MatrixPost),
+      record_type: AshStorage.Info.record_type(AshStorage.Test.Matrix.Plain.Post),
       record_id: other.id,
       blob_id: variant.id
     })

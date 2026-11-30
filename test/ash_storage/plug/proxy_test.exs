@@ -14,10 +14,8 @@ defmodule AshStorage.Plug.ProxyTest do
   defmodule RecordingService do
     @moduledoc false
     # Tells the test process about every download it is asked for.
-    @behaviour AshStorage.Service
+    use AshStorage.Test.StubService
 
-    @impl true
-    def upload(_, _, _), do: :ok
     @impl true
     def download(key, ctx) do
       send(Keyword.fetch!(ctx.service_opts, :test_pid), {:download_called, key})
@@ -25,9 +23,8 @@ defmodule AshStorage.Plug.ProxyTest do
     end
 
     @impl true
-    def delete(_, _), do: :ok
-    @impl true
     def exists?(_, _), do: {:ok, true}
+
     @impl true
     def url(key, _), do: "https://example.test/#{key}"
   end

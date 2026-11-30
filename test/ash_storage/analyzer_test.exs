@@ -234,7 +234,7 @@ defmodule AshStorage.AnalyzerTest do
       upload = %Plug.Upload{path: path, filename: "doc.txt", content_type: "text/plain"}
 
       post =
-        Ash.create!(AshStorage.Test.MatrixPost, %{slug: "write-target", doc: upload},
+        Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "write-target", doc: upload},
           action: :create_with_doc
         )
 

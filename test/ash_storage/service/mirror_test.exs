@@ -23,18 +23,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "returns {:ok, primary_attrs} when primary returns extra attrs" do
       defmodule PrimaryWithAttrs do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
         def upload(_, _, _), do: {:ok, %{encryption_key: "primary-key"}}
-        @impl true
-        def download(_, _), do: {:error, :not_found}
-        @impl true
-        def delete(_, _), do: :ok
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [
@@ -49,18 +41,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "halts and returns error if a child fails" do
       defmodule FailingChild do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
         def upload(_, _, _), do: {:error, :boom}
-        @impl true
-        def download(_, _), do: {:error, :not_found}
-        @impl true
-        def delete(_, _), do: :ok
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [
@@ -95,18 +79,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "propagates non-not_found errors from primary" do
       defmodule ErroringPrimary do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
-        def upload(_, _, _), do: :ok
-        @impl true
         def download(_, _), do: {:error, :timeout}
-        @impl true
-        def delete(_, _), do: :ok
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [
@@ -142,18 +118,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "halts on first child error" do
       defmodule FailingDelete do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
-        def upload(_, _, _), do: :ok
-        @impl true
-        def download(_, _), do: {:error, :not_found}
-        @impl true
         def delete(_, _), do: {:error, :forbidden}
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [

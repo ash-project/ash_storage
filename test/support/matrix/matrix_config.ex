@@ -1,3 +1,10 @@
+# The test domain's shared blob and polymorphic attachment resources
+defmodule AshStorage.Test.Matrix.Plain do
+  @moduledoc false
+  use AshStorage.Test.MatrixResources,
+    storage: {AshStorage.Test.Blob, AshStorage.Test.PolymorphicAttachment}
+end
+
 defmodule AshStorage.Test.Matrix.Context do
   @moduledoc false
   use AshStorage.Test.MatrixResources, multitenancy: :context
@@ -31,12 +38,12 @@ defmodule AshStorage.Test.MatrixConfig do
 
   alias AshStorage.Test.Matrix
 
-  def names, do: [:plain, :context, :attribute, :actor, :deny]
+  def names, do: [:plain, :context, :attribute, :actor, :no_authorize, :deny]
 
   def build(:plain) do
     %{
       name: :plain,
-      post: AshStorage.Test.MatrixPost,
+      post: AshStorage.Test.Matrix.Plain.Post,
       blob: AshStorage.Test.Blob,
       attachment: AshStorage.Test.PolymorphicAttachment,
       caller: [],
@@ -60,7 +67,14 @@ defmodule AshStorage.Test.MatrixConfig do
     resources(Matrix.Actor, :actor, [actor: %{id: "actor"}], %{})
   end
 
-  # Blob and attachment allow nothing but the library's own calls
+  # The `:actor` resources, called with `authorize?: false` and no actor: the
+  # library's calls carry the caller's `authorize?`, so the policies are
+  # skipped there too
+  def build(:no_authorize) do
+    resources(Matrix.Actor, :no_authorize, [authorize?: false], %{})
+  end
+
+  # Blob and attachment allow nothing but the library's calls
   def build(:deny) do
     resources(Matrix.Deny, :deny, [actor: %{id: "actor"}], %{})
   end
