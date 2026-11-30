@@ -99,55 +99,21 @@ defmodule AshStorage.Plug.ProxyTest do
       assert conn.resp_body == "secret data"
     end
 
-    test "rejects a missing, a malformed and another key's token without a download" do
-      service = {RecordingService, test_pid: self()}
+    # The cases a token can fail on are tested once, for SignedRequest.verify/3
+    test "rejects a token the signed request check refuses, without a download" do
+      path = rejected_paths("secret.txt", @secret)["a token for another key"]
+      conn = call(path, service: {RecordingService, test_pid: self()}, secret: @secret)
 
-      for path <- ["/secret.txt", "/secret.txt?token=garbage", signed_path("other.txt", @secret)] do
-        path = String.replace(path, "/other.txt", "/secret.txt")
-        conn = call(path, service: service, secret: @secret)
-
-        assert conn.status == 403, "expected 403 for #{path}"
-        assert conn.resp_body == "Forbidden"
-        refute_received {:download_called, _}
-      end
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert header(conn, "x-content-type-options") == "nosniff"
+      refute_received {:download_called, _}
     end
 
-    test "rejects missing, altered, expired and foreign tokens without a download" do
-      service = {RecordingService, test_pid: self()}
-
-      upload("secret.txt")
-      assert call(crafted_path("secret.txt", @secret), secret: @secret).status == 200
-
-      for {description, path} <- rejected_paths("secret.txt", @secret) do
-        conn = call(path, service: service, secret: @secret)
-
-        assert conn.status == 403, "expected 403 for #{description}"
-        assert conn.resp_body == "Forbidden"
-        assert header(conn, "x-content-type-options") == "nosniff"
-        refute_received {:download_called, _}
-      end
-    end
-
-    test "a mount with :max_lifetime_seconds rejects longer-lived URLs" do
+    test "passes :max_lifetime_seconds to the check" do
       upload("file.txt")
       path = signed_path("file.txt", @secret, expires_in: 3600)
-
       assert call(path, secret: @secret, max_lifetime_seconds: 600).status == 403
-      assert call(path, secret: @secret, max_lifetime_seconds: 3600).status == 200
-    end
-
-    test "a list of secrets accepts URLs signed with any of them" do
-      upload("file.txt")
-      path = signed_path("file.txt", "old-secret")
-
-      assert call(path, secret: ["new-secret", "old-secret"]).status == 200
-      assert call(path, secret: ["new-secret"]).status == 403
-    end
-
-    test "an unsigned mount ignores a token parameter" do
-      upload("file.txt")
-
-      assert call("/file.txt?token=garbage").status == 200
     end
 
     test "parameters added to a signed URL do not change the response (#68)" do

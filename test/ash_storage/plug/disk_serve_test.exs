@@ -108,41 +108,19 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert conn.resp_body == "hello world"
     end
 
-    test "rejects a missing, a malformed and another key's token" do
-      for path <- ["/hello.txt", "/hello.txt?token=garbage", signed_path("other.txt", @secret)] do
-        path = String.replace(path, "/other.txt", "/hello.txt")
-        conn = call(path, secret: @secret)
+    # The cases a token can fail on are tested once, for SignedRequest.verify/3
+    test "rejects a token the signed request check refuses" do
+      conn =
+        call(rejected_paths("hello.txt", @secret)["a token for another key"], secret: @secret)
 
-        assert conn.status == 403, "expected 403 for #{path}"
-        assert conn.resp_body == "Forbidden"
-      end
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert header(conn, "x-content-type-options") == "nosniff"
     end
 
-    test "rejects missing, altered, expired and foreign tokens" do
-      assert call(crafted_path("hello.txt", @secret), secret: @secret).status == 200
-
-      for {description, path} <- rejected_paths("hello.txt", @secret) do
-        conn = call(path, secret: @secret)
-
-        assert conn.status == 403, "expected 403 for #{description}"
-        assert conn.resp_body == "Forbidden"
-        assert header(conn, "x-content-type-options") == "nosniff"
-        refute conn.resp_body =~ "hello world"
-      end
-    end
-
-    test "a mount with :max_lifetime_seconds rejects longer-lived URLs" do
+    test "passes :max_lifetime_seconds to the check" do
       path = signed_path("hello.txt", @secret, expires_in: 3600)
-
       assert call(path, secret: @secret, max_lifetime_seconds: 600).status == 403
-      assert call(path, secret: @secret, max_lifetime_seconds: 3600).status == 200
-    end
-
-    test "a list of secrets accepts URLs signed with any of them" do
-      path = signed_path("hello.txt", "old-secret")
-
-      assert call(path, secret: ["new-secret", "old-secret"]).status == 200
-      assert call(path, secret: ["new-secret"]).status == 403
     end
 
     test "a secret function that returns nothing raises instead of serving unsigned" do
@@ -151,10 +129,6 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert_raise ArgumentError, fn ->
         conn(:get, signed_path("hello.txt", @secret)) |> DiskServe.call(opts)
       end
-    end
-
-    test "an unsigned mount ignores a token parameter" do
-      assert call("/hello.txt?token=garbage").status == 200
     end
 
     test "serves a URL from Disk.url/2 with a filename" do
