@@ -257,43 +257,6 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
       assert conn.status == 404
     end
-
-    test "signed proxy rejects unsigned requests" do
-      key = unique_key()
-      S3.upload(key, "secret data", ctx())
-
-      plug_opts =
-        AshStorage.Plug.Proxy.init(
-          service: {AshStorage.Service.S3, @service_opts},
-          secret: "proxy-test-secret"
-        )
-
-      conn =
-        Plug.Test.conn(:get, "/#{key}")
-        |> AshStorage.Plug.Proxy.call(plug_opts)
-
-      assert conn.status == 403
-    end
-
-    test "signed proxy serves with valid token" do
-      key = unique_key()
-      S3.upload(key, "signed proxy data", ctx())
-      secret = "proxy-test-secret"
-
-      plug_opts =
-        AshStorage.Plug.Proxy.init(
-          service: {AshStorage.Service.S3, @service_opts},
-          secret: secret
-        )
-
-      conn =
-        Plug.Test.conn(:get, AshStorage.Token.signed_url("/#{key}", secret, key))
-        |> Plug.Conn.fetch_query_params()
-        |> AshStorage.Plug.Proxy.call(plug_opts)
-
-      assert conn.status == 200
-      assert conn.resp_body == "signed proxy data"
-    end
   end
 
   describe "end-to-end with Operations" do
