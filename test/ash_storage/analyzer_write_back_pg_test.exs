@@ -9,64 +9,22 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   alias AshStorage.Operations
 
   # Jobs run without an actor: the triggers have no actor persister
-  defmodule Blob do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.BlobResource, AshOban]
-
-    postgres do
-      table "storage_blobs"
-      repo(AshStorage.TestRepo)
-    end
-
-    blob do
-    end
-
-    oban do
-      triggers do
-        trigger :run_pending_analyzers do
-          action :run_pending_analyzers
-          read_action :read
-          where expr(pending_analyzers == true)
-          scheduler_cron("* * * * *")
-          max_attempts(1)
-          scheduler_module_name(AshStorage.AnalyzerWriteBackPgTest.Blob.AnalyzersScheduler)
-          worker_module_name(AshStorage.AnalyzerWriteBackPgTest.Blob.AnalyzersWorker)
-        end
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-  end
+  use AshStorage.Test.StorageResources,
+    data_layer: :postgres,
+    attachment: false,
+    oban: [triggers: [:run_pending_analyzers], max_attempts: 1]
 
   for {host, bypass?} <- [GuardedPost: true, LockedPost: false] do
-    attachment = Module.concat(__MODULE__, "#{host}Attachment")
+    storage = Module.concat(__MODULE__, "#{host}Storage")
+    attachment = Module.concat(storage, Attachment)
     host = Module.concat(__MODULE__, host)
 
-    defmodule attachment do
+    defmodule storage do
       @moduledoc false
-      use Ash.Resource,
-        domain: AshStorage.Test.OpenDomain,
-        data_layer: AshPostgres.DataLayer,
-        extensions: [AshStorage.AttachmentResource]
-
-      postgres do
-        table "storage_attachments"
-        repo(AshStorage.TestRepo)
-      end
-
-      attachment do
-        blob_resource(AshStorage.AnalyzerWriteBackPgTest.Blob)
-        belongs_to_resource(:post, host)
-      end
-
-      attributes do
-        uuid_primary_key :id
-      end
+      use AshStorage.Test.StorageResources,
+        data_layer: :postgres,
+        blob: AshStorage.AnalyzerWriteBackPgTest.Blob,
+        host: host
     end
 
     # A host only an actor may read or change; with the bypass, the library's
@@ -136,26 +94,12 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
     def change(changeset, _opts, _context), do: changeset
   end
 
-  defmodule HookedAttachment do
+  defmodule HookedStorage do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.AttachmentResource]
-
-    postgres do
-      table "storage_attachments"
-      repo(AshStorage.TestRepo)
-    end
-
-    attachment do
-      blob_resource(AshStorage.AnalyzerWriteBackPgTest.Blob)
-      belongs_to_resource(:post, AshStorage.AnalyzerWriteBackPgTest.HookedPost)
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      blob: AshStorage.AnalyzerWriteBackPgTest.Blob,
+      host: AshStorage.AnalyzerWriteBackPgTest.HookedPost
   end
 
   defmodule HookedPost do
@@ -173,7 +117,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.AnalyzerWriteBackPgTest.Blob)
-      attachment_resource(AshStorage.AnalyzerWriteBackPgTest.HookedAttachment)
+      attachment_resource(AshStorage.AnalyzerWriteBackPgTest.HookedStorage.Attachment)
 
       has_one_attached :report do
         analyzer(AshStorage.Test.TestAnalyzer,
@@ -199,72 +143,13 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
   end
 
   # Blob, attachment and host rows in a tenant, without policies
-  defmodule TenantBlob do
+  defmodule Tenant do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.BlobResource, AshOban]
-
-    postgres do
-      table "storage_blobs"
-      repo(AshStorage.TestRepo)
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    blob do
-    end
-
-    oban do
-      triggers do
-        trigger :run_pending_analyzers do
-          action :run_pending_analyzers
-          read_action :read
-          where expr(pending_analyzers == true)
-          scheduler_cron("* * * * *")
-          max_attempts(1)
-          scheduler_module_name(AshStorage.AnalyzerWriteBackPgTest.TenantBlob.AnalyzersScheduler)
-          worker_module_name(AshStorage.AnalyzerWriteBackPgTest.TenantBlob.AnalyzersWorker)
-        end
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-  end
-
-  defmodule TenantAttachment do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.AttachmentResource]
-
-    postgres do
-      table "storage_attachments"
-      repo(AshStorage.TestRepo)
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    attachment do
-      blob_resource(AshStorage.AnalyzerWriteBackPgTest.TenantBlob)
-      belongs_to_resource(:post, AshStorage.AnalyzerWriteBackPgTest.TenantPost)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      multitenancy: :attribute,
+      host: AshStorage.AnalyzerWriteBackPgTest.TenantPost,
+      oban: [triggers: [:run_pending_analyzers], max_attempts: 1]
   end
 
   defmodule TenantPost do
@@ -286,8 +171,8 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
 
     storage do
       service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.AnalyzerWriteBackPgTest.TenantBlob)
-      attachment_resource(AshStorage.AnalyzerWriteBackPgTest.TenantAttachment)
+      blob_resource(AshStorage.AnalyzerWriteBackPgTest.Tenant.Blob)
+      attachment_resource(AshStorage.AnalyzerWriteBackPgTest.Tenant.Attachment)
 
       has_one_attached :report do
         analyzer(AshStorage.Test.TestAnalyzer,
@@ -309,7 +194,8 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
     end
   end
 
-  alias __MODULE__.{GuardedPost, HookedPost, LockedPost, TenantBlob, TenantPost}
+  alias __MODULE__.{Blob, GuardedPost, HookedPost, LockedPost, TenantPost}
+  alias __MODULE__.Tenant.Blob, as: TenantBlob
 
   @actor %{id: "writer"}
   @analyzer to_string(AshStorage.Test.TestAnalyzer)

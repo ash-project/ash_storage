@@ -5,46 +5,11 @@ defmodule AshStorage.DependentPgTest do
 
   alias AshStorage.Operations
 
-  defmodule SyncBlob do
+  defmodule Sync do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.BlobResource]
-
-    postgres do
-      table "storage_blobs"
-      repo(AshStorage.TestRepo)
-    end
-
-    blob do
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-  end
-
-  defmodule SyncAttachment do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.AttachmentResource]
-
-    postgres do
-      table "storage_attachments"
-      repo(AshStorage.TestRepo)
-    end
-
-    attachment do
-      blob_resource(AshStorage.DependentPgTest.SyncBlob)
-      belongs_to_resource(:post, AshStorage.DependentPgTest.SyncPost)
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      host: AshStorage.DependentPgTest.SyncPost
   end
 
   defmodule SyncPost do
@@ -61,8 +26,8 @@ defmodule AshStorage.DependentPgTest do
 
     storage do
       service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.DependentPgTest.SyncBlob)
-      attachment_resource(AshStorage.DependentPgTest.SyncAttachment)
+      blob_resource(AshStorage.DependentPgTest.Sync.Blob)
+      attachment_resource(AshStorage.DependentPgTest.Sync.Attachment)
 
       has_one_attached(:cover_image)
     end
@@ -90,7 +55,7 @@ defmodule AshStorage.DependentPgTest do
 
     assert {:ok, _} = Ash.get(SyncPost, post.id)
     assert Ash.load!(post, :cover_image).cover_image.blob_id == blob.id
-    assert {:ok, _} = Ash.get(SyncBlob, blob.id)
+    assert {:ok, _} = Ash.get(Sync.Blob, blob.id)
     assert AshStorage.Service.Test.exists?(blob.key)
   end
 

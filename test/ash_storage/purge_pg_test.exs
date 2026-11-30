@@ -13,26 +13,12 @@ defmodule AshStorage.PurgePgTest do
     |> Ash.create!()
   end
 
-  defmodule DiskAttachment do
+  defmodule DiskStorage do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.AttachmentResource]
-
-    postgres do
-      table "storage_attachments"
-      repo(AshStorage.TestRepo)
-    end
-
-    attachment do
-      blob_resource(AshStorage.Test.PgBlob)
-      belongs_to_resource(:post, AshStorage.PurgePgTest.DiskPost)
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      blob: AshStorage.Test.PgBlob,
+      host: AshStorage.PurgePgTest.DiskPost
   end
 
   defmodule DiskPost do
@@ -54,7 +40,7 @@ defmodule AshStorage.PurgePgTest do
       )
 
       blob_resource(AshStorage.Test.PgBlob)
-      attachment_resource(AshStorage.PurgePgTest.DiskAttachment)
+      attachment_resource(AshStorage.PurgePgTest.DiskStorage.Attachment)
       has_one_attached(:cover_image)
     end
 

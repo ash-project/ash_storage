@@ -11,91 +11,18 @@ defmodule AshStorage.JobScopePgTest do
 
   # Blob rows a caller without an actor may not touch; AshOban's calls are
   # allowed, the library's calls inside a job run as the job's actor
-  defmodule Blob do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      authorizers: [Ash.Policy.Authorizer],
-      extensions: [AshStorage.BlobResource, AshOban]
+  use AshStorage.Test.StorageResources,
+    data_layer: :postgres,
+    multitenancy: :attribute,
+    policies: :actor,
+    attachment_policies: nil,
+    host: AshStorage.JobScopePgTest.Post,
+    oban: [
+      triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers],
+      actor_persister: AshStorage.Test.ActorPersister
+    ]
 
-    postgres do
-      table "storage_blobs"
-      repo(AshStorage.TestRepo)
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    blob do
-    end
-
-    policies do
-      bypass AshOban.Checks.AshObanInteraction do
-        authorize_if always()
-      end
-
-      policy always() do
-        authorize_if actor_present()
-      end
-    end
-
-    oban do
-      triggers do
-        for {name, condition} <- [
-              purge_blob: :pending_purge,
-              run_pending_variants: :pending_variants,
-              run_pending_analyzers: :pending_analyzers
-            ] do
-          trigger name do
-            action name
-            read_action :read
-            where expr(^ref(condition) == true)
-            actor_persister(AshStorage.Test.ActorPersister)
-            scheduler_cron("* * * * *")
-            max_attempts(3)
-            scheduler_module_name(Module.concat(__MODULE__, Macro.camelize("#{name}_scheduler")))
-            worker_module_name(Module.concat(__MODULE__, Macro.camelize("#{name}_worker")))
-          end
-        end
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-  end
-
-  defmodule Attachment do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage.AttachmentResource]
-
-    postgres do
-      table "storage_attachments"
-      repo(AshStorage.TestRepo)
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    attachment do
-      blob_resource(AshStorage.JobScopePgTest.Blob)
-      belongs_to_resource(:post, AshStorage.JobScopePgTest.Post)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-  end
+  alias __MODULE__.Blob
 
   defmodule Post do
     @moduledoc false

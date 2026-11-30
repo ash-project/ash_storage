@@ -20,151 +20,22 @@ defmodule AshStorage.AttachMatrixPgTest do
   alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.{KnownGap, PgAttachment, PgBlob, PgPost}
 
-  defmodule DenyBlob do
+  # Blob and attachment rows that allow nothing but the library's and AshOban's
+  # calls, and a host that requires an actor
+  defmodule Deny do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      authorizers: [Ash.Policy.Authorizer],
-      extensions: [AshStorage.BlobResource, AshOban]
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      policies: :deny,
+      host: AshStorage.AttachMatrixPgTest.Deny.Post,
+      oban: [triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers]]
 
-    postgres do
-      table "storage_blobs"
-      repo(AshStorage.TestRepo)
-    end
-
-    blob do
-    end
-
-    policies do
-      bypass AshStorage.Checks.AshStorageInteraction do
-        authorize_if always()
-      end
-
-      bypass AshOban.Checks.AshObanInteraction do
-        authorize_if always()
-      end
-    end
-
-    oban do
-      triggers do
-        for {name, condition} <- [
-              purge_blob: :pending_purge,
-              run_pending_variants: :pending_variants,
-              run_pending_analyzers: :pending_analyzers
-            ] do
-          trigger name do
-            action name
-            read_action :read
-            where expr(^ref(condition) == true)
-            scheduler_cron("* * * * *")
-            max_attempts(3)
-            scheduler_module_name(Module.concat(__MODULE__, Macro.camelize("#{name}_scheduler")))
-            worker_module_name(Module.concat(__MODULE__, Macro.camelize("#{name}_worker")))
-          end
-        end
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-  end
-
-  defmodule DenyAttachment do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      authorizers: [Ash.Policy.Authorizer],
-      extensions: [AshStorage.AttachmentResource]
-
-    postgres do
-      table "storage_attachments"
-      repo(AshStorage.TestRepo)
-    end
-
-    attachment do
-      blob_resource(AshStorage.AttachMatrixPgTest.DenyBlob)
-      belongs_to_resource(:post, AshStorage.AttachMatrixPgTest.DenyPost)
-    end
-
-    policies do
-      bypass AshStorage.Checks.AshStorageInteraction do
-        authorize_if always()
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-  end
-
-  defmodule DenyPost do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      authorizers: [Ash.Policy.Authorizer],
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service({AshStorage.Service.Test, []})
-      blob_resource(AshStorage.AttachMatrixPgTest.DenyBlob)
-      attachment_resource(AshStorage.AttachMatrixPgTest.DenyAttachment)
-
-      has_one_attached :cover_image do
-        variant(:eager_upper, AshStorage.Test.UppercaseVariant, generate: :eager)
-        variant(:oban_upper, AshStorage.Test.UppercaseVariant, generate: :oban)
-      end
-
-      has_many_attached(:documents, dependent: :detach)
-
-      has_one_attached :report do
-        analyzer(AshStorage.Test.TestAnalyzer, analyze: :oban)
-        variant(:eager_upper, AshStorage.Test.UppercaseVariant, generate: :eager)
-        variant(:oban_upper, AshStorage.Test.UppercaseVariant, generate: :oban)
-      end
-
-      has_one_attached :fragile do
-        variant(:checked, AshStorage.Test.FailOnMarkerVariant, generate: :eager)
-      end
-    end
-
-    policies do
-      policy always() do
-        authorize_if actor_present()
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title], update: [:title]]
-
-      for name <- [:cover_image, :report, :fragile] do
-        update :"update_#{name}" do
-          require_atomic? false
-          argument name, :file, allow_nil?: true
-
-          change attach_file(name)
-        end
-
-        update :"update_#{name}_blob" do
-          require_atomic? false
-          argument :"#{name}_blob_id", :uuid, allow_nil?: true
-
-          change attach_blob(name, argument: :"#{name}_blob_id")
-        end
-      end
+    defmodule Post do
+      @moduledoc false
+      use AshStorage.Test.PgPostResource,
+        storage:
+          {AshStorage.AttachMatrixPgTest.Deny.Blob, AshStorage.AttachMatrixPgTest.Deny.Attachment},
+        policies: :deny
     end
   end
 
@@ -189,9 +60,9 @@ defmodule AshStorage.AttachMatrixPgTest do
 
   defp configuration(:deny) do
     %{
-      post: DenyPost,
-      blob: DenyBlob,
-      attachment: DenyAttachment,
+      post: Deny.Post,
+      blob: Deny.Blob,
+      attachment: Deny.Attachment,
       caller: [actor: %{id: "actor"}],
       inspect: [authorize?: false]
     }
