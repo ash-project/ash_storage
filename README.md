@@ -405,7 +405,7 @@ mix test --include s3_integration test/ash_storage/service/s3_integration_test.e
 mix test --include azure_integration test/ash_storage/service/azure_blob_integration_test.exs
 ```
 
-The S3 suite starts MinIO with Docker. The Azure suite starts Azurite with Docker. Disk and Test service coverage run as part of the normal test suite.
+The S3 suite starts RustFS, an S3-compatible server, with Docker. The Azure suite starts Azurite with Docker. Disk and Test service coverage run as part of the normal test suite.
 
 ## Storage keys
 
