@@ -170,13 +170,26 @@ defmodule AshStorage.Service.MirrorTest do
   end
 
   describe "url/2 and direct_upload/2" do
+    # Children that build different URLs, so the one used can be told apart
+    setup do
+      ctx =
+        Context.new(
+          services: [
+            {TestService, name: @primary_table, base_url: "http://primary.test"},
+            {TestService, name: @secondary_table, base_url: "http://secondary.test"}
+          ]
+        )
+
+      %{ctx: ctx}
+    end
+
     test "url/2 only consults the primary", %{ctx: ctx} do
-      assert "http://test.local/storage/photo.jpg" == Mirror.url("photo.jpg", ctx)
+      assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx)
     end
 
     test "direct_upload/2 only consults the primary", %{ctx: ctx} do
       assert {:ok, %{url: url, method: :put}} = Mirror.direct_upload("photo.jpg", ctx)
-      assert url =~ "http://test.local/storage/direct/photo.jpg"
+      assert url == "http://primary.test/direct/photo.jpg"
     end
   end
 

@@ -3,6 +3,8 @@ defmodule AshStorage.Service.ContextTest do
 
   alias AshStorage.Service.Context
 
+  doctest AshStorage.Service.Context
+
   describe "new/2" do
     test "defaults the new blob-metadata fields to nil" do
       ctx = Context.new([])

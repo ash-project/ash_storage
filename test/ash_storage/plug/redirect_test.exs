@@ -50,7 +50,6 @@ defmodule AshStorage.Plug.RedirectTest do
       )
 
     conn(:get, path)
-    |> Plug.Conn.fetch_query_params()
     |> Redirect.call(plug_opts)
   end
 
@@ -109,7 +108,6 @@ defmodule AshStorage.Plug.RedirectTest do
         Redirect.init(service: {CapturingService, test_pid: self()})
 
       conn(:get, "/doc.pdf?disposition=attachment&filename=annual-report.pdf")
-      |> Plug.Conn.fetch_query_params()
       |> Redirect.call(plug_opts)
 
       assert_received {:url_called, "doc.pdf", opts}
@@ -181,6 +179,22 @@ defmodule AshStorage.Plug.RedirectTest do
       path = signed_path("doc.pdf", @secret) <> "&disposition=attachment&filename=evil.exe"
 
       assert azure_params(path, secret: @secret) == %{"rscd" => "attachment"}
+    end
+
+    test "on an unsigned mount the filename parameter does not choose the content type" do
+      opts = captured_opts("/abc123?filename=evil.html", inline: ["text/html"])
+
+      refute opts[:content_type] == "text/html"
+      assert opts[:disposition] == "attachment"
+    end
+
+    test "an unsigned filename parameter does not choose the content type" do
+      path = signed_path("abc123", @secret) <> "&filename=evil.html"
+      opts = captured_opts(path, secret: @secret, inline: ["text/html"])
+
+      refute opts[:content_type] == "text/html"
+      refute opts[:filename] == "evil.html"
+      assert opts[:disposition] == "attachment"
     end
 
     test "the claims reach the service" do

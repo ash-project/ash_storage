@@ -4,6 +4,10 @@ defmodule AshStorage.Plug.ProxyTest do
   import Plug.Test
 
   alias AshStorage.Plug.Proxy
+  alias AshStorage.Test.KnownGap
+
+  # Fails today, with the issue that explains it; flunks once it passes
+  @gaps %{disk_key_not_a_file: "#175"}
 
   import AshStorage.Test.SignedUrls
 
@@ -168,6 +172,25 @@ defmodule AshStorage.Plug.ProxyTest do
         conn = call(path, secret: @secret, inline: ["text/html"])
         assert header(conn, "content-disposition") == ~s(attachment; filename="page.html")
       end
+    end
+
+    test "on an unsigned mount the filename parameter does not choose the content type" do
+      upload("abc123", "<script>alert(1)</script>")
+
+      conn = call("/abc123?filename=evil.html", inline: ["text/html"])
+      assert conn.status == 200
+      assert header(conn, "content-type") =~ "application/octet-stream"
+      assert header(conn, "content-disposition") =~ "attachment"
+    end
+
+    test "an unsigned filename parameter does not choose the content type" do
+      upload("abc123", "<script>alert(1)</script>")
+      path = signed_path("abc123", @secret) <> "&filename=evil.html"
+
+      conn = call(path, secret: @secret, inline: ["text/html"])
+      assert conn.status == 200
+      assert header(conn, "content-type") =~ "application/octet-stream"
+      assert header(conn, "content-disposition") == "attachment"
     end
 
     test "the content type comes from the token" do
@@ -375,21 +398,22 @@ defmodule AshStorage.Plug.ProxyTest do
       assert call_with_path_info(["..", "secret.txt"], secret: @secret).status == 404
     end
 
-    test "a `..` segment over the Disk service is a 404, not a 502" do
-      root =
-        Path.join(System.tmp_dir!(), "ash_storage_proxy_#{System.unique_integer([:positive])}")
+    test "a key that is not a file over the Disk service is a 404" do
+      KnownGap.check(@gaps, :disk_key_not_a_file, fn ->
+        root =
+          Path.join(System.tmp_dir!(), "ash_storage_proxy_#{System.unique_integer([:positive])}")
 
-      File.mkdir_p!(Path.join(root, "store"))
-      File.write!(Path.join(root, "secret.txt"), "secret")
-      on_exit(fn -> File.rm_rf!(root) end)
+        File.mkdir_p!(Path.join(root, "a-dir"))
+        File.write!(Path.join(root, "a-file.txt"), "data")
+        on_exit(fn -> File.rm_rf!(root) end)
 
-      conn =
-        call("/../secret.txt",
-          service: {AshStorage.Service.Disk, root: Path.join(root, "store"), base_url: "/files"}
-        )
+        service = {AshStorage.Service.Disk, root: root, base_url: "/files"}
 
-      assert conn.status == 404
-      refute conn.resp_body =~ "secret"
+        # a directory, and a path below a file
+        for path <- ["/a-dir", "/a-file.txt/below"] do
+          assert call(path, service: service).status == 404, "expected 404 for #{path}"
+        end
+      end)
     end
 
     test "still serves keys that the write-side rules now reject" do

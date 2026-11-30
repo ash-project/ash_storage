@@ -20,28 +20,95 @@ defmodule AshStorage.ObanIntegrationTest do
     |> Ash.create!()
   end
 
-  describe "service_opts persistence" do
-    test "attach persists service_opts on the blob" do
-      post = create_post!()
+  # A host on the Disk service, which persists its root on the blob
+  defmodule DiskDomain do
+    @moduledoc false
+    use Ash.Domain, validate_config_inclusion?: false
 
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
-
-      # Test service has no service_opts_fields, so should be empty
-      assert blob.service_opts == %{}
+    resources do
+      allow_unregistered? true
     end
   end
 
-  describe "parsed_service_opts calculation" do
-    test "reconstitutes service opts from stored map" do
-      post = create_post!()
+  defmodule DiskAttachment do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.ObanIntegrationTest.DiskDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage.AttachmentResource]
+
+    postgres do
+      table "storage_attachments"
+      repo(AshStorage.TestRepo)
+    end
+
+    attachment do
+      blob_resource(AshStorage.Test.PgBlob)
+      belongs_to_resource(:post, AshStorage.ObanIntegrationTest.DiskPost)
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+  end
+
+  defmodule DiskPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.ObanIntegrationTest.DiskDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage]
+
+    postgres do
+      table "posts"
+      repo(AshStorage.TestRepo)
+    end
+
+    storage do
+      service(
+        {AshStorage.Service.Disk,
+         root: Path.join(System.tmp_dir!(), "ash_storage_service_opts_test"), base_url: "/files"}
+      )
+
+      blob_resource(AshStorage.Test.PgBlob)
+      attachment_resource(AshStorage.ObanIntegrationTest.DiskAttachment)
+      has_one_attached(:cover_image)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, allow_nil?: false, public?: true
+    end
+
+    actions do
+      defaults [:read, create: [:title]]
+    end
+  end
+
+  @disk_root Path.join(System.tmp_dir!(), "ash_storage_service_opts_test")
+
+  describe "service_opts persistence" do
+    setup do
+      on_exit(fn -> File.rm_rf!(@disk_root) end)
+    end
+
+    test "attach persists the service's root on the blob" do
+      post = Ash.create!(DiskPost, %{title: "disk"})
 
       {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
 
-      blob = Ash.load!(blob, :parsed_service_opts)
-      # Test service doesn't define service_opts_fields, returns []
-      assert blob.parsed_service_opts == []
+      assert Ash.get!(PgBlob, blob.id).service_opts == %{"root" => @disk_root}
+    end
+
+    test "parsed_service_opts gives the stored root back" do
+      post = Ash.create!(DiskPost, %{title: "disk"})
+
+      {:ok, %{blob: blob}} =
+        AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
+
+      blob = Ash.load!(Ash.get!(PgBlob, blob.id), :parsed_service_opts)
+      assert blob.parsed_service_opts == [root: @disk_root]
     end
   end
 

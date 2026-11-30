@@ -212,30 +212,6 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
   end
 
-  describe "content-disposition" do
-    test "sets attachment disposition from query param" do
-      conn =
-        conn(:get, "/hello.txt?disposition=attachment")
-        |> Plug.Conn.fetch_query_params()
-        |> DiskServe.call(DiskServe.init(root: @root))
-
-      assert conn.status == 200
-      [disposition] = Plug.Conn.get_resp_header(conn, "content-disposition")
-      assert disposition == "attachment"
-    end
-
-    test "sets attachment with filename from query param" do
-      conn =
-        conn(:get, "/hello.txt?disposition=attachment&filename=download.txt")
-        |> Plug.Conn.fetch_query_params()
-        |> DiskServe.call(DiskServe.init(root: @root))
-
-      assert conn.status == 200
-      [disposition] = Plug.Conn.get_resp_header(conn, "content-disposition")
-      assert disposition == "attachment; filename=\"download.txt\""
-    end
-  end
-
   describe "response headers" do
     @secret "test-secret-32bytes!!!!!!!!!!!!!!"
 

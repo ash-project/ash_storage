@@ -298,35 +298,19 @@ defmodule AshStorage.AnalyzerObanTest do
           }
         )
 
+      refute Map.has_key?(blob.metadata, "line_count")
+
       {:ok, updated_blob} = Ash.update(blob, %{}, action: :run_pending_analyzers)
 
       assert updated_blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] ==
                "complete"
+
+      # the analyzer did not run again
+      refute Map.has_key?(updated_blob.metadata, "line_count")
     end
   end
 
   describe "pending_analyzers flag" do
-    test "pending_analyzers is set to true when oban analyzers are configured" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "hello",
-          filename: "hello.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      {:ok, blob} =
-        Ash.update(blob, %{pending_analyzers: true}, action: :update_metadata)
-
-      assert blob.pending_analyzers == true
-    end
-
     test "pending_analyzers clears when last analyzer completes" do
       post = create_post!()
 

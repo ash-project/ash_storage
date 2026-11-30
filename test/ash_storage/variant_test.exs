@@ -165,6 +165,8 @@ defmodule AshStorage.VariantTest do
       }
 
       {:ok, target} = AshStorage.Pipeline.resolve(AshStorage.Test.VariantPost, :document)
+      keys = Enum.sort(AshStorage.Service.Test.list_keys())
+      variants = Enum.map(blob.variants, & &1.id)
 
       assert {:error, :transform_failed} =
                AshStorage.VariantGenerator.generate(
@@ -173,6 +175,9 @@ defmodule AshStorage.VariantTest do
                  target,
                  %AshStorage.Pipeline.Scope{}
                )
+
+      assert Enum.sort(AshStorage.Service.Test.list_keys()) == keys
+      assert Enum.map(Ash.load!(blob, :variants).variants, & &1.id) == variants
     end
   end
 
