@@ -55,31 +55,90 @@ resources that shared an attachment resource could load each other's files when
 their records had equal ids. The `<name>_url`, `<name>_urls` and variant URL
 calculations load through that relationship and change with it.
 
-Who this affects: a row is now loaded only when its `record_type` is the value
-of `AshStorage.Info.record_type/1` for the host resource, which is the module
-name as a string, for example `"Elixir.MyApp.Post"`. Rows stored under another
-value no longer load:
-
-- rows written before the host resource's module was renamed or moved;
-- rows your own code created with a different `record_type`.
+Who this affects: a row is now loaded only when its `record_type` is the record
+type the attachment resource lists for the host resource (see the next
+section). Rows stored under another value no longer load, for example rows your
+code created with a different `record_type`.
 
 Attaching, detaching, purging and the `dependent` option already matched on
 `record_type`, so they were already skipping such rows.
 
-What to do: list the stored values, and rewrite the ones that are not the
-module name of a current host resource. Use your attachment table's name.
+What to do: list the hosts as the next section describes, and make the stored
+values match them.
 
-```sql
-SELECT record_type, count(*) FROM storage_attachments GROUP BY record_type;
+## Polymorphic attachment resources list their hosts
 
-UPDATE storage_attachments
-SET record_type = 'Elixir.MyApp.Blog.Post'
-WHERE record_type = 'Elixir.MyApp.Post';
+This affects attachment resources with no `belongs_to_resource`, and hosts of
+an attachment resource whose `belongs_to_resource` entries leave them out.
+
+What changed: such an attachment resource lists each resource that attaches
+files through it, with the value stored in `record_type` for its rows. Before,
+that value was the host's module name, for example `"Elixir.MyApp.Post"`, so
+renaming or moving a module cut it off from its files.
+
+```elixir
+attachment do
+  blob_resource MyApp.StorageBlob
+  host "post", MyApp.Post
+  host "comment", MyApp.Comment
+end
 ```
 
-A record that was given a new file after the rename has a row under each value.
-After the update both rows belong to it again, so for a `has_one_attached`
-remove the one you do not want first.
+An attachment resource has either `host` entries or `belongs_to_resource`
+entries, not both, and lists each record type and each resource once.
+
+Who this affects: every host of a polymorphic attachment resource. A host that
+is not listed does not compile:
+
+```text
+MyApp.Post attaches files through MyApp.StorageAttachment, which stores
+the owner of each row as a record type and does not list MyApp.Post.
+Add it to that resource's `attachment` section:
+
+    host "post", MyApp.Post
+
+The first argument is stored in each attachment row's `record_type`.
+To keep rows written before this was required, use the value they have:
+
+    host "Elixir.MyApp.Post", MyApp.Post
+```
+
+What to do: add a `host` line for each host, then make the stored values
+match. List them, and rewrite each one to the record type you chose. Use your
+attachment table's name.
+
+```sql
+SELECT record_type, count(*) FROM storage_attachments GROUP BY 1;
+
+UPDATE storage_attachments SET record_type = 'post' WHERE record_type = 'Elixir.MyApp.Post';
+```
+
+Rows under the name a module had before a rename need the same update; a
+record that was given a new file after the rename has a row under each value,
+so for a `has_one_attached` remove the one you do not want first.
+
+To change no data, list each host with the value its rows have, as the second
+form in the error shows: `host "Elixir.MyApp.Post", MyApp.Post`.
+
+`AshStorage.Info.record_type/1` returns the listed value, and `nil` for a host
+whose attachment resource has a `belongs_to_resource` for it, where the foreign
+key names the owner.
+
+A host whose attachment resource has `belongs_to_resource` entries, but none
+for it, no longer compiles either:
+
+```text
+MyApp.Comment attaches files through MyApp.StorageAttachment, which has
+`belongs_to_resource` for other resources only. Add
+`belongs_to_resource :comment, MyApp.Comment` to it, or use another attachment
+resource.
+```
+
+Such a host could not work before: attaching tried to write its rows with
+`record_type` and `record_id`, which that attachment resource does not have,
+so no row could be written. Add the entry
+the error shows and a migration for its foreign key, or point the host at a
+polymorphic attachment resource.
 
 ## `AshStorage.Transformer` and `Operations.attach_many/1` are removed
 

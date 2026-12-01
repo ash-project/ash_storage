@@ -16,6 +16,16 @@ defmodule AshStorage.FileArgumentTest do
     end
   end
 
+  # A polymorphic attachment resource for the hosts of this file
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"nested_attach_post", AshStorage.FileArgumentTest.NestedAttachPost}
+      ]
+  end
+
   defmodule NestedAttachPost do
     @moduledoc false
     # Attaches the file argument by running the generated `attach_cover_image`
@@ -33,7 +43,7 @@ defmodule AshStorage.FileArgumentTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.FileArgumentTest.Storage.Attachment)
 
       has_one_attached :cover_image do
         analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])
