@@ -72,12 +72,9 @@ defmodule AshStorage.Pipeline do
              },
              extra_attrs
            ),
+         # the file is in the service before the row exists
          {:ok, blob} <-
-           Rows.create_blob(
-             target.blob_resource,
-             attrs,
-             Scope.to_opts(scope)
-           ) do
+           Rows.create_blob(target.blob_resource, attrs, :stored, Scope.to_opts(scope)) do
       {:ok, blob, :stored}
     end
   end
@@ -101,10 +98,11 @@ defmodule AshStorage.Pipeline do
   Takes a blob that was uploaded directly to the service.
 
   The blob must be readable with `scope`, and must be neither a variant nor
-  marked for purge. When `record` already links this blob under the target's
+  `:purging`. When `record` already links this blob under the target's
   attachment it is `:linked`, and nothing else is asked. Otherwise the
   service confirms the upload with `head/2`, when it has one: the blob's
-  checksum must match the service's, an empty one is filled in from it.
+  checksum must match the service's, an empty one is filled in from it. A
+  `:pending` blob becomes `:stored` in the same update.
   """
   @spec adopt(term(), Target.t(), Scope.t(), struct() | nil) ::
           {:ok, struct(), :adopted | :linked} | {:error, term()}
@@ -125,7 +123,7 @@ defmodule AshStorage.Pipeline do
 
   defp fetch_adoptable(blob_ref, target, scope) do
     case Ash.get(target.blob_resource, blob_ref, Scope.to_opts(scope, action: :read_blobs)) do
-      {:ok, %{variant_of_blob_id: nil, pending_purge: false} = blob} -> {:ok, blob}
+      {:ok, %{variant_of_blob_id: nil, state: state} = blob} when state != :purging -> {:ok, blob}
       _ -> {:error, :blob_not_found}
     end
   end
@@ -138,36 +136,36 @@ defmodule AshStorage.Pipeline do
     end
   end
 
+  # What the service says about the upload, written in one update together
+  # with the move from `:pending` to `:stored`. A blob that is `:stored`
+  # already, adopted by a second record, is not written to.
   defp confirm(blob, target, scope) do
     service_mod = blob.service_name
 
-    if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
-      with {:ok, info} <- service_mod.head(blob.key, Target.blob_context(blob, scope, target)) do
-        compare_checksum(blob, service_md5(info), scope)
+    checked =
+      if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
+        with {:ok, info} <- service_mod.head(blob.key, Target.blob_context(blob, scope, target)) do
+          compare_checksum(blob, service_md5(info))
+        end
+      else
+        {:ok, %{}}
       end
-    else
-      {:ok, blob}
+
+    with {:ok, changes} <- checked do
+      changes = if blob.state == :stored, do: changes, else: Map.put(changes, :state, :stored)
+
+      if changes == %{},
+        do: {:ok, blob},
+        else: Rows.update_blob(blob, :update_blob, changes, Scope.to_opts(scope))
     end
   end
 
-  defp compare_checksum(blob, service_md5, scope) do
+  defp compare_checksum(blob, service_md5) do
     case if(blob.checksum in [nil, ""], do: nil, else: blob.checksum) do
-      ^service_md5 ->
-        {:ok, blob}
-
-      nil ->
-        Rows.update_blob(
-          blob,
-          :update_blob,
-          %{checksum: service_md5},
-          Scope.to_opts(scope)
-        )
-
-      _ when is_nil(service_md5) ->
-        {:error, :checksum_unverifiable}
-
-      _ ->
-        {:error, :checksum_mismatch}
+      ^service_md5 -> {:ok, %{}}
+      nil -> {:ok, %{checksum: service_md5}}
+      _ when is_nil(service_md5) -> {:error, :checksum_unverifiable}
+      _ -> {:error, :checksum_mismatch}
     end
   end
 
@@ -347,7 +345,7 @@ defmodule AshStorage.Pipeline do
   - `:detach` removes the attachment rows only.
   - `:purge` also destroys each blob's variant rows, then the blob row, and
     returns a deletion per destroyed row. The files are not touched.
-  - `:mark` sets `pending_purge` on each blob instead and enqueues the
+  - `:mark` moves each blob to `:purging` instead and enqueues the
     `:purge_blob` job for it.
   """
   @spec unlink([struct()], :detach | :purge | :mark, Target.t(), Scope.t()) ::

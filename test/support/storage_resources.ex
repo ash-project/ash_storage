@@ -35,11 +35,12 @@ defmodule AshStorage.Test.StorageResources do
   #     derived from the blob resource's name. With policies, AshOban's calls
   #     are allowed.
 
-  # Each trigger, named after its action, and the attribute its `where` matches
+  # Each trigger, named after its action, and the attribute and value its
+  # `where` matches
   @triggers [
-    purge_blob: :pending_purge,
-    run_pending_variants: :pending_variants,
-    run_pending_analyzers: :pending_analyzers
+    purge_blob: {:state, :purging},
+    run_pending_variants: {:pending_variants, true},
+    run_pending_analyzers: {:pending_analyzers, true}
   ]
 
   defmacro __using__(opts) do
@@ -189,7 +190,7 @@ defmodule AshStorage.Test.StorageResources do
 
     triggers =
       for name <- Keyword.fetch!(oban, :triggers) do
-        condition = Keyword.fetch!(@triggers, name)
+        {attribute, value} = Keyword.fetch!(@triggers, name)
         camelized = Macro.camelize(to_string(name))
 
         persister_option =
@@ -206,7 +207,7 @@ defmodule AshStorage.Test.StorageResources do
           trigger unquote(name) do
             action unquote(name)
             unquote(read_action_option)
-            where expr(^ref(unquote(condition)) == true)
+            where expr(^ref(unquote(attribute)) == unquote(value))
             unquote(persister_option)
             scheduler_cron("* * * * *")
             max_attempts(unquote(max_attempts))

@@ -142,7 +142,7 @@ defmodule AshStorage.Transformers.InternalActions do
         scheduler would purge every blob, not only those awaiting a purge. Add this line to \
         the trigger:
 
-            where expr(pending_purge == true)
+            where expr(state == :purging)
         """)
       end
     end)

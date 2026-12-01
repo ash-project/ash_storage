@@ -105,10 +105,16 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
         []
       end
 
-    Enum.reduce(base_attrs ++ polymorphic_attrs, {:ok, dsl_state}, fn {name, type, opts},
-                                                                      {:ok, dsl_state} ->
-      Ash.Resource.Builder.add_new_attribute(dsl_state, name, type, opts)
-    end)
+    with {:ok, dsl_state} <-
+           Enum.reduce(base_attrs ++ polymorphic_attrs, {:ok, dsl_state}, fn {name, type, opts},
+                                                                             {:ok, dsl_state} ->
+             Ash.Resource.Builder.add_new_attribute(dsl_state, name, type, opts)
+           end) do
+      Ash.Resource.Builder.add_new_create_timestamp(dsl_state, :inserted_at,
+        public?: false,
+        writable?: false
+      )
+    end
   end
 
   defp add_relationships({:ok, dsl_state}, blob_resource, belongs_to_resources) do

@@ -18,7 +18,7 @@ defmodule AshStorage.Test.PgBlob do
       trigger :purge_blob do
         action :purge_blob
         read_action :read_blobs
-        where expr(pending_purge == true)
+        where expr(state == :purging)
         scheduler_cron("* * * * *")
         max_attempts(3)
         scheduler_module_name(AshStorage.Test.PgBlob.PurgeBlobScheduler)

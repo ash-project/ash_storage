@@ -10,9 +10,10 @@ defmodule AshStorage.Pipeline.Rows do
 
   @changeset_opts [:actor, :tenant, :authorize?, :tracer, :context]
 
-  # What a new blob row may be given. A service's extra attributes from
-  # `upload/3` are merged into it, so they are held to the same list: a
-  # service cannot, say, mark a new blob for purge.
+  # What a new blob row may be given besides its `state`. A service's extra
+  # attributes from `upload/3` are merged into it, so they are held to the
+  # same list; the state is the library's alone and is added after the check,
+  # so a service cannot, say, mark a new blob for purge.
   @blob_attributes [
     :key,
     :filename,
@@ -36,26 +37,32 @@ defmodule AshStorage.Pipeline.Rows do
     :analyzers,
     :pending_analyzers,
     :pending_variants,
-    :pending_purge,
+    :state,
     :checksum
   ]
 
   @doc """
-  Creates a blob row with `attrs`: the stored file's attributes, and any
-  extra attributes its service returned from `upload/3`.
+  Creates a blob row in `state` with `attrs`: the stored file's attributes,
+  and any extra attributes its service returned from `upload/3`.
   """
-  @spec create_blob(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
-  def create_blob(blob_resource, attrs, opts) do
+  @spec create_blob(Ash.Resource.t(), map(), :pending | :stored, keyword()) ::
+          {:ok, struct()} | {:error, term()}
+  def create_blob(blob_resource, attrs, state, opts) when state in [:pending, :stored] do
     with :ok <- check_new_blob(attrs, @blob_attributes) do
-      create(blob_resource, :create_blob, attrs, opts)
+      create(blob_resource, :create_blob, Map.put(attrs, :state, state), opts)
     end
   end
 
-  @doc "Creates the blob row of a variant."
+  @doc "Creates the blob row of a variant, which is stored when it is created."
   @spec create_variant(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
   def create_variant(blob_resource, attrs, opts) do
     with :ok <- check_new_blob(attrs, @variant_attributes) do
-      create(blob_resource, :create_variant, attrs, opts)
+      create(
+        blob_resource,
+        :create_variant,
+        Map.put(attrs, :state, :stored),
+        opts
+      )
     end
   end
 

@@ -37,7 +37,9 @@ defmodule AshStorage.AttributeVisibilityTest do
         :service_name,
         :service_opts,
         :analyzers,
-        :pending_purge,
+        :state,
+        :inserted_at,
+        :updated_at,
         :pending_analyzers,
         :pending_variants,
         :variant_of_blob_id,
@@ -46,6 +48,9 @@ defmodule AshStorage.AttributeVisibilityTest do
       ]
 
       assert visibility(Blob, names) == Map.new(names, &{&1, {false, false}})
+
+      assert Ash.Resource.Info.attribute(Blob, :state).constraints[:one_of] ==
+               [:pending, :stored, :purging]
     end
 
     test "the relationships stay public" do
@@ -136,7 +141,7 @@ defmodule AshStorage.AttributeVisibilityTest do
     end
   end
 
-  # A service whose upload/3 returns an attribute a new blob does not take
+  # A service whose upload/3 returns attributes a new blob does not take
   defmodule PurgingService do
     @moduledoc false
     use AshStorage.Test.DelegatingService
@@ -144,7 +149,7 @@ defmodule AshStorage.AttributeVisibilityTest do
     @impl true
     def upload(key, data, ctx) do
       :ok = AshStorage.Service.Test.upload(key, data, ctx)
-      {:ok, %{pending_purge: true, metadata: %{"from" => "service"}}}
+      {:ok, %{pending_variants: true, state: :purging, metadata: %{"from" => "service"}}}
     end
   end
 
@@ -188,9 +193,14 @@ defmodule AshStorage.AttributeVisibilityTest do
 
     assert {:error, error} = AshStorage.Operations.attach(post, :cover, "x", filename: "x.txt")
 
-    assert Exception.message(error) =~
+    message = Exception.message(error)
+
+    assert message =~
              "AshStorage.AttributeVisibilityTest.PurgingService returned attributes from " <>
-               "upload/3 that a new blob does not take: :pending_purge."
+               "upload/3 that a new blob does not take: "
+
+    assert [_, refused] = Regex.run(~r/does not take: (.*?)\. /, message)
+    assert refused |> String.split(", ") |> Enum.sort() == [":pending_variants", ":state"]
 
     assert Ash.read!(Blob) == []
   end

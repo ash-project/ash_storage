@@ -78,7 +78,7 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
         key: key,
         filename: "x.txt",
         service_name: AshStorage.Service.Test,
-        pending_purge: true
+        state: :purging
       })
 
     AshOban.Test.schedule_and_run_triggers(Blob)

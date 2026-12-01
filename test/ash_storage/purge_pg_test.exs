@@ -177,7 +177,7 @@ defmodule AshStorage.PurgePgTest do
       assert AshStorage.Service.Test.exists?(blob.key)
       # Blob still exists and is NOT marked for purge
       existing_blob = Ash.get!(PgBlob, blob.id)
-      refute existing_blob.pending_purge
+      assert existing_blob.state == :stored
     end
   end
 
