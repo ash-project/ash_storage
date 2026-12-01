@@ -55,12 +55,17 @@ defmodule AshStorage.AttachmentResource do
   ## Attributes
 
   Always added:
-  - `name` (string, required) - attachment name (e.g. "avatar")
+  - `name` (string, required) - attachment name (e.g. "avatar"); public, not
+    writable
 
-  When no `belongs_to_resource` is declared (polymorphic mode):
+  When no `belongs_to_resource` is declared (polymorphic mode), private and
+  not writable:
   - `record_type` (string, required) - the owning resource's record type, as
     its `host` entry lists it; see `AshStorage.Info.record_type/1`
   - `record_id` (string, required) - the ID of the owning record
+
+  The foreign keys of `blob` and of each `belongs_to_resource` are private and
+  not writable too; the relationships are public.
 
   ## Relationships
 
@@ -73,8 +78,8 @@ defmodule AshStorage.AttachmentResource do
   ## Actions
 
   AshStorage calls these itself; call `AshStorage.Operations` and the host's
-  actions instead. A resource that declares an action under one of these names
-  does not compile.
+  actions instead. They accept no input. A resource that declares an action
+  under one of these names does not compile.
 
   - `:create_attachment` (create)
   - `:read_attachments` (read)

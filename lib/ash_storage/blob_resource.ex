@@ -19,26 +19,42 @@ defmodule AshStorage.BlobResource do
         end
       end
 
-  The following attributes are added automatically:
-  - `key` (string, required) - unique storage key
+  The following attributes are added automatically.
+
+  Public and writable, so an action of yours may change them:
   - `filename` (string, required)
+  - `metadata` (map, default `%{}`) - the caller's metadata and what analyzers found
+
+  Public, not writable:
   - `content_type` (string)
   - `byte_size` (integer) - file size in bytes (nil for pending direct uploads)
+
+  Private and not writable, the library's bookkeeping. They are on the records
+  your code loads, but not in API layers, filters from outside, or the input
+  of any action:
+  - `key` (string, required) - unique storage key
   - `checksum` (string) - base64-encoded MD5 (nil for pending direct uploads)
   - `service_name` (atom, required)
-  - `service_opts` (keyword, default `[]`) - persisted service options for async operations
-  - `metadata` (map, default `%{}`)
-  - `pending_purge` (boolean, default `false`) - whether this blob is awaiting async deletion
+  - `service_opts` (map, default `%{}`) - persisted service options for async operations
+  - `analyzers` (map, default `%{}`) - each analyzer's status
+  - `pending_purge`, `pending_analyzers`, `pending_variants` (booleans, default
+    `false`) - work a background job still has to do
+  - `variant_of_blob_id`, `variant_name`, `variant_digest` - set on a variant's
+    blob
+
+  To show one of the private values through an API, add a calculation, for
+  example `calculate :analysis, :map, expr(analyzers)`.
 
   The following actions are added. AshStorage calls them itself; call
-  `AshStorage.Operations` and the host's actions instead. A resource that
-  declares an action under one of these names does not compile.
+  `AshStorage.Operations` and the host's actions instead. They accept no
+  input: the library sets the attributes itself. A resource that declares an
+  action under one of these names does not compile.
 
-  - `:create_blob` (create) - accepts the blob attributes
+  - `:create_blob` (create)
   - `:read_blobs` (read) - with optional keyset pagination; the read
     action the AshOban triggers below should name
   - `:destroy_blob` (destroy)
-  - `:update_blob` (update) - the attributes the library updates
+  - `:update_blob` (update)
   - `:mark_for_purge` (update) - sets `pending_purge` to `true`
   - `:complete_analysis` (update) - records one analyzer's outcome:
     its `status`, the metadata it found (`metadata_to_merge`), when it failed,

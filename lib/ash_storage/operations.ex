@@ -117,7 +117,7 @@ defmodule AshStorage.Operations do
 
       with {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, nil),
            {:ok, blob} <-
-             Ash.create(
+             AshStorage.Pipeline.Rows.create_blob(
                target.blob_resource,
                %{
                  key: key,
@@ -131,7 +131,7 @@ defmodule AshStorage.Operations do
                },
                # No host action authorizes this, so the blob is created as one
                # of the library's own calls; the caller authorizes beforehand
-               Scope.to_opts(scope, action: :create_blob)
+               Scope.to_opts(scope)
              ),
            {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do
         {:ok, Map.put(upload_info, :blob, blob)}

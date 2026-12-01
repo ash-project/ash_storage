@@ -299,11 +299,10 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
         )
 
       blob =
-        Ash.update!(
-          blob,
-          %{analyzers: pending_analyzers(["a", "b"]), pending_analyzers: true},
-          action: :update_blob
-        )
+        Ash.Seed.update!(blob, %{
+          analyzers: pending_analyzers(["a", "b"]),
+          pending_analyzers: true
+        })
 
       %{blob: blob}
     end
@@ -320,6 +319,10 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
     end
 
     test "keep each other's entries, one of them with a write error", %{blob: stale} do
+      # the atomic update sets attributes no action may accept
+      refute Ash.Resource.Info.attribute(Blob, :analyzers).writable?
+      refute Ash.Resource.Info.attribute(Blob, :pending_analyzers).writable?
+
       complete!(stale, "a", "the host refused the write")
       complete!(stale, "b", nil)
 

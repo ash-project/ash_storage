@@ -23,15 +23,6 @@ defmodule AshStorage.AttachmentResourceTest do
       assert rel.type == :belongs_to
       assert rel.destination == AshStorage.Test.Post
     end
-
-    test "create action accepts FK attributes" do
-      action = Ash.Resource.Info.action(Attachment, :create_attachment)
-      assert :post_id in action.accept
-      assert :blob_id in action.accept
-      assert :name in action.accept
-      refute :record_type in action.accept
-      refute :record_id in action.accept
-    end
   end
 
   describe "multiple belongs_to_resource" do
@@ -59,14 +50,6 @@ defmodule AshStorage.AttachmentResourceTest do
       assert rel.destination == AshStorage.Test.Comment
       assert rel.allow_nil? == true
     end
-
-    test "create action accepts both FK attributes" do
-      action = Ash.Resource.Info.action(MultiAttachment, :create_attachment)
-      assert :post_id in action.accept
-      assert :comment_id in action.accept
-      assert :blob_id in action.accept
-      assert :name in action.accept
-    end
   end
 
   describe "no belongs_to_resource (polymorphic)" do
@@ -90,14 +73,6 @@ defmodule AshStorage.AttachmentResourceTest do
       rels = Ash.Resource.Info.relationships(PolymorphicAttachment)
       assert length(rels) == 1
       assert hd(rels).name == :blob
-    end
-
-    test "create action accepts polymorphic attributes" do
-      action = Ash.Resource.Info.action(PolymorphicAttachment, :create_attachment)
-      assert :record_type in action.accept
-      assert :record_id in action.accept
-      assert :blob_id in action.accept
-      assert :name in action.accept
     end
   end
 

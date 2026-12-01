@@ -92,10 +92,11 @@ defmodule AshStorage.Pipeline.Purge do
   @doc "Sets `pending_purge` on `blob`, for the `:purge_blob` job to remove it."
   @spec mark(struct(), Scope.t()) :: {:ok, struct()} | {:error, term()}
   def mark(blob, %Scope{} = scope) do
-    Ash.update(
+    AshStorage.Pipeline.Rows.update_blob(
       blob,
+      :mark_for_purge,
       %{pending_purge: true},
-      Scope.to_opts(scope, action: :mark_for_purge, return_record?: true)
+      Scope.to_opts(scope)
     )
   end
 

@@ -119,10 +119,10 @@ defmodule AshStorage.VariantGenerator do
         }
         |> Map.merge(extra_blob_attrs)
 
-      Ash.create(
+      AshStorage.Pipeline.Rows.create_variant(
         target.blob_resource,
         blob_attrs,
-        Scope.to_opts(scope, action: :create_variant)
+        Scope.to_opts(scope)
       )
     end
   end

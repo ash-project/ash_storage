@@ -153,19 +153,12 @@ defmodule AshStorage.AnalyzerPgTest do
         )
 
       # Add analyzers map
-      {:ok, blob} =
-        Ash.update(
-          blob,
-          %{
-            analyzers: %{
-              to_string(AshStorage.Test.TestAnalyzer) => %{
-                "status" => "pending",
-                "opts" => %{}
-              }
-            }
-          },
-          action: :update_blob
-        )
+      blob =
+        Ash.Seed.update!(blob, %{
+          analyzers: %{
+            to_string(AshStorage.Test.TestAnalyzer) => %{"status" => "pending", "opts" => %{}}
+          }
+        })
 
       {:ok, updated_blob} =
         Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
@@ -237,8 +230,7 @@ defmodule AshStorage.AnalyzerPgTest do
             pending_analyzers([AshStorage.Test.TestAnalyzer, AshStorage.Test.FailingAnalyzer])
         )
 
-      {:ok, blob} =
-        Ash.update(blob, %{pending_analyzers: true}, action: :update_blob)
+      blob = Ash.Seed.update!(blob, %{pending_analyzers: true})
 
       # Run only TestAnalyzer — FailingAnalyzer is still pending
       {:ok, _blob} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)

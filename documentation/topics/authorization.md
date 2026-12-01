@@ -331,12 +331,13 @@ makes, including the jobs it enqueues.
 ## Not covered
 
 - Field policies on the blob and attachment resources are not supported. The
-  library reads and updates fields such as `key`, `metadata` and `analyzers`
-  as the caller, and a field policy that refuses a caller breaks that caller's
-  attaches, for example inside an analyzer's `:complete_analysis`
-  update, with
-  or without the bypass. Field policies there work only if they admit every
-  caller of a host action.
+  library reads `content_type`, `filename` and `metadata` as the caller, and
+  for a caller a field policy refuses, they come back as `Ash.ForbiddenField`,
+  with or without a `field_policy_bypass` for
+  `AshStorage.Checks.AshStorageInteraction`. The attach still succeeds and the
+  plain URL still works, but silently: eager analyzers stay `"pending"`, and
+  on-demand variant URLs are `nil`. With `private_fields :hide` or `:include`
+  on these resources, attaching, the URL calculations and purging raise.
 - Who may download a file. That is decided by whoever holds its URL and by the
   serving plug, not by policies; see [Serving files](serving.md). Serving that
   looks up the blob, and could check policies on it, is proposed in
