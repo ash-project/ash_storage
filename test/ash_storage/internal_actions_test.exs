@@ -1,7 +1,7 @@
 defmodule AshStorage.InternalActionsTest do
   # The actions AshStorage generates on blob and attachment resources: their
-  # names, the fallback primary read, and the read action of AshOban triggers
-  # on the generated actions.
+  # names, the fallback primary read, the names reserved on a host, and the
+  # read action of AshOban triggers on the generated actions.
   use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
@@ -146,6 +146,31 @@ defmodule AshStorage.InternalActionsTest do
                {:destroy_attachment, :destroy, false},
                {:read_attachments, :read, false}
              ]
+    end
+  end
+
+  describe "names reserved on a host" do
+    for {kind, section, declaration, name} <- [
+          {"action", :actions, "actions do\n update :attach_cover\n end", :attach_cover},
+          {"action", :actions, "actions do\n update :purge_cover\n end", :purge_cover},
+          {"relationship", :relationships,
+           "relationships do\n has_one :cover, AshStorage.Test.Blob\n end", :cover},
+          {"attribute", :attributes, "attributes do\n attribute :cover_url, :string\n end",
+           :cover_url},
+          {"calculation", :calculations,
+           "calculations do\n calculate :cover_thumb_url, :string, expr(\"x\")\n end",
+           :cover_thumb_url}
+        ] do
+      test "the #{kind} #{name} does not compile" do
+        error = compile_host_error(:"clashing_#{unquote(name)}", unquote(declaration))
+
+        assert error.path == [unquote(section), unquote(name)]
+
+        assert error.message =~
+                 "declares the #{unquote(kind)} `#{inspect(unquote(name))}`, which AshStorage " <>
+                   "generates for the attachment `:cover`. Rename the #{unquote(kind)} or the " <>
+                   "attachment."
+      end
     end
   end
 
@@ -466,6 +491,33 @@ defmodule AshStorage.InternalActionsTest do
       end
     end
     """
+  end
+
+  defp compile_host_error(name, declaration) do
+    module = Module.concat(__MODULE__, Macro.camelize("#{name}"))
+
+    assert_raise Spark.Error.DslError, fn ->
+      compile_string("""
+      defmodule #{inspect(module)} do
+        use Ash.Resource,
+          domain: AshStorage.Test.OpenDomain,
+          data_layer: Ash.DataLayer.Ets,
+          extensions: [AshStorage]
+
+        storage do
+          service({AshStorage.Service.Test, []})
+          blob_resource(AshStorage.Test.Blob)
+          attachment_resource(AshStorage.Test.Attachment)
+
+          has_one_attached :cover do
+            variant :thumb, AshStorage.Test.UppercaseVariant
+          end
+        end
+
+        #{declaration}
+      end
+      """)
+    end
   end
 
   defp compile_trigger_error(name, read_action, actions \\ "") do

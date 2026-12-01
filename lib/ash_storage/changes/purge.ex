@@ -8,6 +8,7 @@ defmodule AshStorage.Changes.Purge do
   @impl true
   def init(opts), do: {:ok, opts}
 
+  # sobelow_skip ["DOS.BinToAtom"]
   @impl true
   def change(changeset, opts, context) do
     attachment_name = opts[:attachment_name]
@@ -26,7 +27,7 @@ defmodule AshStorage.Changes.Purge do
              Pipeline.unlink(to_purge, :purge, target, scope) do
         {:ok,
          record
-         |> Ash.Resource.put_metadata(:purged_attachments, purged)
+         |> Ash.Resource.put_metadata(:"#{attachment_name}_purged", purged)
          |> Hooks.defer_deletions(deletions, nested?)}
       end
     end)

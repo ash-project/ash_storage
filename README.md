@@ -120,8 +120,17 @@ by it, whatever its name.
 This automatically adds:
 
 - `has_one :cover_image` / `has_many :documents` relationships to load attachments
-- A `cover_image_url` calculation for each `has_one_attached`
+- A `cover_image_url` calculation for each `has_one_attached`, `documents_urls`
+  for each `has_many_attached`, and one per variant (`cover_image_thumbnail_url`)
+- `attach_cover_image`, `detach_cover_image` and `purge_cover_image` update
+  actions, and `:write_analyzer_attributes` when an analyzer has
+  `write_attributes`
 - A `url` calculation on each attachment record
+
+These names are reserved: a host that declares one of them itself does not
+compile. The blob and attachment resources get the actions the library calls
+itself, such as `:read_blobs` and `:create_attachment`, none of them primary,
+and a primary `:read` when they declare none.
 
 ### Policies and multitenancy
 
