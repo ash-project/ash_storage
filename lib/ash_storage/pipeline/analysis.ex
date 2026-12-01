@@ -7,7 +7,7 @@ defmodule AshStorage.Pipeline.Analysis do
 
   require Logger
 
-  alias AshStorage.Pipeline.{Owner, Rows, Scope, Source, Target}
+  alias AshStorage.Pipeline.{BlobKey, Owner, Rows, Scope, Source, Target}
 
   @max_error_length 500
 
@@ -123,7 +123,10 @@ defmodule AshStorage.Pipeline.Analysis do
           %{status: "complete", metadata_to_merge: result, write_error: write_error}
 
         {:error, reason} ->
-          Logger.warning("AshStorage analyzer #{analyzer_key} failed on blob #{blob.id}")
+          Logger.warning(
+            "AshStorage analyzer #{analyzer_key} failed on blob #{inspect(BlobKey.value(blob))}"
+          )
+
           %{status: "error", metadata_to_merge: %{}, error: error_text(reason)}
 
         :skipped ->
@@ -285,7 +288,7 @@ defmodule AshStorage.Pipeline.Analysis do
 
         :not_found ->
           Logger.warning(
-            "AshStorage analyzer #{analyzer_key} on blob #{blob.id} did not write its " <>
+            "AshStorage analyzer #{analyzer_key} on blob #{inspect(BlobKey.value(blob))} did not write its " <>
               "result: host record #{host} not found or not readable"
           )
 
@@ -293,7 +296,7 @@ defmodule AshStorage.Pipeline.Analysis do
 
         {:error, error} ->
           Logger.warning(
-            "AshStorage analyzer #{analyzer_key} on blob #{blob.id} could not write its " <>
+            "AshStorage analyzer #{analyzer_key} on blob #{inspect(BlobKey.value(blob))} could not write its " <>
               "result to host record #{host}: " <> log_text(error)
           )
 

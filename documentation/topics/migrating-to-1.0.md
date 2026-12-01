@@ -1259,3 +1259,44 @@ Give every `path` that returns a fixed key a unique part, for example
 `"avatars/#{user_id}/#{AshStorage.generate_key()}"`, and under multitenancy
 the tenant. Add `require_atomic? false` to update actions of yours on blob and
 attachment resources on ETS or Mnesia.
+
+## Key types
+
+This affects blob resources whose primary key is not a UUID, polymorphic
+hosts whose key is not a string, and hosts over `belongs_to_resource`.
+
+What changed:
+
+- A blob resource needs exactly one primary key attribute, of any name and
+  type; the library reads a blob's key by that name. A variant's `variant_of_blob_id`, the attachment's `blob_id` and the
+  `blob_id` argument of `detach_<name>` and `purge_<name>` take its type and
+  constraints. Before, they were UUIDs, and a blob resource with another key
+  could not be attached to.
+- A polymorphic attachment resource still stores the host's key as text in
+  `record_id`. The relationship from the host now joins on no attribute and
+  compares `record_id` with the key cast to text, so on Postgres filters,
+  sorts and aggregates over it work for a `uuid` key (before:
+  `operator does not exist: uuid = text`), and on ETS an integer key finds
+  its files (before: never). A host key of a custom type whose stored text
+  differs from what `to_string/1` gives for it is not supported.
+- The `blob_id` argument is typed: `Operations.detach/3` and
+  `Operations.purge/3` cast a UUID given as a string, and refuse a value that
+  is not a valid id with an `Ash.Error.Invalid`.
+
+Who this affects: nobody with UUID keys everywhere, who has nothing to do.
+These now fail to compile, each with an error that says what to change:
+
+- a blob resource with no primary key or a composite one;
+- a host over a polymorphic attachment resource whose key is not a UUID, an
+  integer or a string, for example a decimal;
+- a host whose `belongs_to_resource` foreign key has another type than the
+  host's key (set `attribute_type:` on the entry), or whose key is not named
+  `:id` (use a polymorphic attachment resource for it):
+
+  ```text
+  MyApp.StorageAttachment refers to MyApp.Post through `belongs_to_resource :post`, whose foreign key :post_id is of type :uuid, but MyApp.Post's primary key :id is of type :integer. Set `attribute_type: :integer` on that `belongs_to_resource`.
+  ```
+
+What to do: for a blob resource keyed by something other than a UUID, generate
+the migrations: `blob_id` and `variant_of_blob_id` change type. Fix what a
+compile error names.

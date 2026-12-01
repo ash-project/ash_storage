@@ -109,15 +109,18 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   end
 
   describe "generated relationship" do
-    test "polymorphic mode filters on name and record_type" do
+    test "polymorphic mode filters on name, record_type and the key cast to text" do
       for {resource, name, record_type} <- [
             {Article, :image, "article"},
             {Article, :files, "article"},
             {NoHeadPost, :cover_image, "no_head_post"}
           ] do
         rel = Ash.Resource.Info.relationship(resource, name)
-        assert length(rel.filters) == 2
+        assert length(rel.filters) == 3
+        assert rel.no_attributes?
+        assert rel.source_attribute == :id
         assert inspect(rel.filter) =~ ~s(record_type == "#{record_type}")
+        assert inspect(rel.filter) =~ ~r/record_id == type\(parent\(.*:id.*\), +:string\)/
 
         assert inspect(rel.filter) =~ ~s(name == "#{name}")
       end

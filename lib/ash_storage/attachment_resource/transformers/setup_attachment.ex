@@ -28,13 +28,16 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     belongs_to_resources = Info.parents(dsl_state)
     hosts = Info.hosts(dsl_state)
 
+    # The blob resource is compiled first, and `blob_id` takes the name, type
+    # and constraints of its primary key
     with :ok <- validate_hosts(dsl_state, hosts, belongs_to_resources),
          :ok <-
-           InternalActions.check_names(dsl_state, @generated_actions, "an attachment") do
+           InternalActions.check_names(dsl_state, @generated_actions, "an attachment"),
+         {:ok, blob_key} <- InternalActions.blob_key(blob_resource) do
       dsl_state
-      |> add_attributes(belongs_to_resources)
+      |> add_attributes(belongs_to_resources, blob_key)
       |> add_identities(belongs_to_resources)
-      |> add_relationships(blob_resource, belongs_to_resources)
+      |> add_relationships(blob_resource, blob_key, belongs_to_resources)
       |> add_calculations(belongs_to_resources, hosts)
       |> add_actions()
     end
@@ -91,9 +94,11 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     |> Enum.find_value(fn {value, count} -> if count > 1, do: value end)
   end
 
-  defp add_attributes(dsl_state, belongs_to_resources) do
+  defp add_attributes(dsl_state, belongs_to_resources, blob_key) do
     base_attrs = [
       {:name, :string, allow_nil?: false, public?: true, writable?: false},
+      {:blob_id, blob_key.type,
+       allow_nil?: false, constraints: blob_key.constraints, public?: false, writable?: false},
       # `true` on the row of a `has_one_attached`, `nil` on the rows of a
       # `has_many_attached`; `nil`s are distinct, so the identity below allows
       # one row per owner and name for the first and any number for the second
@@ -146,17 +151,18 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
 
   defp add_identities({:error, error}, _), do: {:error, error}
 
-  defp add_relationships({:ok, dsl_state}, blob_resource, belongs_to_resources) do
+  defp add_relationships({:ok, dsl_state}, blob_resource, blob_key, belongs_to_resources) do
     with {:ok, dsl_state} <-
            Ash.Resource.Builder.add_relationship(
              dsl_state,
              :belongs_to,
              :blob,
              blob_resource,
+             define_attribute?: false,
              allow_nil?: false,
+             source_attribute: :blob_id,
+             destination_attribute: blob_key.name,
              public?: true,
-             attribute_public?: false,
-             attribute_writable?: false,
              read_action: :read_blobs
            ) do
       Enum.reduce(belongs_to_resources, {:ok, dsl_state}, fn %{
@@ -188,7 +194,7 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     end
   end
 
-  defp add_relationships({:error, error}, _, _), do: {:error, error}
+  defp add_relationships({:error, error}, _, _, _), do: {:error, error}
 
   defp add_calculations({:ok, dsl_state}, belongs_to_resources, hosts) do
     parent_resources =

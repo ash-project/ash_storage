@@ -19,6 +19,10 @@ defmodule AshStorage.BlobResource do
         end
       end
 
+  The resource needs exactly one primary key attribute, of any name and type;
+  every reference to a blob (`variant_of_blob_id`, an attachment's `blob_id`,
+  the `blob_id` argument of `detach_<name>` and `purge_<name>`) takes its type.
+
   The following attributes are added automatically.
 
   Public and writable, so an action of yours may change them:

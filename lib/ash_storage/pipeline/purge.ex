@@ -7,7 +7,7 @@ defmodule AshStorage.Pipeline.Purge do
   require Ash.Query
   require Logger
 
-  alias AshStorage.Pipeline.{Scope, Target}
+  alias AshStorage.Pipeline.{BlobKey, Scope, Target}
 
   @type deletion :: {module(), AshStorage.Service.Context.t(), String.t()}
 
@@ -17,8 +17,10 @@ defmodule AshStorage.Pipeline.Purge do
   """
   @spec referenced?(struct(), Target.t(), Scope.t()) :: {:ok, boolean()} | {:error, term()}
   def referenced?(blob, %Target{} = target, %Scope{} = scope) do
+    blob_id = BlobKey.value(blob)
+
     target.attachment_resource
-    |> Ash.Query.filter(blob_id == ^blob.id)
+    |> Ash.Query.filter(blob_id == ^blob_id)
     |> Ash.Query.limit(1)
     # The answer decides whether the blob is deleted and never reaches the
     # caller. A read policy that hid another record's row would make the

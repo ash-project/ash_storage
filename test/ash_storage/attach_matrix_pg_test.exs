@@ -405,10 +405,10 @@ defmodule AshStorage.AttachMatrixPgTest do
   # has no variant rows for the foreign key to trip over.
   defp binary, do: [content_type: "application/octet-stream"]
 
-  # How an attachment row names `post`: its foreign key, or its record id
-  defp owner_filter(post) do
-    Ash.Resource.Info.relationship(post.__struct__, :cover_image).destination_attribute
-    |> then(&{&1, to_string(post.id)})
+  # How an attachment row names `post` under `name`, as the library writes it
+  defp owner_keys(post, name) do
+    {:ok, target} = AshStorage.Pipeline.resolve(post.__struct__, name)
+    AshStorage.Pipeline.Owner.keys(target, post)
   end
 
   defp fail(_changeset, _record), do: {:error, "a later hook failed"}
@@ -416,7 +416,7 @@ defmodule AshStorage.AttachMatrixPgTest do
   defp assert_old_intact(m, post, name, old) do
     assert [%{blob_id: blob_id}] =
              m.attachment
-             |> Ash.Query.filter(^[{:name, to_string(name)}, owner_filter(post)])
+             |> Ash.Query.filter(^owner_keys(post, name))
              |> Ash.read!(m.attachment_rows)
 
     assert blob_id == old.id
