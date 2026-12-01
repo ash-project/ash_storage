@@ -26,6 +26,7 @@ defmodule AshStorage.Transformers.SetupStorage do
       |> add_relationships(attachments, attachment_resource, key)
       |> add_url_calculations(attachments)
       |> add_attachment_actions(attachments)
+      |> add_write_back_action(attachments)
     end
   end
 
@@ -151,6 +152,9 @@ defmodule AshStorage.Transformers.SetupStorage do
     end
   end
 
+  # The URL calculations load the attachment rows and their blobs with the
+  # reader's authorization (`authorize?: true`), so a reader the attachment or
+  # blob resource's read policies refuse gets no URL for that file
   # sobelow_skip ["DOS.BinToAtom"]
   defp add_url_calculations({:ok, dsl_state}, attachments) do
     resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
@@ -175,6 +179,7 @@ defmodule AshStorage.Transformers.SetupStorage do
           {AshStorage.Calculations.AttachmentUrl,
            attachment_name: attachment_def.name, resource: resource},
           public?: true,
+          authorize?: true,
           filterable?: false,
           sortable?: false
         )
@@ -187,6 +192,7 @@ defmodule AshStorage.Transformers.SetupStorage do
           {AshStorage.Calculations.AttachmentUrls,
            attachment_name: attachment_def.name, resource: resource},
           public?: true,
+          authorize?: true,
           filterable?: false,
           sortable?: false
         )
@@ -209,6 +215,7 @@ defmodule AshStorage.Transformers.SetupStorage do
              variant_name: variant_def.name,
              resource: resource},
             public?: true,
+            authorize?: true,
             filterable?: false,
             sortable?: false
           )
@@ -223,6 +230,7 @@ defmodule AshStorage.Transformers.SetupStorage do
              variant_name: variant_def.name,
              resource: resource},
             public?: true,
+            authorize?: true,
             filterable?: false,
             sortable?: false
           )
@@ -243,6 +251,45 @@ defmodule AshStorage.Transformers.SetupStorage do
   end
 
   defp add_attachment_actions({:error, error}, _), do: {:error, error}
+
+  # The action a background analyzer writes its `write_attributes` through. It
+  # is not public, since only the job calls it. It accepts nothing, and its one
+  # change sets only the attributes the analyzers name, so the host's `:update`
+  # action is not involved; the resource's global
+  # changes and validations, and its policies, still apply. An action of the
+  # same name already on the resource is refused by Ash's check for unique
+  # action names.
+  defp add_write_back_action({:ok, dsl_state}, attachments) do
+    attributes =
+      attachments
+      |> Enum.flat_map(fn attachment_def ->
+        attachment_def.analyzers
+        |> List.wrap()
+        |> AshStorage.AttachmentDefinition.normalize_analyzers()
+        |> Enum.flat_map(fn {_module, _analyze, _opts, write_attributes} ->
+          Keyword.values(write_attributes)
+        end)
+      end)
+      |> Enum.uniq()
+
+    if attributes == [] do
+      {:ok, dsl_state}
+    else
+      {:ok, change} =
+        Ash.Resource.Builder.build_action_change(
+          {AshStorage.Changes.WriteAnalyzerAttributes, attributes: attributes}
+        )
+
+      Ash.Resource.Builder.add_action(dsl_state, :update, :write_analyzer_attributes,
+        public?: false,
+        accept: [],
+        require_atomic?: false,
+        changes: [change]
+      )
+    end
+  end
+
+  defp add_write_back_action({:error, error}, _), do: {:error, error}
 
   # sobelow_skip ["DOS.BinToAtom"]
   defp add_attach_action(dsl_state, name) do

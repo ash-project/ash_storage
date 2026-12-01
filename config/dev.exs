@@ -11,4 +11,8 @@ config :ash_storage,
 config :ash_storage, :oban,
   repo: Demo.Repo,
   plugins: [{Oban.Plugins.Cron, []}],
-  queues: [blob_purge_blob: 10, blob_run_pending_analyzers: 10]
+  queues: [
+    blob_purge_blob: 10,
+    blob_run_pending_analyzers: 10,
+    blob_run_pending_variants: 10
+  ]

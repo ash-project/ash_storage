@@ -3,7 +3,7 @@ defmodule AshStorage.Service.S3UrlTest do
 
   alias AshStorage.Service.{Context, S3}
 
-  defp context(opts \\ []) do
+  defp context(opts) do
     Context.new(
       Keyword.merge(
         [bucket: "test-bucket", region: "us-east-1", endpoint_url: "https://s3.example.com"],

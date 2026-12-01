@@ -89,7 +89,11 @@ When `cover_image_blob_id` is `nil`, the change is skipped. For `has_one_attache
 
 ## Step 1: Prepare the upload
 
-Call `prepare_direct_upload/3` to create a blob record and get a signed upload URL:
+Call `prepare_direct_upload/3` to create a blob record and get a signed upload URL.
+It runs before there is a host record or a host action to authorize the caller,
+so the code that calls it decides who may upload: check the caller first, for
+example with `Ash.can?/3` against the action that will attach the blob. See
+[Authorization and multitenancy](authorization.md#direct-uploads).
 
 ```elixir
 {:ok, %{blob: blob, url: url, method: method}} =

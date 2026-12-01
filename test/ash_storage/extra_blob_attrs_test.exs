@@ -1,10 +1,12 @@
 defmodule AshStorage.ExtraBlobAttrsTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
+
+  alias AshStorage.Test.KnownGap
+
+  # Fails today, with the issue that explains it; flunks once it passes
+  @gaps %{service_metadata_replaces_callers: "#176"}
 
   defp create_post!(title \\ "test post") do
     AshStorage.Test.ExtraAttrsPost
@@ -27,24 +29,26 @@ defmodule AshStorage.ExtraBlobAttrsTest do
     end
 
     test "service extra attrs merge with caller-provided metadata" do
-      post = create_post!()
+      KnownGap.check(@gaps, :service_metadata_replaces_callers, fn ->
+        post = create_post!()
 
-      {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :cover_image, "hello",
-          filename: "hello.txt",
-          metadata: %{"user_tag" => "important"}
-        )
+        {:ok, %{blob: blob}} =
+          AshStorage.Operations.attach(post, :cover_image, "hello",
+            filename: "hello.txt",
+            metadata: %{"user_tag" => "important"}
+          )
 
-      # Service returns metadata that replaces the caller metadata via Map.merge.
-      # The extra_blob_attrs map has a :metadata key that overwrites the original.
-      # This is expected — the service has final say on the metadata field.
-      assert blob.metadata["injected"] == "from_service"
+        # Both the service's key and the caller's are on the blob. Today the
+        # service's metadata map replaces the caller's.
+        assert blob.metadata["injected"] == "from_service"
+        assert blob.metadata["user_tag"] == "important"
+      end)
     end
   end
 
   describe "attach_file/2 with extra blob attrs" do
     test "create action merges service attrs into blob" do
-      path = Path.join(System.tmp_dir!(), "extra_attrs_create.txt")
+      path = tmp_path("extra_attrs_create.txt")
       File.write!(path, "create test data")
 
       post =
@@ -60,14 +64,12 @@ defmodule AshStorage.ExtraBlobAttrsTest do
 
       assert blob.metadata["injected"] == "from_service"
       assert blob.metadata["key"] == blob.key
-    after
-      File.rm(Path.join(System.tmp_dir!(), "extra_attrs_create.txt"))
     end
 
     test "update action merges service attrs into blob" do
       post = create_post!()
 
-      path = Path.join(System.tmp_dir!(), "extra_attrs_update.txt")
+      path = tmp_path("extra_attrs_update.txt")
       File.write!(path, "update test data")
 
       post =
@@ -82,8 +84,6 @@ defmodule AshStorage.ExtraBlobAttrsTest do
 
       assert blob.metadata["injected"] == "from_service"
       assert blob.metadata["key"] == blob.key
-    after
-      File.rm(Path.join(System.tmp_dir!(), "extra_attrs_update.txt"))
     end
   end
 

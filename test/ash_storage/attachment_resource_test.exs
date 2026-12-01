@@ -18,12 +18,6 @@ defmodule AshStorage.AttachmentResourceTest do
       assert Ash.Resource.Info.attribute(Attachment, :record_id) == nil
     end
 
-    test "belongs_to blob" do
-      rel = Ash.Resource.Info.relationship(Attachment, :blob)
-      assert rel.type == :belongs_to
-      assert rel.destination == AshStorage.Test.Blob
-    end
-
     test "belongs_to post" do
       rel = Ash.Resource.Info.relationship(Attachment, :post)
       assert rel.type == :belongs_to

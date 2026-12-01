@@ -1,22 +1,13 @@
 defmodule AshStorage.PrimaryKeyTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
 
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
-
   defmodule SlugPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.PrimaryKeyTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -45,7 +36,7 @@ defmodule AshStorage.PrimaryKeyTest do
     @moduledoc false
     # A composite key is fine for a resource without attachments
     use Ash.Resource,
-      domain: AshStorage.PrimaryKeyTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -63,11 +54,6 @@ defmodule AshStorage.PrimaryKeyTest do
       uuid_primary_key :id
       attribute :org, :string, primary_key?: true, allow_nil?: false
     end
-  end
-
-  setup do
-    Store.reset!()
-    :ok
   end
 
   defp post!(slug), do: Ash.create!(SlugPost, %{slug: slug})
@@ -120,7 +106,7 @@ defmodule AshStorage.PrimaryKeyTest do
         defmodule CompositePost do
           @moduledoc false
           use Ash.Resource,
-            domain: AshStorage.PrimaryKeyTest.Domain,
+            domain: AshStorage.Test.OpenDomain,
             data_layer: Ash.DataLayer.Ets,
             extensions: [AshStorage]
 

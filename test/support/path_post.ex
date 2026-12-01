@@ -20,13 +20,6 @@ defmodule AshStorage.Test.PathPost do
         "#{org_id}/#{AshStorage.generate_key()}"
       end
     end
-
-    has_many_attached(:files) do
-      path fn _ctx, changeset ->
-        tenant = changeset.tenant || "default"
-        "#{tenant}/#{AshStorage.generate_key()}"
-      end
-    end
   end
 
   attributes do

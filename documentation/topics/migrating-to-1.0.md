@@ -534,15 +534,17 @@ options given explicitly win over the scope's. `attach/4`, `detach/3`,
 `run_analyzer/3` now read it too. A context given explicitly is merged with
 the scope's, its keys winning, as Ash does.
 
-AshStorage now requires Ash 3.5.27 or later. `Ash.Scope` exists from 3.5.13,
-and from 3.5.27 Ash's handling of `scope:` merges the scope's context
-with the caller's, which the functions that hand `scope:` on to Ash rely on.
+AshStorage now requires Ash 3.37 or later, for the URL calculations described
+in "URL calculations follow the read policies of attachments and blobs" below.
+`scope:` needs less: `Ash.Scope` exists from 3.5.13, and from 3.5.27 Ash's
+handling of `scope:` merges the scope's context with the caller's, which the
+functions that hand `scope:` on to Ash rely on.
 
-Who this affects: applications on Ash 3.5.0 to 3.5.26, which have to update
+Who this affects: applications on an Ash older than 3.37, which have to update
 Ash. Nothing else changes for code that works today.
 
-What to do: update Ash to 3.5.27 or later if you are on an older 3.5. Pass
-`scope:` instead of `actor:` and `tenant:` if you prefer.
+What to do: update Ash to 3.37 or later. Pass `scope:` instead of `actor:` and
+`tenant:` if you prefer.
 
 ## Policies on blob and attachment resources
 
@@ -578,6 +580,9 @@ What to do: nothing. To lock the blob and attachment resources down to the
 library, add the bypass. A host resource that adds it allows the analyzer
 job's write-back too.
 
+See [Authorization and multitenancy](authorization.md) for the recommended
+policies.
+
 ## `prepare_direct_upload/3` creates its blob as one of the library's calls
 
 What changed: `AshStorage.Operations.prepare_direct_upload/3` creates the blob
@@ -594,4 +599,180 @@ Without the bypass nothing changes. Other Ash options, such as `load:` or
 
 What to do: authorize the caller before you call
 `prepare_direct_upload/3`. The function has no host record and no host action
-to do it.
+to do it. [Authorization and multitenancy](authorization.md#direct-uploads)
+has an example.
+
+## Background jobs get the caller's actor and tenant
+
+What changed: the analyzer, variant and purge jobs AshStorage enqueues now
+carry the actor and the tenant of the call that enqueued them.
+
+- The actor is stored when the trigger, or the `:ash_oban` application config,
+  has an actor persister. The job then runs as the actor that attached or
+  removed the file, instead of with no actor. Without a persister nothing
+  changes for the actor.
+- The tenant is stored as `Ash.ToTenant` converts it for the blob resource, so
+  a struct tenant works with background analyzers and variants. Before, an
+  attach with a struct tenant and an `analyze: :oban` analyzer failed, because
+  the struct could not be written to the job arguments or the analyzer entry.
+  The tenant is converted the same way where it is recorded on an analyzer's
+  entry: for the blob resource on the entry, for the host resource on its
+  write target.
+- The `:purge_blob` jobs of an asynchronous `dependent` purge carry a tenant
+  for the first time. Before, they ran without one, and under multitenancy
+  their read of the blob failed.
+
+Who this affects: applications with an AshOban actor persister, and
+applications with multitenant blob resources and AshOban triggers. The
+persister's `store/1` is now called in the caller's action, so a persister that
+raises for an actor now fails that action. A job whose actor cannot be restored
+falls back to the trigger's `default_actor` (AshOban 0.8.11 or later).
+
+What to do: make sure the actor persister can store every actor that attaches
+or removes files. The converted tenant must be something the job arguments can
+hold, a string or a number. Nothing stored has to be migrated: string and
+number tenants were stored as they are converted. A workaround for the missing
+tenant on `:purge_blob`, such as `use_tenant_from_record?` on the trigger,
+keeps working. See [Authorization and multitenancy](authorization.md#background-jobs)
+for the actor a job runs as.
+
+## Background analyzers write to the host through `:write_analyzer_attributes`
+
+What changed: an analyzer with `analyze: :oban` and `write_attributes` writes
+its values to the host record through a generated update action,
+`:write_analyzer_attributes`, instead of the host's `:update` action. The
+action exists on a host resource when one of its analyzers declares
+`write_attributes`. It accepts no input, sets only the attributes those
+analyzers name, and is not public: it is not meant to be called by the
+application.
+
+- The `:update` action no longer runs for the write, so its changes,
+  validations and per-action policies do not apply. A host without an action
+  named `:update` now works; before, the job raised.
+- Changes and validations in the resource's `changes` and `validations`
+  blocks that apply to updates still run, and they now see the analyzer's
+  values.
+- A write that fails before the host's update opens its transaction, because
+  a policy refuses it, the changeset is invalid, or the entry is stale (it
+  names a resource that no longer exists, a resource without the action, or an
+  attribute no analyzer declares), or a write that raises,
+  is recorded as text in the analyzer entry's `"write_error"` and logged as a
+  warning, and the analysis completes. Before, a refused or invalid write was
+  dropped and the entry only said `"complete"`, and an entry whose host
+  resource was renamed or removed made the job raise. A later write that
+  succeeds removes the error. A host record that is not found, or that the job
+  cannot read, is logged and skipped.
+- A write that fails inside the host update's transaction, on a data layer
+  with transactions, is not recorded: for example a hook that returns an
+  error, a validation declared with `before_action?: true`, or a database
+  constraint. It rolls back the job's transaction, the analyzer's outcome
+  included, so the job fails as it did before and is retried as far as the
+  trigger's `max_attempts` allows, and the entry stays `"pending"`.
+
+Who this affects: applications that relied on their `:update` action's changes
+or validations running when a background analyzer wrote its attributes, hosts
+with policies, and hosts with an application action named
+`:write_analyzer_attributes`.
+
+What to do: move logic that has to run on the write into the resource's global
+`changes` or `validations`. A host with policies must allow the job's
+read of the record and the `:write_analyzer_attributes` update, with the
+`AshStorage.Checks.AshStorageInteraction` bypass or with policies for that
+action and the read. Rename an application action with that name: Ash refuses
+two actions with one name when the resource compiles. See
+[Authorization and multitenancy](authorization.md#background-jobs).
+
+## A warning for a host without multitenancy over tenant-scoped storage
+
+What changed: a host resource without a multitenancy strategy, whose blob
+resource or attachment resource has one without `global? true`, now gets a
+warning when it compiles:
+
+```text
+MyApp.Post has no multitenancy, but its storage resources require a tenant:
+
+  * the blob resource MyApp.StorageBlob, with the :attribute strategy
+
+Calls that use rows of these resources must pass a tenant, and fail
+without one: attaching, detaching and purging files, loading files and
+their URLs, and destroying a record when that reads its attachments or
+purges its files. Background jobs get the tenant from the call that
+enqueued them.
+```
+
+Nothing changes at run time. Such a host works for calls that pass a tenant,
+which AshStorage hands on to the blob and attachment resources. A call that
+uses a tenant-scoped resource without one fails, for example an attach with
+"changesets require a tenant", or, when the attachment resource is
+tenant-scoped, destroying a record with a `TenantRequired` error from the
+attachment read. A call that uses neither, such as destroying a record without
+files when only the blob resource is tenant-scoped, works.
+
+Who this affects: applications with that combination. The warning is an error
+from a verifier, so it fails a build that uses `--warnings-as-errors`.
+
+What to do: give the host resource a multitenancy strategy, or make the blob
+and attachment resources usable without a tenant with `global? true` in their
+`multitenancy` section.
+
+## URL calculations follow the read policies of attachments and blobs
+
+What changed: the URL calculations AshStorage generates, `<name>_url`,
+`<name>_urls`, `<name>_<variant>_url` and `<name>_<variant>_urls` on the host
+resource and `url` on the attachment resource, are now `authorize?: true`
+calculations. They load the attachment rows and blobs behind them with the
+reader's authorization, the way a relationship load does. Before, a
+calculation was trusted, and its loads ignored the read policies of the
+attachment and blob resources: a reader who got `nil` from `Ash.load(post,
+:cover)` got the URL from `Ash.load(post, :cover_url)`.
+
+- A row a filter policy hides from the reader gives no URL: `nil` for a
+  `_url` calculation; for a `_urls` calculation, the attachment is left out,
+  or its entry is `nil` when only its blob is hidden.
+- A read policy that refuses without a filter, such as
+  `actor_attribute_equals/2`, makes the whole read fail with
+  `Ash.Error.Forbidden`, as it does for a relationship load.
+- A blob or attachment resource without any read policy that applies to the
+  reader refuses the read; with only the `AshStorage.Checks.AshStorageInteraction`
+  bypass, readers get `Ash.Error.Forbidden` for URLs as for relationships.
+- Variants generated on demand for a URL are still created as one of the
+  library's calls.
+
+Ash 3.37.0 added `authorize?` on calculations, so AshStorage now requires Ash
+3.37 or later.
+
+Who this affects: applications with read policies on their attachment or blob
+resources that relied on URLs being returned anyway, and applications on an
+Ash older than 3.37.
+
+What to do: to give whoever can read a host record its URLs, allow reads of
+the rows through the host with `accessing_from`:
+
+```elixir
+# blob resource
+policies do
+  bypass AshStorage.Checks.AshStorageInteraction do
+    authorize_if always()
+  end
+
+  policy action_type(:read) do
+    authorize_if accessing_from(MyApp.StorageAttachment, :blob)
+    authorize_if accessing_from(MyApp.StorageBlob, :variants)
+  end
+end
+
+# attachment resource
+policies do
+  bypass AshStorage.Checks.AshStorageInteraction do
+    authorize_if always()
+  end
+
+  policy action_type(:read) do
+    authorize_if accessing_from(MyApp.Post, :cover)
+  end
+end
+```
+
+Use filter policies rather than checks that cannot be turned into a filter
+where a reader should get `nil` instead of an error. See
+[Authorization and multitenancy](authorization.md#reads).

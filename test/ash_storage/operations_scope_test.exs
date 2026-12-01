@@ -1,107 +1,25 @@
 defmodule AshStorage.OperationsScopeTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
-  alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.ContextCapturingService, as: Capture
 
-  defmodule Domain do
+  # The matrix host under context multitenancy, on a service that records the
+  # context of each call. The tests rely on its `:doc` attachment (one file)
+  # and `:files` attachment (several), and on `:doc` having an analyzer.
+  defmodule Resources do
     @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
+    use AshStorage.Test.MatrixResources,
+      domain: AshStorage.Test.OpenDomain,
+      multitenancy: :context,
+      service: {AshStorage.Test.ContextCapturingService, []}
   end
 
-  defmodule Blob do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.OperationsScopeTest.Domain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage.BlobResource]
-
-    ets do
-      private? true
-    end
-
-    multitenancy do
-      strategy :context
-    end
-
-    blob do
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-  end
-
-  defmodule Attachment do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.OperationsScopeTest.Domain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage.AttachmentResource]
-
-    ets do
-      private? true
-    end
-
-    multitenancy do
-      strategy :context
-    end
-
-    attachment do
-      blob_resource(AshStorage.OperationsScopeTest.Blob)
-      belongs_to_resource(:post, AshStorage.OperationsScopeTest.Post)
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-  end
-
-  defmodule Post do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.OperationsScopeTest.Domain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage]
-
-    ets do
-      private? true
-    end
-
-    multitenancy do
-      strategy :context
-    end
-
-    storage do
-      service({AshStorage.Test.ContextCapturingService, []})
-      blob_resource(AshStorage.OperationsScopeTest.Blob)
-      attachment_resource(AshStorage.OperationsScopeTest.Attachment)
-
-      has_one_attached :doc do
-        analyzer(AshStorage.Test.TestAnalyzer)
-      end
-
-      has_many_attached(:files)
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-
-    actions do
-      defaults [:read, create: []]
-    end
-  end
+  alias __MODULE__.Resources.{Blob, Post}
 
   @actor %{id: "scoped-user"}
 
   setup do
-    Store.reset!()
     tenant = Ash.UUID.generate()
 
     scopes = [
@@ -109,7 +27,7 @@ defmodule AshStorage.OperationsScopeTest do
       map: %{actor: @actor, tenant: tenant}
     ]
 
-    %{tenant: tenant, scopes: scopes, post: Ash.create!(Post, %{}, tenant: tenant)}
+    %{tenant: tenant, scopes: scopes, post: Ash.create!(Post, %{slug: "scoped"}, tenant: tenant)}
   end
 
   defp seen?(ctx, tenant), do: ctx.actor == @actor and ctx.tenant == tenant

@@ -281,11 +281,19 @@ defmodule AshStorage.Pipeline do
 
   defp enqueue(blob, target, scope) do
     if Enum.any?(target.attachment.analyzers || [], &(&1.analyze == :oban)) do
-      AshOban.run_trigger(blob, :run_pending_analyzers, tenant: scope.tenant)
+      AshOban.run_trigger(
+        blob,
+        :run_pending_analyzers,
+        Scope.job_opts(scope, target.blob_resource)
+      )
     end
 
     if variants(target, :oban) != [] do
-      AshOban.run_trigger(blob, :run_pending_variants, tenant: scope.tenant)
+      AshOban.run_trigger(
+        blob,
+        :run_pending_variants,
+        Scope.job_opts(scope, target.blob_resource)
+      )
     end
   end
 
@@ -360,7 +368,7 @@ defmodule AshStorage.Pipeline do
     end)
     |> case do
       {:ok, %{marked: [_ | _] = marked}} = ok ->
-        AshOban.run_triggers(marked, :purge_blob)
+        AshOban.run_triggers(marked, :purge_blob, Scope.job_opts(scope, target.blob_resource))
         ok
 
       other ->

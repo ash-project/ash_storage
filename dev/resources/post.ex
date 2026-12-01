@@ -15,8 +15,8 @@ defmodule Demo.Post do
       {AshStorage.Service.S3,
        bucket: "ash-storage-dev",
        region: "us-east-1",
-       access_key_id: "minioadmin",
-       secret_access_key: "minioadmin",
+       access_key_id_env: "ASH_STORAGE_DEV_S3_ACCESS_KEY_ID",
+       secret_access_key_env: "ASH_STORAGE_DEV_S3_SECRET_ACCESS_KEY",
        endpoint_url: "http://localhost:19000",
        presigned: true}
     )

@@ -25,7 +25,9 @@ defmodule AshStorage.Calculations.Url do
 
     {:ok,
      Enum.map(records, fn attachment ->
-       with {:ok, resource} <- resolve_parent_resource(attachment, parent_resources),
+       # a blob the reader may not read gives `nil`
+       with %{blob: %{}} <- attachment,
+            {:ok, resource} <- resolve_parent_resource(attachment, parent_resources),
             attachment_name = String.to_existing_atom(attachment.name),
             {:ok, attachment_def} <- AshStorage.Info.attachment(resource, attachment_name),
             {:ok, {service_mod, service_opts}} <-

@@ -1,0 +1,73 @@
+defmodule AshStorage.Test.Helpers do
+  @moduledoc false
+  # Helpers for tests on `AshStorage.StorageCase`
+
+  alias AshStorage.Operations
+  alias AshStorage.Service.Test, as: Store
+
+  @doc "A path named `name` in the test's temporary directory."
+  def tmp_path(name), do: Path.join(Process.get(:ash_storage_tmp_dir), name)
+
+  @doc "A `%Plug.Upload{}` of a new file with `content`."
+  def plug_upload(content, filename, content_type \\ "text/plain") do
+    path = tmp_path("upload-#{System.unique_integer([:positive])}")
+    File.write!(path, content)
+    %Plug.Upload{path: path, filename: filename, content_type: content_type}
+  end
+
+  @doc """
+  Prepares a direct upload of `content` for `resource`'s attachment `name`
+  and puts the file in the test service, as a client would, and returns the
+  blob. Options: `:filename` (default `"<name>.txt"`), `:content_type`
+  (default `"text/plain"`); the rest go to `prepare_direct_upload/3`.
+  """
+  def direct_upload!(resource, name, content, opts \\ []) do
+    {filename, opts} = Keyword.pop(opts, :filename, "#{name}.txt")
+    {content_type, opts} = Keyword.pop(opts, :content_type, "text/plain")
+
+    {:ok, %{blob: blob}} =
+      Operations.prepare_direct_upload(
+        resource,
+        name,
+        [filename: filename, content_type: content_type, byte_size: byte_size(content)] ++ opts
+      )
+
+    :ok = Store.upload(blob.key, content, AshStorage.Service.Context.new([]))
+    blob
+  end
+
+  @doc "Runs `record`'s `update_<name>_blob` action with `blob`'s id."
+  def update_with_blob(record, name, blob, opts \\ []) do
+    record
+    |> Ash.Changeset.for_update(:"update_#{name}_blob", %{:"#{name}_blob_id" => blob.id}, opts)
+    |> Ash.update()
+  end
+
+  @doc "The Oban worker of `resource`'s `trigger`."
+  def worker(resource, trigger), do: AshOban.Info.oban_trigger(resource, trigger).worker
+
+  @doc "Runs the jobs queued for `resource`'s `trigger`, and returns the counts."
+  def drain(resource, trigger, opts \\ []) do
+    queue = AshOban.Info.oban_trigger(resource, trigger).queue
+    Oban.drain_queue([queue: queue] ++ opts)
+  end
+
+  @doc """
+  Analyzer entries in the pending state, as an attach records them for
+  `analyze: :oban` analyzers: one per module, or per `{module, extra}`,
+  whose `extra` is merged into the entry.
+  """
+  def pending_analyzers(analyzers) do
+    Map.new(analyzers, fn
+      {module, extra} -> {to_string(module), Map.merge(pending_entry(), extra)}
+      module -> {to_string(module), pending_entry()}
+    end)
+  end
+
+  defp pending_entry, do: %{"status" => "pending", "opts" => %{}}
+
+  @doc "Replaces `blob`'s analyzer entries."
+  def put_analyzers!(blob, analyzers) do
+    Ash.update!(blob, %{analyzers: analyzers}, action: :update_metadata)
+  end
+end

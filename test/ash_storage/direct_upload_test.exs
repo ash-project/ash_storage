@@ -1,5 +1,7 @@
 defmodule AshStorage.DirectUploadTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4]
 
   require Ash.Query
 
@@ -8,51 +10,25 @@ defmodule AshStorage.DirectUploadTest do
   defmodule CountingService do
     @moduledoc false
     # The Test service, telling the test process about every read
-    @behaviour AshStorage.Service
-
-    alias AshStorage.Service.Test
-
-    @impl true
-    def upload(key, data, ctx), do: Test.upload(key, data, ctx)
+    use AshStorage.Test.DelegatingService
 
     @impl true
     def download(key, ctx) do
       send(self(), {:download, key})
-      Test.download(key, ctx)
+      AshStorage.Service.Test.download(key, ctx)
     end
 
     @impl true
     def head(key, ctx) do
       send(self(), {:head, key})
-      Test.head(key, ctx)
-    end
-
-    @impl true
-    def delete(key, ctx), do: Test.delete(key, ctx)
-
-    @impl true
-    def exists?(key, ctx), do: Test.exists?(key, ctx)
-
-    @impl true
-    def url(key, ctx), do: Test.url(key, ctx)
-
-    @impl true
-    def direct_upload(key, ctx), do: Test.direct_upload(key, ctx)
-  end
-
-  defmodule CountingDomain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.DirectUploadTest.CountingPost
+      AshStorage.Service.Test.head(key, ctx)
     end
   end
 
   defmodule CountingPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.DirectUploadTest.CountingDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -94,27 +70,10 @@ defmodule AshStorage.DirectUploadTest do
     end
   end
 
-  defp uploaded!(resource, name, content, content_type \\ "text/plain") do
-    {:ok, %{blob: blob}} =
-      Operations.prepare_direct_upload(resource, name,
-        filename: "f.txt",
-        content_type: content_type,
-        byte_size: byte_size(content)
-      )
-
-    :ok = AshStorage.Service.Test.upload(blob.key, content, AshStorage.Service.Context.new([]))
-    blob
-  end
-
   defp attach_counting(post, name, blob) do
     post
     |> Ash.Changeset.for_update(:"attach_#{name}_blob", %{blob_id: blob.id})
     |> Ash.update()
-  end
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
   end
 
   defp create_post!(title \\ "test post") do
@@ -169,127 +128,7 @@ defmodule AshStorage.DirectUploadTest do
     end
   end
 
-  describe "AttachBlob change on create" do
-    test "attaches blob to new record" do
-      {:ok, %{blob: blob}} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
-          filename: "photo.jpg",
-          content_type: "image/jpeg",
-          byte_size: 100
-        )
-
-      # Simulate client uploading directly
-      AshStorage.Service.Test.upload(blob.key, "direct data", AshStorage.Service.Context.new([]))
-
-      post =
-        AshStorage.Test.Post
-        |> Ash.Changeset.for_create(:create_with_blob, %{
-          title: "direct upload post",
-          cover_image_blob_id: blob.id
-        })
-        |> Ash.create!()
-
-      post = Ash.load!(post, cover_image: :blob)
-      assert post.cover_image.blob.id == blob.id
-      assert post.cover_image.blob.filename == "photo.jpg"
-    end
-
-    test "skips when blob_id is nil" do
-      post =
-        AshStorage.Test.Post
-        |> Ash.Changeset.for_create(:create_with_blob, %{title: "no blob"})
-        |> Ash.create!()
-
-      post = Ash.load!(post, :cover_image)
-      assert post.cover_image == nil
-    end
-  end
-
   describe "AttachBlob change on update" do
-    test "attaches blob to existing record" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
-          filename: "photo.jpg",
-          content_type: "image/jpeg",
-          byte_size: 100
-        )
-
-      AshStorage.Service.Test.upload(blob.key, "direct data", AshStorage.Service.Context.new([]))
-
-      post =
-        post
-        |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
-        |> Ash.update!()
-
-      post = Ash.load!(post, cover_image: :blob)
-      assert post.cover_image.blob.filename == "photo.jpg"
-    end
-
-    test "replaces existing has_one attachment" do
-      post = create_post!()
-
-      # First: attach normally
-      {:ok, %{blob: old_blob}} =
-        Operations.attach(post, :cover_image, "old data",
-          filename: "old.jpg",
-          content_type: "image/jpeg"
-        )
-
-      # Second: prepare and attach via blob
-      {:ok, %{blob: new_blob}} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
-          filename: "new.jpg",
-          content_type: "image/jpeg",
-          byte_size: 200
-        )
-
-      AshStorage.Service.Test.upload(
-        new_blob.key,
-        "new direct data",
-        AshStorage.Service.Context.new([])
-      )
-
-      post =
-        post
-        |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: new_blob.id})
-        |> Ash.update!()
-
-      # Old file should be purged
-      refute AshStorage.Service.Test.exists?(old_blob.key)
-
-      # New attachment in place
-      post = Ash.load!(post, cover_image: :blob)
-      assert post.cover_image.blob.filename == "new.jpg"
-    end
-
-    test "re-attaching the already attached has_one blob is a no-op" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.attach(post, :cover_image, "cover data",
-          filename: "cover.jpg",
-          content_type: "image/jpeg"
-        )
-
-      post =
-        post
-        |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
-        |> Ash.update!()
-
-      assert AshStorage.Service.Test.exists?(blob.key)
-      assert {:ok, _} = Ash.get(AshStorage.Test.Blob, blob.id)
-
-      post = Ash.load!(post, documents: :blob, cover_image: :blob)
-      assert post.cover_image.blob.id == blob.id
-
-      assert [_] =
-               AshStorage.Test.Attachment
-               |> Ash.Query.filter(post_id == ^post.id and name == "cover_image")
-               |> Ash.read!()
-    end
-
     test "re-attaching an already attached has_many blob is a no-op" do
       post = create_post!()
 
@@ -312,40 +151,6 @@ defmodule AshStorage.DirectUploadTest do
       assert blob_id == blob.id
     end
 
-    test "appends to has_many" do
-      post = create_post!()
-
-      {:ok, %{blob: blob1}} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :documents,
-          filename: "doc1.pdf",
-          byte_size: 100
-        )
-
-      {:ok, %{blob: blob2}} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :documents,
-          filename: "doc2.pdf",
-          byte_size: 200
-        )
-
-      ctx = AshStorage.Service.Context.new([])
-      AshStorage.Service.Test.upload(blob1.key, "pdf1", ctx)
-      AshStorage.Service.Test.upload(blob2.key, "pdf2", ctx)
-
-      post =
-        post
-        |> Ash.Changeset.for_update(:attach_document_blob, %{document_blob_id: blob1.id})
-        |> Ash.update!()
-
-      post =
-        post
-        |> Ash.Changeset.for_update(:attach_document_blob, %{document_blob_id: blob2.id})
-        |> Ash.update!()
-
-      post = Ash.load!(post, documents: :blob)
-      filenames = Enum.map(post.documents, & &1.blob.filename) |> Enum.sort()
-      assert filenames == ["doc1.pdf", "doc2.pdf"]
-    end
-
     test "returns error for nonexistent blob" do
       post = create_post!()
 
@@ -360,7 +165,7 @@ defmodule AshStorage.DirectUploadTest do
   describe "AttachBlob reads the object only when it has to" do
     test "no download without an analyzer or an eager variant" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :plain, "hello")
+      blob = direct_upload!(CountingPost, :plain, "hello", filename: "f.txt")
 
       assert {:ok, _} = attach_counting(post, :plain, blob)
       refute_received {:download, _}
@@ -368,7 +173,7 @@ defmodule AshStorage.DirectUploadTest do
 
     test "no download when no analyzer accepts the content type" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :images_only, "hello")
+      blob = direct_upload!(CountingPost, :images_only, "hello", filename: "f.txt")
 
       assert {:ok, _} = attach_counting(post, :images_only, blob)
       refute_received {:download, _}
@@ -376,7 +181,7 @@ defmodule AshStorage.DirectUploadTest do
 
     test "one download for an eager analyzer that accepts the content type" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :analyzed, "one\ntwo")
+      blob = direct_upload!(CountingPost, :analyzed, "one\ntwo", filename: "f.txt")
 
       assert {:ok, post} = attach_counting(post, :analyzed, blob)
       key = blob.key
@@ -387,7 +192,7 @@ defmodule AshStorage.DirectUploadTest do
 
     test "the blob already attached, sent again, asks the service nothing" do
       post = Ash.create!(CountingPost, %{})
-      blob = uploaded!(CountingPost, :analyzed, "one\ntwo")
+      blob = direct_upload!(CountingPost, :analyzed, "one\ntwo", filename: "f.txt")
       {:ok, post} = attach_counting(post, :analyzed, blob)
       analyzers = post.__metadata__[:analyzed_blob].analyzers
       flush_reads()
@@ -402,10 +207,10 @@ defmodule AshStorage.DirectUploadTest do
 
   describe "AttachBlob on an upsert" do
     test "re-sending the blob the record already has does not derive it again" do
-      blob = uploaded!(AshStorage.Test.MatrixPost, :doc, "shout")
+      blob = direct_upload!(AshStorage.Test.Matrix.Plain.Post, :doc, "shout", filename: "f.txt")
 
       for _ <- 1..2 do
-        Ash.create!(AshStorage.Test.MatrixPost, %{slug: "resent", doc_blob_id: blob.id},
+        Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "resent", doc_blob_id: blob.id},
           action: :upsert_with_doc_blob
         )
       end
@@ -415,43 +220,6 @@ defmodule AshStorage.DirectUploadTest do
   end
 
   describe "AttachBlob refuses blobs that cannot be attached" do
-    test "a variant blob" do
-      post = create_post!()
-
-      {:ok, %{blob: source}} =
-        AshStorage.Operations.attach(
-          Ash.create!(AshStorage.Test.VariantPost, %{title: "v"}),
-          :document,
-          "hello",
-          filename: "a.txt",
-          content_type: "text/plain"
-        )
-
-      [variant | _] = Ash.load!(source, :variants).variants
-
-      assert {:error, error} =
-               post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: variant.id})
-               |> Ash.update()
-
-      assert Exception.message(error) =~ "blob_not_found"
-      assert Ash.load!(post, :cover_image).cover_image == nil
-    end
-
-    test "a blob marked for purge" do
-      post = create_post!()
-      blob = uploaded!(AshStorage.Test.Post, :cover_image, "marked")
-      Ash.Seed.update!(blob, %{pending_purge: true})
-
-      assert {:error, error} =
-               post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
-               |> Ash.update()
-
-      assert Exception.message(error) =~ "blob_not_found"
-      assert Ash.load!(post, :cover_image).cover_image == nil
-    end
-
     test "an unknown blob id fails a create before the record is written" do
       assert {:error, _} =
                AshStorage.Test.Post

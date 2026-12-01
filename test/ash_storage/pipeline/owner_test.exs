@@ -1,15 +1,10 @@
 defmodule AshStorage.Pipeline.OwnerTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
   alias AshStorage.Pipeline
   alias AshStorage.Pipeline.{Owner, Scope, Target}
   alias AshStorage.Test.{ConfigurablePost, IntegerAttachment, IntegerPost, Post}
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp target!(resource, name) do
     {:ok, target} = Pipeline.resolve(resource, name)

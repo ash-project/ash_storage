@@ -7,6 +7,19 @@ defmodule AshStorage.KeyTest do
 
   @max String.duplicate("a", 1024)
 
+  describe "generate_key/0" do
+    test "returns a 56-character hex string" do
+      key = AshStorage.generate_key()
+      assert String.length(key) == 56
+      assert key =~ ~r/\A[0-9a-f]{56}\z/
+    end
+
+    test "generates unique keys" do
+      keys = for _ <- 1..100, do: AshStorage.generate_key()
+      assert length(Enum.uniq(keys)) == 100
+    end
+  end
+
   describe "validate/1" do
     test "accepts generated keys and ordinary paths" do
       for key <- [

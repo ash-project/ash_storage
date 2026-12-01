@@ -27,22 +27,27 @@ defmodule AshStorage.Calculations.VariantUrls do
            []
 
          attachments when is_list(attachments) ->
-           Enum.map(attachments, fn attachment ->
-             source_blob = attachment.blob
+           Enum.map(attachments, fn
+             # a blob the reader may not read
+             %{blob: nil} ->
+               nil
 
-             variant_blob =
-               find_variant_blob(source_blob, variant_def) ||
-                 generate_variant(source_blob, variant_def, target, scope)
+             attachment ->
+               source_blob = attachment.blob
 
-             if variant_blob do
-               url_ctx =
-                 AshStorage.Service.Context.put_blob_metadata(ctx,
-                   content_type: variant_blob.content_type,
-                   filename: variant_blob.filename
-                 )
+               variant_blob =
+                 find_variant_blob(source_blob, variant_def) ||
+                   generate_variant(source_blob, variant_def, target, scope)
 
-               service_mod.url(variant_blob.key, url_ctx)
-             end
+               if variant_blob do
+                 url_ctx =
+                   AshStorage.Service.Context.put_blob_metadata(ctx,
+                     content_type: variant_blob.content_type,
+                     filename: variant_blob.filename
+                   )
+
+                 service_mod.url(variant_blob.key, url_ctx)
+               end
            end)
 
          _single ->

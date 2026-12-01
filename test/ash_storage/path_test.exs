@@ -342,13 +342,6 @@ defmodule AshStorage.PathTest do
 
   ## Tests for attachment definitions
   describe "attachment definition path configuration" do
-    test "specified path is stored in attachment definition" do
-      {:ok, attachment_def} = Info.attachment(AshStorage.Test.PathPost, :avatar)
-
-      assert attachment_def.path != nil
-      assert is_function(attachment_def.path, 2)
-    end
-
     test "attachment without path has no path definition" do
       {:ok, attachment_def} = Info.attachment(AshStorage.Test.Post, :cover_image)
 

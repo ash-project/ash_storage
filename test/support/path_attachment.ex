@@ -12,7 +12,6 @@ defmodule AshStorage.Test.PathAttachment do
   attachment do
     blob_resource(AshStorage.Test.Blob)
     belongs_to_resource(:path_post, AshStorage.Test.PathPost)
-    belongs_to_resource(:nested_path_post, AshStorage.Test.NestedPathPost)
   end
 
   attributes do

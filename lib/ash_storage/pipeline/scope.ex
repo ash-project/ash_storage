@@ -83,6 +83,23 @@ defmodule AshStorage.Pipeline.Scope do
 
   defp merge_values(_left, right), do: right
 
+  @doc """
+  Options for `AshOban.run_trigger/3` on a blob of `blob_resource`: the
+  tenant in the form the data layer stores it, which is what the job's
+  arguments can hold, and the actor, which AshOban stores when the trigger has
+  an actor persister.
+  """
+  @spec job_opts(t(), Ash.Resource.t()) :: keyword()
+  def job_opts(%__MODULE__{} = scope, blob_resource) do
+    [tenant: to_tenant(scope.tenant, blob_resource)]
+    |> put_set(:actor, scope.actor)
+  end
+
+  @doc "The tenant in the form `resource` stores it, through `Ash.ToTenant`."
+  @spec to_tenant(term(), Ash.Resource.t()) :: term()
+  def to_tenant(nil, _resource), do: nil
+  def to_tenant(tenant, resource), do: Ash.ToTenant.to_tenant(tenant, resource)
+
   @doc "Sets the tenant when the scope has none."
   @spec put_new_tenant(t(), term()) :: t()
   def put_new_tenant(%__MODULE__{tenant: nil} = scope, tenant), do: %{scope | tenant: tenant}

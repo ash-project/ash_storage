@@ -15,6 +15,7 @@ defmodule AshStorage.MixProject do
       version: @version,
       elixir: "~> 1.17",
       start_permanent: Mix.env() == :prod,
+      consolidate_protocols: Mix.env() == :prod,
       package: package(),
       aliases: aliases(),
       deps: deps(),
@@ -78,6 +79,7 @@ defmodule AshStorage.MixProject do
         "documentation/topics/storage-keys.md",
         "documentation/topics/serving.md",
         "documentation/topics/checksum-verification.md",
+        "documentation/topics/authorization.md",
         "documentation/topics/migrating-to-1.0.md",
         "CHANGELOG.md"
       ],
@@ -162,7 +164,7 @@ defmodule AshStorage.MixProject do
 
   defp deps do
     [
-      {:ash, ash_version("~> 3.5 and >= 3.5.27")},
+      {:ash, ash_version("~> 3.37")},
       {:spark, "~> 2.2 and >= 2.2.10"},
       {:igniter, "~> 0.5", optional: true},
       {:jason, "~> 1.2"},
@@ -212,7 +214,7 @@ defmodule AshStorage.MixProject do
       "test.setup": ["ash_postgres.create", "ash_postgres.migrate"],
       "test.reset": ["ash_postgres.drop", "test.setup"],
       "test.generate_migrations":
-        "ash_postgres.generate_migrations --domains AshStorage.Test.PgDomain --snapshot-path priv/resource_snapshots/test_repo --migration-path priv/test_repo/migrations",
+        "ash_postgres.generate_migrations --domains AshStorage.Test.PgDomain --snapshot-path priv/resource_snapshots --migration-path priv/test_repo/migrations",
       docs: [
         "docs",
         "spark.replace_doc_links"

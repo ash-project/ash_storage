@@ -1,22 +1,15 @@
 defmodule AshStorage.AuthorizationTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [plug_upload: 2]
 
   require Ash.Query
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
-  alias AshStorage.Test.{Matrix, MatrixConfig}
+  alias AshStorage.Test.MatrixConfig
 
   @actor %{id: "user-1"}
-
-  defmodule Domain do
-    @moduledoc false
-    use Ash.Domain, validate_config_inclusion?: false
-
-    resources do
-      allow_unregistered? true
-    end
-  end
 
   defmodule RecordMarker do
     @moduledoc false
@@ -34,7 +27,7 @@ defmodule AshStorage.AuthorizationTest do
     @moduledoc false
     # A resource that allows nothing but the library's own calls
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer]
 
@@ -74,7 +67,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule GuardedBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource]
@@ -110,7 +103,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule GuardedAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -142,7 +135,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule GuardedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -184,7 +177,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule FieldBlob do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.BlobResource]
@@ -220,7 +213,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule FieldAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage.AttachmentResource]
 
@@ -241,7 +234,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule FieldPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -272,7 +265,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule OwnedAttachment do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       authorizers: [Ash.Policy.Authorizer],
       extensions: [AshStorage.AttachmentResource]
@@ -304,7 +297,7 @@ defmodule AshStorage.AuthorizationTest do
   defmodule OwnedPost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AuthorizationTest.Domain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -339,67 +332,20 @@ defmodule AshStorage.AuthorizationTest do
     end
   end
 
-  setup do
-    Store.reset!()
-
-    tmp_dir =
-      Path.join(System.tmp_dir!(), "ash_storage_authorization_#{System.unique_integer()}")
-
-    File.mkdir_p!(tmp_dir)
-    on_exit(fn -> File.rm_rf!(tmp_dir) end)
-    %{tmp_dir: tmp_dir}
-  end
-
-  defp upload(tmp_dir, content) do
-    path = Path.join(tmp_dir, "#{System.unique_integer([:positive])}")
-    File.write!(path, content)
-    %Plug.Upload{path: path, filename: "file.txt", content_type: "text/plain"}
-  end
-
-  defp stored(post, name, opts) do
-    post = Ash.load!(post, [{name, :blob}], opts)
-    {:ok, content} = Store.download(Map.fetch!(post, name).blob.key, [])
-    content
-  end
-
   describe "without the bypass, the caller's actor decides" do
     setup do
       m = MatrixConfig.build(:actor)
       %{m: m, post: Ash.create!(m.post, %{slug: "acceptance"})}
     end
 
-    test "a file argument on an update replaces the file as the action's actor",
-         %{m: m, post: post, tmp_dir: tmp_dir} do
-      for content <- ["first", "second"] do
-        post
-        |> Ash.Changeset.for_update(:update_plain, %{plain: upload(tmp_dir, content)},
-          actor: @actor
-        )
-        |> Ash.update!()
-
-        assert stored(post, :plain, m.inspect) == content
-      end
-
-      assert [_only_the_replacement] = Store.list_keys()
-    end
-
     test "a file argument without an actor gets the policy's refusal",
-         %{post: post, tmp_dir: tmp_dir} do
+         %{post: post} do
       assert {:error, %Ash.Error.Forbidden{}} =
                post
-               |> Ash.Changeset.for_update(:update_plain, %{plain: upload(tmp_dir, "anon")})
+               |> Ash.Changeset.for_update(:update_plain, %{
+                 plain: plug_upload("anon", "file.txt")
+               })
                |> Ash.update()
-    end
-
-    test "attach replaces the file as the caller's actor", %{m: m, post: post} do
-      for content <- ["first", "second"] do
-        assert {:ok, _} =
-                 Operations.attach(post, :plain, content, filename: "plain.txt", actor: @actor)
-
-        assert stored(post, :plain, m.inspect) == content
-      end
-
-      assert [_only_the_replacement] = Store.list_keys()
     end
 
     test "attach without an actor gets the policy's refusal", %{post: post} do
@@ -440,26 +386,9 @@ defmodule AshStorage.AuthorizationTest do
       assert Ash.load!(post, [plain: :blob], m.inspect).plain.blob.id == blob.id
     end
 
-    test "prepare_direct_upload/3 creates its blob", %{m: m, post: post} do
-      {:ok, %{blob: blob}} =
-        Operations.prepare_direct_upload(m.post, :plain,
-          filename: "direct.txt",
-          actor: @actor
-        )
-
-      :ok = Store.upload(blob.key, "direct", AshStorage.Service.Context.new([]))
-
-      assert {:ok, _} =
-               post
-               |> Ash.Changeset.for_update(:update_plain_blob, %{plain_blob_id: blob.id},
-                 actor: @actor
-               )
-               |> Ash.update()
-
-      assert Ash.load!(post, [plain: :blob], m.inspect).plain.blob.id == blob.id
-    end
-
-    test "an on-demand variant is generated for its URL", %{m: m, post: post} do
+    # URLs follow the read policies of the rows behind them, which allow no
+    # reader here
+    test "a reader's URL loads are refused like its relationship loads", %{m: m, post: post} do
       {:ok, _} =
         Operations.attach(post, :lazy, "shout",
           filename: "lazy.txt",
@@ -467,32 +396,23 @@ defmodule AshStorage.AuthorizationTest do
           actor: @actor
         )
 
-      post = Ash.load!(post, :lazy_upper_url, actor: @actor)
-
-      assert "http://test.local/storage/" <> _ = post.lazy_upper_url
-      assert [_] = Ash.load!(post, [lazy: [blob: :variants]], m.inspect).lazy.blob.variants
+      assert {:error, %Ash.Error.Forbidden{}} = Ash.load(post, :lazy_upper_url, actor: @actor)
+      assert [] = Ash.load!(post, [lazy: [blob: :variants]], m.inspect).lazy.blob.variants
     end
   end
 
   describe "prepare_direct_upload/3 with scope:" do
-    for config <- [:actor, :context] do
-      test "creates the blob under #{config}" do
-        m = MatrixConfig.build(unquote(config))
-        caller = Keyword.put_new(m.caller, :actor, @actor)
+    test "creates the blob with the scope's actor" do
+      m = MatrixConfig.build(:actor)
+      scope = %AshStorage.Test.Scope{current_user: @actor}
 
-        scope = %AshStorage.Test.Scope{
-          current_user: caller[:actor],
-          current_tenant: caller[:tenant]
-        }
+      assert {:ok, %{blob: blob}} =
+               Operations.prepare_direct_upload(m.post, :plain,
+                 filename: "scoped.txt",
+                 scope: scope
+               )
 
-        assert {:ok, %{blob: blob}} =
-                 Operations.prepare_direct_upload(m.post, :plain,
-                   filename: "scoped.txt",
-                   scope: scope
-                 )
-
-        assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
-      end
+      assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
     end
   end
 
@@ -518,7 +438,7 @@ defmodule AshStorage.AuthorizationTest do
 
   describe "the marker does not leak" do
     test "the host action does not see it, through attach, a file argument, detach and purge",
-         %{tmp_dir: tmp_dir} do
+         _context do
       post = Ash.create!(GuardedPost, %{}, actor: @actor)
       assert_received {:marker, GuardedPost, nil}
 
@@ -530,7 +450,9 @@ defmodule AshStorage.AuthorizationTest do
       assert_received {:marker, GuardedBlob, true}
 
       post
-      |> Ash.Changeset.for_update(:update_cover, %{cover: upload(tmp_dir, "two")}, actor: @actor)
+      |> Ash.Changeset.for_update(:update_cover, %{cover: plug_upload("two", "file.txt")},
+        actor: @actor
+      )
       |> Ash.update!()
 
       assert_received {:marker, GuardedPost, nil}

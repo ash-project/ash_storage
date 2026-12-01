@@ -1,12 +1,7 @@
 defmodule AshStorage.RelationshipsTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
 
   alias AshStorage.Operations
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp create_post!(title \\ "test post") do
     AshStorage.Test.Post

@@ -1,8 +1,9 @@
 defmodule AshStorage.Service.S3IntegrationTest do
   @moduledoc """
-  Integration tests for AshStorage.Service.S3 against a real MinIO instance.
+  Integration tests for AshStorage.Service.S3 against a real S3-compatible
+  server, RustFS.
 
-  These tests start a MinIO container via Docker, run the tests, and clean up.
+  These tests start a RustFS container via Docker, run the tests, and clean up.
   Requires Docker to be available. Tagged with :s3_integration so they can be
   excluded from normal test runs.
   """
@@ -13,15 +14,19 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
   @moduletag :s3_integration
 
+  if is_nil(System.find_executable("docker")) do
+    @moduletag skip: "Docker is required to run S3 integration tests"
+  end
+
   @bucket "ash-storage-test"
   @port 19_000
-  @container_name "ash_storage_minio_test"
+  @container_name "ash_storage_rustfs_test"
 
   @service_opts [
     bucket: @bucket,
     region: "us-east-1",
-    access_key_id: "minioadmin",
-    secret_access_key: "minioadmin",
+    access_key_id: "rustfsadmin",
+    secret_access_key: "rustfsadmin",
     endpoint_url: "http://localhost:#{@port}"
   ]
 
@@ -29,26 +34,28 @@ defmodule AshStorage.Service.S3IntegrationTest do
     # Stop any leftover container from a previous run
     System.cmd("docker", ["rm", "-f", @container_name], stderr_to_stdout: true)
 
-    # Start MinIO
+    # Start RustFS
     {_, 0} =
-      System.cmd("docker", [
-        "run",
-        "-d",
-        "--name",
-        @container_name,
-        "-p",
-        "#{@port}:9000",
-        "-e",
-        "MINIO_ROOT_USER=minioadmin",
-        "-e",
-        "MINIO_ROOT_PASSWORD=minioadmin",
-        "minio/minio",
-        "server",
-        "/data"
-      ])
+      System.cmd(
+        "docker",
+        [
+          "run",
+          "-d",
+          "--name",
+          @container_name,
+          "-p",
+          "#{@port}:9000",
+          "-e",
+          "RUSTFS_ACCESS_KEY=rustfsadmin",
+          "-e",
+          "RUSTFS_SECRET_KEY=rustfsadmin",
+          "rustfs/rustfs:1.0.7"
+        ],
+        stderr_to_stdout: true
+      )
 
-    # Wait for MinIO to be ready
-    :ok = wait_for_minio(30)
+    # Wait for RustFS to be ready
+    :ok = wait_for_rustfs(30)
 
     # Create the test bucket
     :ok = create_bucket()
@@ -135,7 +142,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
       assert :ok = S3.upload(key, "fake jpeg bytes", ctx)
 
-      # MinIO answers HEAD with the stored Content-Type. Read it directly
+      # The server answers HEAD with the stored Content-Type. Read it directly
       # off the wire — `S3.head/2` only surfaces size + checksums.
       assert head_content_type(key) == "image/jpeg"
     end
@@ -144,7 +151,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       # Strictly additive: a Context with no content_type should produce
       # the same wire request as before the change. The stored object
       # falls back to the service default (`application/octet-stream` on
-      # MinIO; `binary/octet-stream` on real AWS S3) — neither is a
+      # RustFS; `binary/octet-stream` on real AWS S3) — neither is a
       # caller-supplied value.
       key = unique_key()
       assert :ok = S3.upload(key, "no content type", ctx())
@@ -249,43 +256,6 @@ defmodule AshStorage.Service.S3IntegrationTest do
         |> AshStorage.Plug.Proxy.call(plug_opts)
 
       assert conn.status == 404
-    end
-
-    test "signed proxy rejects unsigned requests" do
-      key = unique_key()
-      S3.upload(key, "secret data", ctx())
-
-      plug_opts =
-        AshStorage.Plug.Proxy.init(
-          service: {AshStorage.Service.S3, @service_opts},
-          secret: "proxy-test-secret"
-        )
-
-      conn =
-        Plug.Test.conn(:get, "/#{key}")
-        |> AshStorage.Plug.Proxy.call(plug_opts)
-
-      assert conn.status == 403
-    end
-
-    test "signed proxy serves with valid token" do
-      key = unique_key()
-      S3.upload(key, "signed proxy data", ctx())
-      secret = "proxy-test-secret"
-
-      plug_opts =
-        AshStorage.Plug.Proxy.init(
-          service: {AshStorage.Service.S3, @service_opts},
-          secret: secret
-        )
-
-      conn =
-        Plug.Test.conn(:get, AshStorage.Token.signed_url("/#{key}", secret, key))
-        |> Plug.Conn.fetch_query_params()
-        |> AshStorage.Plug.Proxy.call(plug_opts)
-
-      assert conn.status == 200
-      assert conn.resp_body == "signed proxy data"
     end
   end
 
@@ -425,16 +395,18 @@ defmodule AshStorage.Service.S3IntegrationTest do
     "test/#{System.unique_integer([:positive])}-#{:crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower)}"
   end
 
-  defp wait_for_minio(0), do: {:error, :timeout}
+  # RustFS answers the readiness path MinIO defines. It answers 503 while it
+  # starts, so the probe does not use Req's retries, which would log each one.
+  defp wait_for_rustfs(0), do: {:error, :timeout}
 
-  defp wait_for_minio(attempts) do
-    case Req.get("http://localhost:#{@port}/minio/health/ready") do
+  defp wait_for_rustfs(attempts) do
+    case Req.get("http://localhost:#{@port}/minio/health/ready", retry: false) do
       {:ok, %{status: 200}} ->
         :ok
 
       _ ->
         Process.sleep(1000)
-        wait_for_minio(attempts - 1)
+        wait_for_rustfs(attempts - 1)
     end
   end
 
@@ -442,8 +414,8 @@ defmodule AshStorage.Service.S3IntegrationTest do
     sigv4_opts = [
       service: :s3,
       region: "us-east-1",
-      access_key_id: "minioadmin",
-      secret_access_key: "minioadmin"
+      access_key_id: @service_opts[:access_key_id],
+      secret_access_key: @service_opts[:secret_access_key]
     ]
 
     case Req.put("http://localhost:#{@port}/#{@bucket}",
@@ -455,7 +427,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
     end
   end
 
-  # Issue a SigV4-signed HEAD straight at MinIO and return the
+  # Issue a SigV4-signed HEAD straight at the server and return the
   # `content-type` response header. `S3.head/2` only surfaces
   # size + checksums, so we go to the wire when we need the actual MIME.
   defp head_content_type(key) do

@@ -1,5 +1,7 @@
 defmodule AshStorage.AnalyzerTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   import ExUnit.CaptureLog
 
@@ -27,19 +29,10 @@ defmodule AshStorage.AnalyzerTest do
     def analyze(_path, _opts), do: {:error, {:unreadable, String.duplicate("x", 600)}}
   end
 
-  defmodule FailureDomain do
-    @moduledoc false
-    use Ash.Domain
-
-    resources do
-      resource AshStorage.AnalyzerTest.FailurePost
-    end
-  end
-
   defmodule FailurePost do
     @moduledoc false
     use Ash.Resource,
-      domain: AshStorage.AnalyzerTest.FailureDomain,
+      domain: AshStorage.Test.OpenDomain,
       data_layer: Ash.DataLayer.Ets,
       extensions: [AshStorage]
 
@@ -70,11 +63,6 @@ defmodule AshStorage.AnalyzerTest do
     end
   end
 
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
-
   defp create_post!(title \\ "test") do
     AshStorage.Test.AnalyzablePost
     |> Ash.Changeset.for_create(:create, %{title: title})
@@ -82,19 +70,6 @@ defmodule AshStorage.AnalyzerTest do
   end
 
   describe "eager analyzers" do
-    test "runs analyzer and merges metadata into blob" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.attach(post, :document, "hello\nworld\n",
-          filename: "hello.txt",
-          content_type: "text/plain"
-        )
-
-      assert blob.metadata["line_count"] == 3
-      assert blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] == "complete"
-    end
-
     test "passes opts to analyzer" do
       post = create_post!()
 
@@ -193,8 +168,6 @@ defmodule AshStorage.AnalyzerTest do
     end
 
     test "no analyzers configured means no analysis" do
-      AshStorage.Service.Test.reset!()
-
       regular_post =
         AshStorage.Test.Post
         |> Ash.Changeset.for_create(:create, %{title: "regular"})
@@ -212,7 +185,7 @@ defmodule AshStorage.AnalyzerTest do
 
     test "works with Ash.Type.File input" do
       post = create_post!()
-      path = Path.join(System.tmp_dir!(), "ash_storage_analyzer_test.txt")
+      path = tmp_path("ash_storage_analyzer_test.txt")
       File.write!(path, "line one\nline two\n")
 
       file = Ash.Type.File.from_path(path)
@@ -224,26 +197,6 @@ defmodule AshStorage.AnalyzerTest do
         )
 
       assert blob.metadata["line_count"] == 3
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_analyzer_test.txt"))
-    end
-
-    test "works with a %Plug.Upload{} input" do
-      post = create_post!()
-      path = Path.join(System.tmp_dir!(), "ash_storage_analyzer_upload_test.txt")
-      File.write!(path, "line one\nline two\n")
-
-      upload = %Plug.Upload{path: path, filename: "test.txt", content_type: "text/plain"}
-
-      assert {:ok, %{blob: blob}} =
-               Operations.attach(post, :document, upload,
-                 filename: "test.txt",
-                 content_type: "text/plain"
-               )
-
-      assert blob.metadata["line_count"] == 3
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_analyzer_upload_test.txt"))
     end
 
     test "preserves user-provided metadata alongside analyzer results" do
@@ -276,12 +229,12 @@ defmodule AshStorage.AnalyzerTest do
 
   describe "write_attributes" do
     test "a file argument on a create records the new record as the write target" do
-      path = Path.join(System.tmp_dir!(), "ash_storage_write_target_test.txt")
+      path = tmp_path("ash_storage_write_target_test.txt")
       File.write!(path, "one\ntwo")
       upload = %Plug.Upload{path: path, filename: "doc.txt", content_type: "text/plain"}
 
       post =
-        Ash.create!(AshStorage.Test.MatrixPost, %{slug: "write-target", doc: upload},
+        Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "write-target", doc: upload},
           action: :create_with_doc
         )
 
@@ -289,20 +242,6 @@ defmodule AshStorage.AnalyzerTest do
 
       assert entry["write_target"]["id"] == post.id
       assert post.lines == 2
-    after
-      File.rm(Path.join(System.tmp_dir!(), "ash_storage_write_target_test.txt"))
-    end
-
-    test "writes analyzer results to parent record attributes" do
-      post = create_post!()
-
-      {:ok, %{record: updated_post}} =
-        Operations.attach(post, :analyzed_doc, "hello\nworld\n",
-          filename: "hello.txt",
-          content_type: "text/plain"
-        )
-
-      assert updated_post.cached_line_count == 3
     end
 
     test "does not write when analyzer fails" do

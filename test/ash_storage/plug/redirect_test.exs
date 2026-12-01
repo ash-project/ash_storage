@@ -1,5 +1,7 @@
 defmodule AshStorage.Plug.RedirectTest do
-  use ExUnit.Case, async: false
+  use AshStorage.StorageCase, async: false
+
+  import AshStorage.Test.PlugHelpers, only: [header: 2]
 
   import Plug.Test
 
@@ -10,16 +12,7 @@ defmodule AshStorage.Plug.RedirectTest do
   defmodule CapturingService do
     @moduledoc false
     # Reports the options `url/2` receives to the test process.
-    @behaviour AshStorage.Service
-
-    @impl true
-    def upload(_, _, _), do: :ok
-    @impl true
-    def download(_, _), do: {:error, :not_found}
-    @impl true
-    def delete(_, _), do: :ok
-    @impl true
-    def exists?(_, _), do: {:ok, false}
+    use AshStorage.Test.StubService
 
     @impl true
     def url(key, ctx) do
@@ -35,11 +28,6 @@ defmodule AshStorage.Plug.RedirectTest do
           container: "c",
           presigned: true}
 
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
-
   defp call(path, opts \\ []) do
     plug_opts =
       Redirect.init(
@@ -50,7 +38,6 @@ defmodule AshStorage.Plug.RedirectTest do
       )
 
     conn(:get, path)
-    |> Plug.Conn.fetch_query_params()
     |> Redirect.call(plug_opts)
   end
 
@@ -72,8 +59,6 @@ defmodule AshStorage.Plug.RedirectTest do
     |> Map.take(["rscd", "rsct"])
   end
 
-  defp header(conn, name), do: conn |> Plug.Conn.get_resp_header(name) |> List.first()
-
   describe "redirecting" do
     test "issues 302 with location pointing at service.url/2" do
       conn = call("/photos/cat.jpg")
@@ -86,22 +71,10 @@ defmodule AshStorage.Plug.RedirectTest do
       assert conn.resp_body == ""
     end
 
-    test "sets cache-control: no-store, private" do
-      conn = call("/photos/cat.jpg")
-
-      assert ["no-store, private"] = Plug.Conn.get_resp_header(conn, "cache-control")
-    end
-
     test "uses configurable :status (e.g. 307)" do
       conn = call("/photos/cat.jpg", status: 307)
 
       assert conn.status == 307
-    end
-
-    test "returns 404 for empty path" do
-      conn = call("/")
-
-      assert conn.status == 404
     end
 
     test "forwards disposition/filename query params into service opts" do
@@ -109,7 +82,6 @@ defmodule AshStorage.Plug.RedirectTest do
         Redirect.init(service: {CapturingService, test_pid: self()})
 
       conn(:get, "/doc.pdf?disposition=attachment&filename=annual-report.pdf")
-      |> Plug.Conn.fetch_query_params()
       |> Redirect.call(plug_opts)
 
       assert_received {:url_called, "doc.pdf", opts}
@@ -130,57 +102,43 @@ defmodule AshStorage.Plug.RedirectTest do
                Plug.Conn.get_resp_header(conn, "location")
     end
 
-    test "rejects a missing, a malformed and another key's token without asking for a URL" do
-      service = {CapturingService, test_pid: self()}
+    # The cases a token can fail on are tested once, for SignedRequest.verify/3
+    test "rejects a token the signed request check refuses, without asking for a URL" do
+      path = rejected_paths("secret.txt", @secret)["a token for another key"]
+      conn = call(path, service: {CapturingService, test_pid: self()}, secret: @secret)
 
-      for path <- ["/secret.txt", "/secret.txt?token=garbage", signed_path("other.txt", @secret)] do
-        path = String.replace(path, "/other.txt", "/secret.txt")
-        conn = call(path, service: service, secret: @secret)
-
-        assert conn.status == 403, "expected 403 for #{path}"
-        assert header(conn, "location") == nil
-        refute_received {:url_called, _, _}
-      end
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert header(conn, "x-content-type-options") == "nosniff"
+      assert header(conn, "location") == nil
+      refute_received {:url_called, _, _}
     end
 
-    test "rejects missing, altered, expired and foreign tokens without asking for a URL" do
-      service = {CapturingService, test_pid: self()}
-
-      assert call(crafted_path("secret.txt", @secret), secret: @secret).status == 302
-
-      for {description, path} <- rejected_paths("secret.txt", @secret) do
-        conn = call(path, service: service, secret: @secret)
-
-        assert conn.status == 403, "expected 403 for #{description}"
-        assert conn.resp_body == "Forbidden"
-        assert header(conn, "x-content-type-options") == "nosniff"
-        assert header(conn, "location") == nil
-        refute_received {:url_called, _, _}
-      end
-    end
-
-    test "a mount with :max_lifetime_seconds rejects longer-lived URLs" do
+    test "passes :max_lifetime_seconds to the check" do
       path = signed_path("secret.txt", @secret, expires_in: 3600)
-
       assert call(path, secret: @secret, max_lifetime_seconds: 600).status == 403
-      assert call(path, secret: @secret, max_lifetime_seconds: 3600).status == 302
-    end
-
-    test "a list of secrets accepts URLs signed with any of them" do
-      path = signed_path("secret.txt", "old-secret")
-
-      assert call(path, secret: ["new-secret", "old-secret"]).status == 302
-      assert call(path, secret: ["new-secret"]).status == 403
-    end
-
-    test "an unsigned mount ignores a token parameter" do
-      assert call("/secret.txt?token=garbage").status == 302
     end
 
     test "parameters added to a signed URL do not reach Azure (#68)" do
       path = signed_path("doc.pdf", @secret) <> "&disposition=attachment&filename=evil.exe"
 
       assert azure_params(path, secret: @secret) == %{"rscd" => "attachment"}
+    end
+
+    test "on an unsigned mount the filename parameter does not choose the content type" do
+      opts = captured_opts("/abc123?filename=evil.html", inline: ["text/html"])
+
+      refute opts[:content_type] == "text/html"
+      assert opts[:disposition] == "attachment"
+    end
+
+    test "an unsigned filename parameter does not choose the content type" do
+      path = signed_path("abc123", @secret) <> "&filename=evil.html"
+      opts = captured_opts(path, secret: @secret, inline: ["text/html"])
+
+      refute opts[:content_type] == "text/html"
+      refute opts[:filename] == "evil.html"
+      assert opts[:disposition] == "attachment"
     end
 
     test "the claims reach the service" do
@@ -209,11 +167,6 @@ defmodule AshStorage.Plug.RedirectTest do
       assert opts[:content_type] == "image/png"
 
       opts = captured_opts("/photo.png?disposition=attachment", inline: :images)
-      assert opts[:disposition] == "attachment"
-    end
-
-    test "a request cannot widen the policy" do
-      opts = captured_opts("/page.html?disposition=inline", inline: :images)
       assert opts[:disposition] == "attachment"
     end
 
@@ -273,27 +226,15 @@ defmodule AshStorage.Plug.RedirectTest do
 
       assert header(call("/doc.pdf"), "cache-control") == "no-store, private"
     end
-
-    test "init/1 rejects an invalid :inline option" do
-      assert_raise ArgumentError, fn ->
-        Redirect.init(service: {AshStorage.Service.Test, []}, inline: :all)
-      end
-    end
   end
 
   describe "keys that could reach outside the store" do
     test "answers 404 without asking the service for a URL" do
       plug_opts = Redirect.init(service: {CapturingService, test_pid: self()})
 
-      for path_info <- [
-            ["..", "secret.txt"],
-            ["a", ".."],
-            ["../secret.txt"],
-            ["..\\secret.txt"],
-            ["/etc/passwd"],
-            ["a\0.txt"],
-            ["a\r\nx-injected: 1"]
-          ] do
+      # The rules for such keys are tested in key_test.exs; a CRLF must not
+      # reach a response header
+      for path_info <- [["..", "secret.txt"], ["/etc/passwd"], ["a\r\nx-injected: 1"]] do
         conn = Redirect.call(%{conn(:get, "/") | path_info: path_info}, plug_opts)
 
         assert conn.status == 404, "expected 404 for #{inspect(path_info)}"

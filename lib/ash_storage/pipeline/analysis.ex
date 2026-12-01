@@ -105,15 +105,22 @@ defmodule AshStorage.Pipeline.Analysis do
   action: `{:ok, metadata}`, `{:error, reason}`, or `:skipped` for an
   analyzer that does not accept the blob's content type. A failure keeps its
   reason on the entry as text and logs a warning; it does not fail the
-  attach or the job.
+  attach or the job. `write_error` is the reason writing the result to the
+  host record failed, kept as the entry's `"write_error"`; `nil` removes one
+  an earlier run left.
   """
-  @spec complete(struct(), String.t(), {:ok, map()} | {:error, term()} | :skipped, Scope.t()) ::
-          {:ok, struct()} | {:error, term()}
-  def complete(blob, analyzer_key, outcome, %Scope{} = scope) do
+  @spec complete(
+          struct(),
+          String.t(),
+          {:ok, map()} | {:error, term()} | :skipped,
+          Scope.t(),
+          String.t() | nil
+        ) :: {:ok, struct()} | {:error, term()}
+  def complete(blob, analyzer_key, outcome, %Scope{} = scope, write_error \\ nil) do
     params =
       case outcome do
         {:ok, result} ->
-          %{status: "complete", metadata_to_merge: result}
+          %{status: "complete", metadata_to_merge: result, write_error: write_error}
 
         {:error, reason} ->
           Logger.warning("AshStorage analyzer #{analyzer_key} failed on blob #{blob.id}")
@@ -153,10 +160,15 @@ defmodule AshStorage.Pipeline.Analysis do
                 execute(analyzer_module, path, keyword_opts(entry["opts"] || %{}))
               end)
 
-            with {:ok, blob} <- complete(blob, analyzer_key, outcome, scope) do
-              with {:ok, result} <- outcome, do: write_back(entry, result, scope)
-              {:ok, blob}
-            end
+            write_error =
+              with {:ok, result} <- outcome,
+                   {:error, text} <- write_back(blob, analyzer_key, entry, result, scope) do
+                text
+              else
+                _ -> nil
+              end
+
+            complete(blob, analyzer_key, outcome, scope, write_error)
           end
         else
           complete(blob, analyzer_key, :skipped, scope)
@@ -205,7 +217,7 @@ defmodule AshStorage.Pipeline.Analysis do
   defp entry({module, _analyze, opts, write_attributes}, target, scope, record) do
     entry =
       %{"status" => "pending", "opts" => Map.new(opts, fn {k, v} -> {to_string(k), v} end)}
-      |> put_tenant(scope.tenant)
+      |> put_tenant(Scope.to_tenant(scope.tenant, target.blob_resource))
 
     entry =
       if write_attributes == [] do
@@ -223,7 +235,9 @@ defmodule AshStorage.Pipeline.Analysis do
   end
 
   defp write_target(target, record, scope) do
-    target |> Owner.write_target(record) |> put_tenant(scope.tenant)
+    target
+    |> Owner.write_target(record)
+    |> put_tenant(Scope.to_tenant(scope.tenant, target.resource))
   end
 
   defp put_tenant(map, nil), do: map
@@ -243,35 +257,131 @@ defmodule AshStorage.Pipeline.Analysis do
   # sobelow_skip ["DOS.BinToAtom"]
   defp keyword_opts(opts), do: Enum.map(opts, fn {k, v} -> {String.to_existing_atom(k), v} end)
 
-  # sobelow_skip ["DOS.BinToAtom"]
-  defp write_back(entry, result, scope) do
-    write_attributes = entry["write_attributes"]
+  # Writes the result to the host record through its generated
+  # `:write_analyzer_attributes` action: `:ok`, `:skipped` when the record is
+  # not found or the scope cannot read it, `{:error, text}` when the write
+  # fails, its target cannot be resolved, or it raises. The last two log a
+  # warning. It never raises, so the analysis is always recorded.
+  defp write_back(blob, analyzer_key, entry, result, scope) do
+    write_attributes = entry["write_attributes"] || %{}
     write_target = entry["write_target"]
 
-    if write_attributes && write_target && map_size(write_attributes) > 0 do
-      resource = String.to_existing_atom(write_target["resource"])
-      opts = scope |> Scope.put_new_tenant(write_target["tenant"]) |> Scope.to_opts()
-
-      attrs =
-        Enum.reduce(write_attributes, %{}, fn {result_key, attr_name}, acc ->
-          case Map.fetch(result, result_key) do
-            {:ok, value} -> Map.put(acc, String.to_existing_atom(attr_name), value)
-            :error -> acc
-          end
-        end)
-
-      if map_size(attrs) > 0 do
-        case Ash.get(resource, write_target["id"], opts) do
-          {:ok, record} ->
-            record
-            |> Ash.Changeset.for_update(:update, %{})
-            |> Ash.Changeset.force_change_attributes(attrs)
-            |> Ash.update(opts)
-
-          _ ->
-            :ok
+    # Keyed by attribute name as stored; the action's change matches the names
+    # against the attributes the analyzers declare
+    attrs =
+      Enum.reduce(write_attributes, %{}, fn {result_key, attr_name}, acc ->
+        case Map.fetch(result, result_key) do
+          {:ok, value} -> Map.put(acc, attr_name, value)
+          :error -> acc
         end
+      end)
+
+    if write_target && map_size(attrs) > 0 do
+      host = "#{log_text(write_target["resource"])} #{log_text(write_target["id"])}"
+
+      case write_host(write_target, attrs, scope) do
+        :ok ->
+          :ok
+
+        :not_found ->
+          Logger.warning(
+            "AshStorage analyzer #{analyzer_key} on blob #{blob.id} did not write its " <>
+              "result: host record #{host} not found or not readable"
+          )
+
+          :skipped
+
+        {:error, error} ->
+          Logger.warning(
+            "AshStorage analyzer #{analyzer_key} on blob #{blob.id} could not write its " <>
+              "result to host record #{host}: " <> log_text(error)
+          )
+
+          {:error, error |> describe() |> error_text()}
       end
+    else
+      :ok
+    end
+  end
+
+  defp write_host(write_target, attrs, scope) do
+    # The host's tenant can differ from the blob's, so the one recorded for
+    # the host wins over the job's
+    opts = %{scope | tenant: write_target["tenant"] || scope.tenant} |> Scope.to_opts()
+
+    with {:ok, resource} <- host_resource(write_target["resource"]),
+         :ok <- write_action(resource),
+         {:ok, record} <- get_host(resource, write_target["id"], opts),
+         {:ok, _record} <-
+           record
+           |> Ash.Changeset.new()
+           |> Ash.Changeset.set_context(%{
+             private: %{AshStorage.Changes.WriteAnalyzerAttributes.context_key() => attrs}
+           })
+           |> Ash.Changeset.for_update(:write_analyzer_attributes, %{}, opts)
+           |> Ash.update(opts) do
+      :ok
+    end
+  rescue
+    error -> {:error, error}
+  end
+
+  # The resource an entry names, which may have been renamed or removed since
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp host_resource(name) when is_binary(name) do
+    resource = String.to_existing_atom(name)
+
+    if Code.ensure_loaded?(resource) and Ash.Resource.Info.resource?(resource),
+      do: {:ok, resource},
+      else: {:error, "#{name} is not an Ash resource"}
+  rescue
+    ArgumentError -> {:error, "#{name} is not an Ash resource"}
+  end
+
+  defp host_resource(name), do: {:error, "#{inspect(name)} is not an Ash resource"}
+
+  # The messages of an error, without the stack traces and bread crumbs Ash
+  # adds to them; the log line keeps those
+  defp describe(error) when is_binary(error), do: error
+
+  defp describe(%{errors: [_ | _] = errors}) do
+    errors |> Enum.map(&describe/1) |> Enum.uniq() |> Enum.join("; ")
+  end
+
+  defp describe(error) when is_exception(error) do
+    error
+    |> Map.replace(:stacktrace, nil)
+    |> Map.replace(:bread_crumbs, [])
+    |> Exception.message()
+    |> String.trim()
+  end
+
+  defp describe(error), do: inspect(error)
+
+  defp log_text(error) when is_binary(error), do: error
+  defp log_text(error) when is_exception(error), do: Exception.message(error)
+  defp log_text(error), do: inspect(error)
+
+  # An entry left from before the resource's analyzers stopped declaring
+  # `write_attributes` names a host that no longer has the action
+  defp write_action(resource) do
+    if Ash.Resource.Info.action(resource, :write_analyzer_attributes, :update),
+      do: :ok,
+      else: {:error, "#{inspect(resource)} has no :write_analyzer_attributes action"}
+  end
+
+  defp get_host(resource, id, opts) do
+    case Ash.get(resource, id, opts) do
+      {:ok, record} ->
+        {:ok, record}
+
+      {:error, error} ->
+        if Enum.any?(
+             List.wrap(Map.get(error, :errors, error)),
+             &match?(%Ash.Error.Query.NotFound{}, &1)
+           ),
+           do: :not_found,
+           else: {:error, error}
     end
   end
 end

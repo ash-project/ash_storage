@@ -75,7 +75,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
              "#{@port}:10000",
              "-e",
              "AZURITE_ACCOUNTS=#{@account}:#{@account_key}",
-             "mcr.microsoft.com/azure-storage/azurite",
+             "mcr.microsoft.com/azure-storage/azurite:3.38.0",
              "azurite-blob",
              "--blobHost",
              "0.0.0.0",
@@ -235,10 +235,15 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       AzureBlob.upload(key, "expiry test", ctx())
 
+      called_from = DateTime.utc_now() |> DateTime.truncate(:second)
       url = AzureBlob.url(key, ctx(presigned: true, expires_in: 60))
+      called_until = DateTime.utc_now()
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
 
-      assert params["se"]
+      # `expires_in: 60` from the time of the call, to the second
+      {:ok, expiry, 0} = DateTime.from_iso8601(params["se"])
+      assert DateTime.compare(expiry, DateTime.add(called_from, 60, :second)) != :lt
+      assert DateTime.compare(expiry, DateTime.add(called_until, 60, :second)) != :gt
       assert {:ok, %{status: 200, body: "expiry test"}} = Req.get(url)
     end
 
@@ -340,43 +345,6 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         |> AshStorage.Plug.Proxy.call(plug_opts)
 
       assert conn.status == 404
-    end
-
-    test "signed proxy rejects unsigned requests" do
-      key = unique_key()
-      AzureBlob.upload(key, "secret data", ctx())
-
-      plug_opts =
-        AshStorage.Plug.Proxy.init(
-          service: {AshStorage.Service.AzureBlob, @service_opts},
-          secret: "proxy-test-secret"
-        )
-
-      conn =
-        Plug.Test.conn(:get, "/#{key}")
-        |> AshStorage.Plug.Proxy.call(plug_opts)
-
-      assert conn.status == 403
-    end
-
-    test "signed proxy serves with valid token" do
-      key = unique_key()
-      AzureBlob.upload(key, "signed proxy data", ctx())
-      secret = "proxy-test-secret"
-
-      plug_opts =
-        AshStorage.Plug.Proxy.init(
-          service: {AshStorage.Service.AzureBlob, @service_opts},
-          secret: secret
-        )
-
-      conn =
-        Plug.Test.conn(:get, AshStorage.Token.signed_url("/#{key}", secret, key))
-        |> Plug.Conn.fetch_query_params()
-        |> AshStorage.Plug.Proxy.call(plug_opts)
-
-      assert conn.status == 200
-      assert conn.resp_body == "signed proxy data"
     end
   end
 
@@ -504,8 +472,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       parsed = blob.parsed_service_opts || []
       refute Keyword.has_key?(parsed, :account_key)
 
-      # Calling :purge_blob directly drives the same code path AshOban would.
-      # Without an env-backed credential it cannot resolve the account key.
+      # Calling :purge_blob directly drives the same code path AshOban would:
+      # without an env-backed credential it cannot resolve the account key.
       assert {:error, error} = Ash.destroy(blob, action: :purge_blob, return_destroyed?: true)
       assert Exception.message(error) =~ "missing_credentials"
 

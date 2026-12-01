@@ -1,16 +1,10 @@
-defmodule AshStorage.AnalyzerObanTest do
+defmodule AshStorage.AnalyzerPgTest do
   use AshStorage.RepoCase, async: false
-  use Oban.Testing, repo: AshStorage.TestRepo
 
-  @moduletag :oban
+  import AshStorage.Test.Helpers, only: [pending_analyzers: 1, put_analyzers!: 2]
 
   alias AshStorage.Operations
   alias AshStorage.Test.{PgBlob, PgPost}
-
-  setup do
-    AshStorage.Service.Test.reset!()
-    :ok
-  end
 
   defp create_post!(title \\ "test post") do
     PgPost
@@ -19,45 +13,14 @@ defmodule AshStorage.AnalyzerObanTest do
   end
 
   defp attach_with_analyzers!(post, content, opts) do
+    {analyzers, opts} = Keyword.pop!(opts, :analyzers_map)
     {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, content, opts)
 
-    # Simulate what the attach flow does when analyzers are configured:
-    # set the analyzers map with pending entries
-    analyzers_map = Keyword.fetch!(opts, :analyzers_map)
-
-    {:ok, blob} =
-      Ash.update(blob, %{analyzers: analyzers_map}, action: :update_metadata)
-
-    blob
+    # The cover image declares no analyzers; the test sets the entries
+    put_analyzers!(blob, analyzers)
   end
 
   describe "run_analyzer/3 on Postgres" do
-    test "atomically completes analysis and merges metadata" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "hello\nworld\n",
-          filename: "hello.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      assert blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] == "pending"
-
-      {:ok, updated_blob} =
-        Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
-
-      assert updated_blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] ==
-               "complete"
-
-      assert updated_blob.metadata["line_count"] == 3
-    end
-
     test "a later success clears the reason of an earlier failure" do
       post = create_post!()
 
@@ -89,12 +52,7 @@ defmodule AshStorage.AnalyzerObanTest do
         attach_with_analyzers!(post, "some data",
           filename: "file.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map: pending_analyzers([AshStorage.Test.FailingAnalyzer])
         )
 
       {:ok, updated_blob} =
@@ -117,12 +75,7 @@ defmodule AshStorage.AnalyzerObanTest do
         attach_with_analyzers!(post, "not an image",
           filename: "file.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.ImageAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map: pending_analyzers([AshStorage.Test.ImageAnalyzer])
         )
 
       {:ok, updated_blob} =
@@ -139,12 +92,10 @@ defmodule AshStorage.AnalyzerObanTest do
         attach_with_analyzers!(post, "hello world",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{"include_word_count" => true}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([
+              {AshStorage.Test.TestAnalyzer, %{"opts" => %{"include_word_count" => true}}}
+            ])
         )
 
       {:ok, updated_blob} =
@@ -161,16 +112,8 @@ defmodule AshStorage.AnalyzerObanTest do
         attach_with_analyzers!(post, "hello world",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            },
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([AshStorage.Test.TestAnalyzer, AshStorage.Test.FailingAnalyzer])
         )
 
       # Run both analyzers sequentially (simulating concurrent AshOban jobs)
@@ -240,16 +183,8 @@ defmodule AshStorage.AnalyzerObanTest do
         attach_with_analyzers!(post, "hello world",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            },
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([AshStorage.Test.TestAnalyzer, AshStorage.Test.FailingAnalyzer])
         )
 
       {:ok, updated_blob} = Ash.update(blob, %{}, action: :run_pending_analyzers)
@@ -261,27 +196,6 @@ defmodule AshStorage.AnalyzerObanTest do
                "error"
 
       assert updated_blob.metadata["line_count"] == 1
-    end
-
-    test "skips analyzers that don't accept the content type" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "not an image",
-          filename: "file.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.ImageAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      {:ok, updated_blob} = Ash.update(blob, %{}, action: :run_pending_analyzers)
-
-      assert updated_blob.analyzers[to_string(AshStorage.Test.ImageAnalyzer)]["status"] ==
-               "skipped"
     end
 
     test "does nothing when no pending analyzers" do
@@ -299,63 +213,19 @@ defmodule AshStorage.AnalyzerObanTest do
           }
         )
 
+      refute Map.has_key?(blob.metadata, "line_count")
+
       {:ok, updated_blob} = Ash.update(blob, %{}, action: :run_pending_analyzers)
 
       assert updated_blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] ==
                "complete"
+
+      # the analyzer did not run again
+      refute Map.has_key?(updated_blob.metadata, "line_count")
     end
   end
 
   describe "pending_analyzers flag" do
-    test "pending_analyzers is set to true when oban analyzers are configured" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "hello",
-          filename: "hello.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      {:ok, blob} =
-        Ash.update(blob, %{pending_analyzers: true}, action: :update_metadata)
-
-      assert blob.pending_analyzers == true
-    end
-
-    test "pending_analyzers clears when last analyzer completes" do
-      post = create_post!()
-
-      blob =
-        attach_with_analyzers!(post, "hello",
-          filename: "hello.txt",
-          content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
-        )
-
-      {:ok, blob} =
-        Ash.update(blob, %{pending_analyzers: true}, action: :update_metadata)
-
-      assert blob.pending_analyzers == true
-
-      # Run the analyzer — it's the only one, so the flag should clear
-      {:ok, blob} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
-
-      # Re-fetch to get the flag from DB
-      blob = Ash.get!(PgBlob, blob.id)
-      assert blob.pending_analyzers == false
-    end
-
     test "pending_analyzers stays true while analyzers remain pending" do
       post = create_post!()
 
@@ -363,16 +233,8 @@ defmodule AshStorage.AnalyzerObanTest do
         attach_with_analyzers!(post, "hello",
           filename: "hello.txt",
           content_type: "text/plain",
-          analyzers_map: %{
-            to_string(AshStorage.Test.TestAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            },
-            to_string(AshStorage.Test.FailingAnalyzer) => %{
-              "status" => "pending",
-              "opts" => %{}
-            }
-          }
+          analyzers_map:
+            pending_analyzers([AshStorage.Test.TestAnalyzer, AshStorage.Test.FailingAnalyzer])
         )
 
       {:ok, blob} =
@@ -389,58 +251,6 @@ defmodule AshStorage.AnalyzerObanTest do
 
       blob = Ash.get!(PgBlob, blob.id)
       assert blob.pending_analyzers == false
-    end
-  end
-
-  describe "complete_analysis action atomic fragments" do
-    test "jsonb_set atomically updates analyzer status" do
-      post = create_post!()
-
-      {:ok, %{blob: blob}} =
-        Operations.attach(post, :cover_image, "data",
-          filename: "f.txt",
-          content_type: "text/plain"
-        )
-
-      # Set initial analyzers map
-      {:ok, blob} =
-        Ash.update(
-          blob,
-          %{
-            analyzers: %{
-              "analyzer_a" => %{"status" => "pending", "opts" => %{}},
-              "analyzer_b" => %{"status" => "pending", "opts" => %{}}
-            }
-          },
-          action: :update_metadata
-        )
-
-      # Complete analyzer_a
-      {:ok, blob} =
-        Ash.update(
-          blob,
-          %{analyzer_key: "analyzer_a", status: "complete", metadata_to_merge: %{"a" => 1}},
-          action: :complete_analysis
-        )
-
-      assert blob.analyzers["analyzer_a"]["status"] == "complete"
-      # analyzer_b should still be pending
-      assert blob.analyzers["analyzer_b"]["status"] == "pending"
-      assert blob.metadata["a"] == 1
-
-      # Complete analyzer_b
-      {:ok, blob} =
-        Ash.update(
-          blob,
-          %{analyzer_key: "analyzer_b", status: "complete", metadata_to_merge: %{"b" => 2}},
-          action: :complete_analysis
-        )
-
-      assert blob.analyzers["analyzer_b"]["status"] == "complete"
-      # analyzer_a result should still be there
-      assert blob.analyzers["analyzer_a"]["status"] == "complete"
-      assert blob.metadata["a"] == 1
-      assert blob.metadata["b"] == 2
     end
   end
 end

@@ -19,12 +19,11 @@ defmodule AshStorage.Test.Domain do
     resource AshStorage.Test.ActorRequiredPost
     resource AshStorage.Test.NoHeadPost
     resource AshStorage.Test.MultipartEtagPost
-    resource AshStorage.Test.NestedPathPost
     resource AshStorage.Test.PathAttachment
     resource AshStorage.Test.PathPost
     resource AshStorage.Test.Tenant
     resource AshStorage.Test.KeyRulesPost
-    resource AshStorage.Test.MatrixPost
+    resource AshStorage.Test.Matrix.Plain.Post
     resource AshStorage.Test.Matrix.Context.Blob
     resource AshStorage.Test.Matrix.Context.Attachment
     resource AshStorage.Test.Matrix.Context.Post

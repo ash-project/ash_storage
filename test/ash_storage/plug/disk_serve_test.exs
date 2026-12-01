@@ -1,6 +1,8 @@
 defmodule AshStorage.Plug.DiskServeTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.PlugHelpers, only: [header: 2]
+
   import Plug.Test
 
   alias AshStorage.Plug.DiskServe
@@ -35,13 +37,6 @@ defmodule AshStorage.Plug.DiskServeTest do
 
     conn(method, path)
     |> DiskServe.call(plug_opts)
-  end
-
-  defp header(conn, name) do
-    case Plug.Conn.get_resp_header(conn, name) do
-      [value] -> value
-      [] -> nil
-    end
   end
 
   # A fresh root holding the key `tenant1/abc123`, as written for a tenant.
@@ -87,11 +82,6 @@ defmodule AshStorage.Plug.DiskServeTest do
       refute conn.resp_body =~ "svg"
     end
 
-    test "returns 404 for missing files" do
-      conn = call("/nonexistent.txt")
-      assert conn.status == 404
-    end
-
     test "returns 404 for empty path" do
       conn = call("/")
       assert conn.status == 404
@@ -108,41 +98,19 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert conn.resp_body == "hello world"
     end
 
-    test "rejects a missing, a malformed and another key's token" do
-      for path <- ["/hello.txt", "/hello.txt?token=garbage", signed_path("other.txt", @secret)] do
-        path = String.replace(path, "/other.txt", "/hello.txt")
-        conn = call(path, secret: @secret)
+    # The cases a token can fail on are tested once, for SignedRequest.verify/3
+    test "rejects a token the signed request check refuses" do
+      conn =
+        call(rejected_paths("hello.txt", @secret)["a token for another key"], secret: @secret)
 
-        assert conn.status == 403, "expected 403 for #{path}"
-        assert conn.resp_body == "Forbidden"
-      end
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert header(conn, "x-content-type-options") == "nosniff"
     end
 
-    test "rejects missing, altered, expired and foreign tokens" do
-      assert call(crafted_path("hello.txt", @secret), secret: @secret).status == 200
-
-      for {description, path} <- rejected_paths("hello.txt", @secret) do
-        conn = call(path, secret: @secret)
-
-        assert conn.status == 403, "expected 403 for #{description}"
-        assert conn.resp_body == "Forbidden"
-        assert header(conn, "x-content-type-options") == "nosniff"
-        refute conn.resp_body =~ "hello world"
-      end
-    end
-
-    test "a mount with :max_lifetime_seconds rejects longer-lived URLs" do
+    test "passes :max_lifetime_seconds to the check" do
       path = signed_path("hello.txt", @secret, expires_in: 3600)
-
       assert call(path, secret: @secret, max_lifetime_seconds: 600).status == 403
-      assert call(path, secret: @secret, max_lifetime_seconds: 3600).status == 200
-    end
-
-    test "a list of secrets accepts URLs signed with any of them" do
-      path = signed_path("hello.txt", "old-secret")
-
-      assert call(path, secret: ["new-secret", "old-secret"]).status == 200
-      assert call(path, secret: ["new-secret"]).status == 403
     end
 
     test "a secret function that returns nothing raises instead of serving unsigned" do
@@ -151,10 +119,6 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert_raise ArgumentError, fn ->
         conn(:get, signed_path("hello.txt", @secret)) |> DiskServe.call(opts)
       end
-    end
-
-    test "an unsigned mount ignores a token parameter" do
-      assert call("/hello.txt?token=garbage").status == 200
     end
 
     test "serves a URL from Disk.url/2 with a filename" do
@@ -212,30 +176,6 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
   end
 
-  describe "content-disposition" do
-    test "sets attachment disposition from query param" do
-      conn =
-        conn(:get, "/hello.txt?disposition=attachment")
-        |> Plug.Conn.fetch_query_params()
-        |> DiskServe.call(DiskServe.init(root: @root))
-
-      assert conn.status == 200
-      [disposition] = Plug.Conn.get_resp_header(conn, "content-disposition")
-      assert disposition == "attachment"
-    end
-
-    test "sets attachment with filename from query param" do
-      conn =
-        conn(:get, "/hello.txt?disposition=attachment&filename=download.txt")
-        |> Plug.Conn.fetch_query_params()
-        |> DiskServe.call(DiskServe.init(root: @root))
-
-      assert conn.status == 200
-      [disposition] = Plug.Conn.get_resp_header(conn, "content-disposition")
-      assert disposition == "attachment; filename=\"download.txt\""
-    end
-  end
-
   describe "response headers" do
     @secret "test-secret-32bytes!!!!!!!!!!!!!!"
 
@@ -247,30 +187,9 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert header(conn, "x-content-type-options") == "nosniff"
     end
 
-    test "SVG is not rendered inline by the built-in sets" do
-      conn = call("/#{@hex_key}?filename=image.svg", inline: :documents)
-      assert header(conn, "content-type") =~ "image/svg+xml"
-      assert header(conn, "content-disposition") == ~s(attachment; filename="image.svg")
-    end
-
-    test "images render inline only when allowlisted and not forced to download" do
-      path = "/#{@hex_key}?filename=photo.png"
-
-      assert header(call(path), "content-disposition") == ~s(attachment; filename="photo.png")
-
-      assert header(call(path, inline: :images), "content-disposition") ==
-               ~s(inline; filename="photo.png")
-
-      assert header(
-               call(path <> "&disposition=attachment", inline: :images),
-               "content-disposition"
-             ) ==
-               ~s(attachment; filename="photo.png")
-    end
-
-    test "a request cannot widen the policy" do
-      conn = call("/#{@hex_key}?filename=evil.html&disposition=inline", inline: :images)
-      assert header(conn, "content-disposition") == ~s(attachment; filename="evil.html")
+    test "a request can force a download" do
+      conn = call("/#{@hex_key}?filename=photo.png&disposition=attachment", inline: :images)
+      assert header(conn, "content-disposition") == ~s(attachment; filename="photo.png")
     end
 
     test "a filename without a known extension falls back to the key" do
@@ -311,14 +230,6 @@ defmodule AshStorage.Plug.DiskServeTest do
         assert header(conn, "x-content-type-options") == "nosniff"
       end
     end
-
-    test "init/1 rejects invalid options" do
-      assert_raise ArgumentError, fn -> DiskServe.init(root: @root, inline: "image/png") end
-
-      assert_raise ArgumentError, fn ->
-        DiskServe.init(root: @root, content_type_fallback: :text)
-      end
-    end
   end
 
   describe "keys that could reach outside the root" do
@@ -346,15 +257,8 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
 
     test "answers 404 instead of serving or raising", %{root: root} do
-      for path_info <- [
-            [".."],
-            ["..", "secret.txt"],
-            ["../secret.txt"],
-            ["..\\secret.txt"],
-            ["tenant-1/../../secret.txt"],
-            [Path.join(Path.dirname(root), "secret.txt")],
-            ["hello.txt\0.png"]
-          ] do
+      # The rules for such keys are tested in key_test.exs
+      for path_info <- [["..", "secret.txt"], [Path.join(Path.dirname(root), "secret.txt")]] do
         conn = call_with_path_info(path_info, root)
 
         assert conn.status == 404, "expected 404 for #{inspect(path_info)}"

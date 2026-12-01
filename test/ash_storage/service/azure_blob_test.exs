@@ -64,7 +64,9 @@ defmodule AshStorage.Service.AzureBlobTest do
           expires_in: 60
         )
 
+      called_from = DateTime.utc_now() |> DateTime.truncate(:second)
       url = AzureBlob.url("folder/my file.txt", ctx)
+      called_until = DateTime.utc_now()
       uri = URI.parse(url)
       params = URI.decode_query(uri.query)
 
@@ -75,7 +77,11 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert params["spr"] == "https"
       assert params["sr"] == "b"
       assert params["sp"] == "r"
-      assert params["se"]
+
+      # `expires_in: 60` from the time of the call, to the second
+      {:ok, expiry, 0} = DateTime.from_iso8601(params["se"])
+      assert DateTime.compare(expiry, DateTime.add(called_from, 60, :second)) != :lt
+      assert DateTime.compare(expiry, DateTime.add(called_until, 60, :second)) != :gt
 
       assert params["sig"] ==
                expected_signature(

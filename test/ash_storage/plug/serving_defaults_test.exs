@@ -2,6 +2,8 @@ defmodule AshStorage.Plug.ServingDefaultsTest do
   # Mutates application config; keep it out of the async pool.
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.PlugHelpers, only: [header: 2]
+
   import Plug.Test
 
   alias AshStorage.Operations
@@ -40,8 +42,6 @@ defmodule AshStorage.Plug.ServingDefaultsTest do
     conn(:get, path)
     |> DiskServe.call(DiskServe.init([root: @root] ++ plug_opts))
   end
-
-  defp header(conn, name), do: conn |> Plug.Conn.get_resp_header(name) |> List.first()
 
   test "an uploaded HTML file is served as a download" do
     conn = serve_upload("evil.html", [])

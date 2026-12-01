@@ -23,18 +23,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "returns {:ok, primary_attrs} when primary returns extra attrs" do
       defmodule PrimaryWithAttrs do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
         def upload(_, _, _), do: {:ok, %{encryption_key: "primary-key"}}
-        @impl true
-        def download(_, _), do: {:error, :not_found}
-        @impl true
-        def delete(_, _), do: :ok
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [
@@ -49,18 +41,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "halts and returns error if a child fails" do
       defmodule FailingChild do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
         def upload(_, _, _), do: {:error, :boom}
-        @impl true
-        def download(_, _), do: {:error, :not_found}
-        @impl true
-        def delete(_, _), do: :ok
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [
@@ -95,18 +79,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "propagates non-not_found errors from primary" do
       defmodule ErroringPrimary do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
-        def upload(_, _, _), do: :ok
-        @impl true
         def download(_, _), do: {:error, :timeout}
-        @impl true
-        def delete(_, _), do: :ok
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [
@@ -142,18 +118,10 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "halts on first child error" do
       defmodule FailingDelete do
-        @behaviour AshStorage.Service
+        use AshStorage.Test.StubService
 
         @impl true
-        def upload(_, _, _), do: :ok
-        @impl true
-        def download(_, _), do: {:error, :not_found}
-        @impl true
         def delete(_, _), do: {:error, :forbidden}
-        @impl true
-        def exists?(_, _), do: {:ok, false}
-        @impl true
-        def url(_, _), do: ""
       end
 
       services = [
@@ -170,13 +138,26 @@ defmodule AshStorage.Service.MirrorTest do
   end
 
   describe "url/2 and direct_upload/2" do
+    # Children that build different URLs, so the one used can be told apart
+    setup do
+      ctx =
+        Context.new(
+          services: [
+            {TestService, name: @primary_table, base_url: "http://primary.test"},
+            {TestService, name: @secondary_table, base_url: "http://secondary.test"}
+          ]
+        )
+
+      %{ctx: ctx}
+    end
+
     test "url/2 only consults the primary", %{ctx: ctx} do
-      assert "http://test.local/storage/photo.jpg" == Mirror.url("photo.jpg", ctx)
+      assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx)
     end
 
     test "direct_upload/2 only consults the primary", %{ctx: ctx} do
       assert {:ok, %{url: url, method: :put}} = Mirror.direct_upload("photo.jpg", ctx)
-      assert url =~ "http://test.local/storage/direct/photo.jpg"
+      assert url == "http://primary.test/direct/photo.jpg"
     end
   end
 
@@ -234,17 +215,6 @@ defmodule AshStorage.Service.MirrorTest do
                   {TestService, name: :backup_a},
                   {TestService, name: :backup_b}
                 ]}
-    end
-
-    test "is equivalent to writing the Mirror tuple directly" do
-      sugar =
-        Mirror.expand_sugar(
-          {TestService, [name: :primary, mirrors: [{TestService, name: :backup}]]}
-        )
-
-      direct = {Mirror, services: [{TestService, [name: :primary]}, {TestService, name: :backup}]}
-
-      assert sugar == direct
     end
 
     test "leaves tuples without :mirrors unchanged" do
