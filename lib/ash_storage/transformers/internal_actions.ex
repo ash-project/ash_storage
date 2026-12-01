@@ -243,6 +243,46 @@ defmodule AshStorage.Transformers.InternalActions do
   def describe_keys([]), do: "empty"
   def describe_keys(keys), do: "made of " <> Enum.map_join(keys, ", ", &inspect/1)
 
+  @doc """
+  Refuses a foreign key on `relationship` that deletes or orphans the rows
+  pointing at a blob when the blob goes: `on_delete: :delete` or `:nilify`
+  in the resource's AshPostgres `references` block. The default rule refuses
+  the blob's delete, which is what the library relies on; it removes the
+  rows that point at a blob before the blob. A resource without that block,
+  or without AshPostgres, has nothing to check.
+  """
+  def check_reference(dsl_state, relationship, what) do
+    module = Transformer.get_persisted(dsl_state, :module)
+
+    dsl_state
+    |> Transformer.get_entities([:postgres, :references])
+    |> Enum.find(&(Map.get(&1, :relationship) == relationship))
+    |> case do
+      %{on_delete: on_delete} when on_delete == :delete or on_delete == :nilify ->
+        reference_error(module, relationship, on_delete, what)
+
+      %{on_delete: {:nilify, _} = on_delete} ->
+        reference_error(module, relationship, on_delete, what)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp reference_error(module, relationship, on_delete, what) do
+    error(module, [:postgres, :references, relationship], """
+    #{inspect(module)} sets `on_delete: #{inspect(on_delete)}` on `reference \
+    #{inspect(relationship)}`. The database would then #{deletes(on_delete)} the #{what} \
+    that point at a blob when the blob is deleted, and leave their files in the service. \
+    Leave `on_delete` unset: the default refuses to delete a blob that is still in use, \
+    and AshStorage removes those rows itself before it deletes a blob. See the Database \
+    guide.
+    """)
+  end
+
+  defp deletes(:delete), do: "delete"
+  defp deletes(_nilify), do: "clear the reference of"
+
   @doc "A compile error on `module` at `path`, as a transformer returns it."
   def error(module, path, message) do
     {:error, Spark.Error.DslError.exception(module: module, path: path, message: message)}

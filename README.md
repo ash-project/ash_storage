@@ -19,6 +19,9 @@ end
 
 ## Setup
 
+The [Database](documentation/topics/database.md) guide lists the tables these
+resources make, their deletion rules and the indexes to add.
+
 AshStorage requires three resources: a **blob** resource to store file metadata, an **attachment** resource to link blobs to records, and one or more **host** resources that declare attachments.
 
 ### 1. Blob resource
@@ -222,13 +225,8 @@ end
 With `dependent: :purge` or `:detach`, the record's attachment rows are removed before the record
 is deleted, in the same transaction. A destroy then works whatever the attachment's foreign key
 to its owner says, and a destroy that fails keeps the rows. With `dependent: false` AshStorage
-does nothing, and that foreign key decides:
-
-| Owner foreign key (`ON DELETE`) | Destroying a record with a `dependent: false` attachment |
-|---|---|
-| `NO ACTION` (the default), `RESTRICT` | fails while the attachment row exists |
-| `CASCADE` | removes the attachment row; the blob and its file stay |
-| `SET NULL` | keeps the attachment row without an owner; the blob and its file stay |
+does nothing, and that foreign key decides; the [Database](documentation/topics/database.md#deletion-rules)
+guide lists what each rule does, with the other foreign keys between the tables.
 
 File deletion happens outside the database transaction, and only once the destroy succeeded, so a
 failed file delete won't roll back the record destroy.

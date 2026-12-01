@@ -52,45 +52,20 @@ defmodule AshStorage.AttachmentResource do
   `belongs_to_resource` entries, not both; within one, every record type and
   every resource appears once.
 
-  ## Attributes
+  ## What it adds
 
-  Always added:
-  - `name` (string, required) - attachment name (e.g. "avatar"); public, not
-    writable
-  - `inserted_at` - private, unless the resource declares an attribute of that
-    name
-  - `blob_id` - of the type of the blob resource's primary key; private, not
-    writable
-  - `single` (boolean) - `true` on the row of a `has_one_attached`, `nil` on
-    the rows of a `has_many_attached`; private, not writable
+  - the attributes `name`, public and not writable; and, private and not
+    writable, `blob_id`, `single`, `inserted_at`, the foreign key of each
+    `belongs_to_resource`, or `record_type` and `record_id` when there is none
+    (polymorphic);
+  - an identity per owner that allows one row per record and name of a
+    `has_one_attached`;
+  - the relationships `blob` and one `belongs_to` per `belongs_to_resource`;
+  - the actions below, and a primary `:read` when the resource declares none.
 
-  An identity per owner allows one row per record and name of a
-  `has_one_attached`: `:unique_single_<name>` on `<name>_id`, `name` and
-  `single` for each `belongs_to_resource`, or `:unique_single_record` on
-  `record_type`, `record_id`, `name` and `single`. Under multitenancy they are
-  per tenant. On a data layer without unique indexes (ETS, Mnesia), Ash checks
-  them in a `before_action` hook through the primary read, so a primary read
-  that hides rows hides them from the check, and an update action you declare
-  on the resource needs `require_atomic? false`.
-
-  When no `belongs_to_resource` is declared (polymorphic mode), private and
-  not writable:
-  - `record_type` (string, required) - the owning resource's record type, as
-    its `host` entry lists it; see `AshStorage.Info.record_type/1`
-  - `record_id` (string, required) - the key of the owning record as text; the
-    host's relationship casts its key to text to match it, so the host's key
-    must be a UUID, an integer or a string
-
-  The foreign keys of `blob` and of each `belongs_to_resource` are private and
-  not writable too; the relationships are public.
-
-  ## Relationships
-
-  Always added:
-  - `blob` (belongs_to) - reference to the blob resource
-
-  Per `belongs_to_resource` declaration:
-  - A `belongs_to` relationship to the specified resource
+  [Database](database.md) describes each attribute and identity, the primary
+  `:read`, and what differs on a data layer without unique indexes (ETS,
+  Mnesia).
 
   ## Actions
 
@@ -102,12 +77,7 @@ defmodule AshStorage.AttachmentResource do
   - `:read_attachments` (read)
   - `:destroy_attachment` (destroy)
 
-  None of them is primary. When the resource declares no primary read, a
-  primary `:read` with the pagination of `defaults [:read]` is added, so that
-  `Ash.read/2`, `Ash.get/3` and loads work;
-  a primary read you declare, or `defaults [:read]`, replaces it. A
-  non-primary read named `:read` on a resource without a primary read does not
-  compile.
+  None of them is primary.
 
   For policies on an attachment resource, and for what its `url` calculation
   and the host's URL calculations return to readers those policies refuse, see
