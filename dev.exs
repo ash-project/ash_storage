@@ -1,57 +1,66 @@
 Logger.configure(level: :info)
 
-# -- Start MinIO via Docker --
+# -- Start RustFS, an S3-compatible server, via Docker --
 
-minio_port = 19_000
-minio_container = "ash_storage_dev_minio"
-minio_bucket = "ash-storage-dev"
+s3_port = 19_000
+s3_container = "ash_storage_dev_rustfs"
+s3_bucket = "ash-storage-dev"
+s3_access_key = "rustfsadmin"
+s3_secret_key = "rustfsadmin"
+
+# The S3 service of Demo.Post and of the /s3_files mount reads its credentials
+# from these variables: credentials are not persisted on blob records, so a
+# purge, analysis or variant that starts from a record needs them here.
+System.put_env("ASH_STORAGE_DEV_S3_ACCESS_KEY_ID", s3_access_key)
+System.put_env("ASH_STORAGE_DEV_S3_SECRET_ACCESS_KEY", s3_secret_key)
 
 docker =
   System.find_executable("docker") ||
     raise """
-    Docker is required for the dev server (MinIO for S3).
+    Docker is required for the dev server (RustFS for S3).
     Install Docker or make sure it's on your PATH.
     """
 
 # Stop any leftover container
-System.cmd(docker, ["rm", "-f", minio_container], stderr_to_stdout: true)
+System.cmd(docker, ["rm", "-f", s3_container], stderr_to_stdout: true)
 
-# Start MinIO
+# Start RustFS
 {_, 0} =
   System.cmd(docker, [
     "run", "-d",
-    "--name", minio_container,
-    "-p", "#{minio_port}:9000",
+    "--name", s3_container,
+    "-p", "#{s3_port}:9000",
     "-p", "19001:9001",
-    "-e", "MINIO_ROOT_USER=minioadmin",
-    "-e", "MINIO_ROOT_PASSWORD=minioadmin",
-    "minio/minio", "server", "/data", "--console-address", ":9001"
+    "-e", "RUSTFS_ACCESS_KEY=#{s3_access_key}",
+    "-e", "RUSTFS_SECRET_KEY=#{s3_secret_key}",
+    "rustfs/rustfs:1.0.7"
   ])
 
-# Wait for MinIO to be ready
-minio_url = "http://localhost:#{minio_port}"
+# Wait for RustFS to be ready. It answers the readiness path MinIO defines,
+# with 503 while it starts.
+s3_url = "http://localhost:#{s3_port}"
 
 Enum.reduce_while(1..30, nil, fn _, _ ->
-  case Req.get("#{minio_url}/minio/health/ready") do
+  case Req.get("#{s3_url}/minio/health/ready", retry: false) do
     {:ok, %{status: 200}} -> {:halt, :ok}
     _ -> Process.sleep(1000); {:cont, nil}
   end
-end) || raise "MinIO failed to start"
+end) || raise "RustFS failed to start"
 
 # Create the bucket
 sigv4_opts = [
   service: :s3,
   region: "us-east-1",
-  access_key_id: "minioadmin",
-  secret_access_key: "minioadmin"
+  access_key_id: s3_access_key,
+  secret_access_key: s3_secret_key
 ]
 
-case Req.put("#{minio_url}/#{minio_bucket}", aws_sigv4: sigv4_opts, body: "") do
+case Req.put("#{s3_url}/#{s3_bucket}", aws_sigv4: sigv4_opts, body: "") do
   {:ok, %{status: status}} when status in [200, 409] -> :ok
   other -> raise "Failed to create bucket: #{inspect(other)}"
 end
 
-IO.puts("MinIO started at #{minio_url} with bucket '#{minio_bucket}'")
+IO.puts("RustFS started at #{s3_url} with bucket '#{s3_bucket}'")
 
 # -- Phoenix config --
 
@@ -156,11 +165,11 @@ defmodule DemoWeb.HomeLive do
   def render(assigns) do
     ~H"""
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
-      <%!-- S3 (MinIO) Column --%>
+      <%!-- S3 (RustFS) Column --%>
       <div class="space-y-6">
         <div class="bg-blue-50 border border-blue-200 rounded-lg p-3">
-          <h2 class="text-lg font-bold text-blue-900">S3 Service (MinIO)</h2>
-          <p class="text-xs text-blue-600">Files stored in MinIO S3 bucket &middot; Presigned URLs</p>
+          <h2 class="text-lg font-bold text-blue-900">S3 Service (RustFS)</h2>
+          <p class="text-xs text-blue-600">Files stored in a RustFS S3 bucket &middot; Presigned URLs</p>
           <p class="text-xs text-blue-500 mt-1">Analyzers: FileInfo + ImageDimensions (both eager)</p>
         </div>
 
@@ -545,8 +554,8 @@ defmodule DemoWeb.Router do
       {AshStorage.Service.S3,
        bucket: "ash-storage-dev",
        region: "us-east-1",
-       access_key_id: "minioadmin",
-       secret_access_key: "minioadmin",
+       access_key_id_env: "ASH_STORAGE_DEV_S3_ACCESS_KEY_ID",
+       secret_access_key_env: "ASH_STORAGE_DEV_S3_SECRET_ACCESS_KEY",
        endpoint_url: "http://localhost:19000"}
 
   forward "/disk_files", AshStorage.Plug.DiskServe,
@@ -603,8 +612,8 @@ Task.start(fn ->
   Process.sleep(:infinity)
 end)
 
-# Clean up MinIO on shutdown
+# Clean up RustFS on shutdown
 System.at_exit(fn _ ->
   docker = System.find_executable("docker")
-  if docker, do: System.cmd(docker, ["rm", "-f", minio_container], stderr_to_stdout: true)
+  if docker, do: System.cmd(docker, ["rm", "-f", s3_container], stderr_to_stdout: true)
 end)
