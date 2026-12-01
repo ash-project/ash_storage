@@ -48,7 +48,8 @@ defmodule AshStorage.Pipeline.Rows do
   @spec create_blob(Ash.Resource.t(), map(), :pending | :stored, keyword()) ::
           {:ok, struct()} | {:error, term()}
   def create_blob(blob_resource, attrs, state, opts) when state in [:pending, :stored] do
-    with :ok <- check_new_blob(attrs, @blob_attributes) do
+    with :ok <- check_new_blob(attrs, @blob_attributes),
+         {:ok, attrs} <- normalize_checksum(attrs) do
       case create(blob_resource, :create_blob, Map.put(attrs, :state, state), opts) do
         {:error, error} -> {:error, key_taken(error, attrs[:key])}
         created -> created
@@ -87,7 +88,8 @@ defmodule AshStorage.Pipeline.Rows do
   @doc "Creates the blob row of a variant, which is stored when it is created."
   @spec create_variant(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
   def create_variant(blob_resource, attrs, opts) do
-    with :ok <- check_new_blob(attrs, @variant_attributes) do
+    with :ok <- check_new_blob(attrs, @variant_attributes),
+         {:ok, attrs} <- normalize_checksum(attrs) do
       create(
         blob_resource,
         :create_variant,
@@ -125,10 +127,12 @@ defmodule AshStorage.Pipeline.Rows do
   def update_blob(blob, action, attrs, opts) do
     case Map.keys(attrs) -- @updatable do
       [] ->
-        blob
-        |> Ash.Changeset.for_update(action, %{}, Keyword.take(opts, @changeset_opts))
-        |> Ash.Changeset.force_change_attributes(attrs)
-        |> Ash.update(opts)
+        with {:ok, attrs} <- normalize_checksum(attrs) do
+          blob
+          |> Ash.Changeset.for_update(action, %{}, Keyword.take(opts, @changeset_opts))
+          |> Ash.Changeset.force_change_attributes(attrs)
+          |> Ash.update(opts)
+        end
 
       other ->
         raise ArgumentError,
@@ -136,6 +140,18 @@ defmodule AshStorage.Pipeline.Rows do
                 "and not updated"
     end
   end
+
+  # Every checksum is stored tagged with its algorithm (`AshStorage.Checksum`):
+  # the one the library computes, one a client declares for a direct upload,
+  # and one a service returns from `upload/3`. A bare value is an MD5, as
+  # before the tag; `""` is none. One that cannot be read is refused.
+  defp normalize_checksum(%{checksum: checksum} = attrs) do
+    with {:ok, stored} <- AshStorage.Checksum.normalize(checksum) do
+      {:ok, %{attrs | checksum: stored}}
+    end
+  end
+
+  defp normalize_checksum(attrs), do: {:ok, attrs}
 
   defp create(resource, action, attrs, opts) do
     resource

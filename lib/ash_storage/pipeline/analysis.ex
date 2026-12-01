@@ -61,18 +61,11 @@ defmodule AshStorage.Pipeline.Analysis do
   defp fetch(%Source{} = source, _blob, _target, _scope), do: {:ok, source}
 
   defp fetch(:remote, blob, target, scope) do
-    ctx =
-      blob
-      |> Target.blob_context(scope, target)
-      |> AshStorage.Service.Context.put_expected_md5(presence(blob.checksum))
-
-    with {:ok, data} <- blob.service_name.download(blob.key, ctx) do
+    with {:ok, data} <-
+           AshStorage.Checksum.download(blob, Target.blob_context(blob, scope, target)) do
       {:ok, Source.new(data)}
     end
   end
-
-  defp presence(value) when value in [nil, ""], do: nil
-  defp presence(value), do: value
 
   defp run_each(eager, blob, source, scope) do
     Source.with_local_path(source, fn path ->

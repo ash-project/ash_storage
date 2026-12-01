@@ -1300,3 +1300,39 @@ These now fail to compile, each with an error that says what to change:
 What to do: for a blob resource keyed by something other than a UUID, generate
 the migrations: `blob_id` and `variant_of_blob_id` change type. Fix what a
 compile error names.
+
+## The checksum says which algorithm it is
+
+This affects code that reads a blob's `checksum`.
+
+What changed: a blob's `checksum` is stored as `"<algorithm>:<base64>"`:
+`"md5:<base64>"` for what the library computes, or `"sha256:<base64>"` when a
+service's upload returns one. The algorithm the library computes has not
+changed: it is still an MD5. The tag is there so that a stronger
+algorithm can be added later without guessing what an existing value is.
+
+- A value without a tag, as every row written before has, is read as an MD5
+  and verified as before. Existing rows need no migration.
+- `""` is stored as `NULL`.
+- `prepare_direct_upload/3`'s `:checksum` takes a bare base64 MD5, as before,
+  or `"md5:<base64>"`. A declared `"sha256:<base64>"` cannot be confirmed
+  against the service, which reports an MD5, so `prepare_direct_upload/3`
+  refuses it with `{:error, :checksum_unverifiable}` before the client
+  uploads.
+- A service's `upload/3` may return a `:checksum` bare or tagged; it is
+  stored tagged.
+- A value with an unknown tag fails a download with
+  `{:error, {:invalid_checksum, :unknown_algorithm, value}}`.
+
+Who this affects: code that reads `blob.checksum` as a bare base64 MD5, for
+example to compare it with a client's value.
+
+What to do: strip the `md5:` prefix where you compare. To make existing rows
+look like new ones, optionally run, with your table's name:
+
+```sql
+UPDATE storage_blobs SET checksum = NULL WHERE checksum = '';
+
+UPDATE storage_blobs SET checksum = 'md5:' || checksum
+WHERE checksum IS NOT NULL AND position(':' in checksum) = 0;
+```

@@ -93,7 +93,10 @@ defmodule AshStorage.Operations do
   - `:filename` - (required) the original filename
   - `:content_type` - MIME type (default: `"application/octet-stream"`)
   - `:byte_size` - expected file size in bytes (default: `0`)
-  - `:checksum` - expected MD5 checksum (default: `""`)
+  - `:checksum` - the checksum the client declares: a base64 MD5, bare as
+    before or as `"md5:<base64>"` (default: none). A `"sha256:<base64>"` is
+    refused with `{:error, :checksum_unverifiable}` and no blob is created:
+    the attach confirms the upload against the MD5 the service reports.
   - `:metadata` - additional metadata map
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
@@ -112,10 +115,11 @@ defmodule AshStorage.Operations do
       filename = Keyword.fetch!(arg_opts, :filename)
       content_type = Keyword.get(arg_opts, :content_type, "application/octet-stream")
       byte_size = Keyword.get(arg_opts, :byte_size, 0)
-      checksum = Keyword.get(arg_opts, :checksum, "")
+      checksum = Keyword.get(arg_opts, :checksum)
       metadata = Keyword.get(arg_opts, :metadata, %{})
 
-      with {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, nil),
+      with :ok <- confirmable_checksum(checksum),
+           {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, nil),
            {:ok, blob} <-
              AshStorage.Pipeline.Rows.create_blob(
                target.blob_resource,
@@ -138,6 +142,15 @@ defmodule AshStorage.Operations do
            {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do
         {:ok, Map.put(upload_info, :blob, blob)}
       end
+    end
+  end
+
+  # The attach confirms a direct upload against the MD5 the service reports,
+  # so a declared SHA-256 could only fail there, after the client uploaded
+  defp confirmable_checksum(checksum) do
+    case AshStorage.Checksum.parse(checksum) do
+      {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
+      _ -> :ok
     end
   end
 
@@ -266,8 +279,10 @@ defmodule AshStorage.Operations do
   end
 
   @doc """
-  Download a blob's bytes from its storage service, verifying the body's MD5
-  against `blob.checksum` when one is recorded.
+  Download a blob's bytes from its storage service, verifying them against
+  `blob.checksum` when one is recorded: an MD5 by the service, a SHA-256
+  after the download. A checksum that cannot be read fails the download with
+  `{:error, {:invalid_checksum, reason, value}}`.
 
   Internal callers (analyzers, variant generation) should use this instead of
   calling `Service.download/2` directly so verification stays consistent.
@@ -281,12 +296,7 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   def download(blob, opts \\ []) do
-    ctx =
-      blob
-      |> Target.blob_context(Scope.from_opts(opts))
-      |> Context.put_expected_md5(presence(blob.checksum))
-
-    blob.service_name.download(blob.key, ctx)
+    AshStorage.Checksum.download(blob, Target.blob_context(blob, Scope.from_opts(opts)))
   end
 
   @doc """
@@ -340,10 +350,6 @@ defmodule AshStorage.Operations do
       end
     end
   end
-
-  defp presence(nil), do: nil
-  defp presence(""), do: nil
-  defp presence(value), do: value
 
   @doc """
   Run a specific analyzer on a blob, downloading the file from storage if needed.

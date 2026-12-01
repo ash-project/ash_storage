@@ -31,7 +31,6 @@ defmodule AshStorage.Pipeline.Source do
   file.
   """
   @spec new(term(), keyword()) :: t()
-  # sobelow_skip ["Crypto.WeakHash"]
   def new(io, opts \\ []) do
     data = read(io)
     {filename, content_type} = name_and_type(io)
@@ -39,7 +38,7 @@ defmodule AshStorage.Pipeline.Source do
     %__MODULE__{
       data: data,
       byte_size: byte_size(data),
-      checksum: :crypto.hash(:md5, data) |> Base.encode64(),
+      checksum: AshStorage.Checksum.compute(:md5, data),
       filename: opts[:filename] || filename,
       content_type: opts[:content_type] || content_type,
       metadata: opts[:metadata] || %{},

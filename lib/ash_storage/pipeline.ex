@@ -53,7 +53,7 @@ defmodule AshStorage.Pipeline do
          # object (the S3 service sends the content type as `Content-Type`)
          ctx =
            ctx
-           |> Context.put_expected_md5(source.checksum)
+           |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
            |> Context.put_blob_metadata(
              content_type: source.content_type,
              filename: source.filename
@@ -181,12 +181,18 @@ defmodule AshStorage.Pipeline do
     end
   end
 
+  # The service reports an MD5. A declared MD5 must match it; a declared
+  # SHA-256 cannot be compared with it, so it is unverifiable; none is filled
+  # in from the service.
   defp compare_checksum(blob, service_md5) do
-    case if(blob.checksum in [nil, ""], do: nil, else: blob.checksum) do
-      ^service_md5 -> {:ok, %{}}
-      nil -> {:ok, %{checksum: service_md5}}
-      _ when is_nil(service_md5) -> {:error, :checksum_unverifiable}
-      _ -> {:error, :checksum_mismatch}
+    case AshStorage.Checksum.parse(blob.checksum) do
+      {:ok, nil} when is_nil(service_md5) -> {:ok, %{}}
+      {:ok, nil} -> {:ok, %{checksum: AshStorage.Checksum.tag(:md5, service_md5)}}
+      {:ok, {:md5, ^service_md5}} -> {:ok, %{}}
+      {:ok, {:md5, _}} when is_nil(service_md5) -> {:error, :checksum_unverifiable}
+      {:ok, {:md5, _}} -> {:error, :checksum_mismatch}
+      {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
+      {:error, _} = error -> error
     end
   end
 
