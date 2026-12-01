@@ -51,6 +51,14 @@ defmodule AshStorage.BlobResource do
   To show one of the private values through an API, add a calculation, for
   example `calculate :analysis, :map, expr(analyzers)`.
 
+  Two identities are added: `:unique_key` on `service_name` and `key`, and
+  `:unique_variant` on `variant_of_blob_id`, `variant_name` and
+  `variant_digest`. Under multitenancy both are per tenant. On a data layer
+  without unique indexes (ETS, Mnesia), Ash checks them in a `before_action`
+  hook through the primary read, so a primary read that hides rows hides them
+  from the check, and an update action you declare on the resource needs
+  `require_atomic? false`.
+
   The following actions are added. AshStorage calls them itself; call
   `AshStorage.Operations` and the host's actions instead. They accept no
   input: the library sets the attributes itself. A resource that declares an

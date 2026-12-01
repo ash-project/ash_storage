@@ -33,6 +33,7 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
            InternalActions.check_names(dsl_state, @generated_actions, "an attachment") do
       dsl_state
       |> add_attributes(belongs_to_resources)
+      |> add_identities(belongs_to_resources)
       |> add_relationships(blob_resource, belongs_to_resources)
       |> add_calculations(belongs_to_resources, hosts)
       |> add_actions()
@@ -92,7 +93,11 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
 
   defp add_attributes(dsl_state, belongs_to_resources) do
     base_attrs = [
-      {:name, :string, allow_nil?: false, public?: true, writable?: false}
+      {:name, :string, allow_nil?: false, public?: true, writable?: false},
+      # `true` on the row of a `has_one_attached`, `nil` on the rows of a
+      # `has_many_attached`; `nil`s are distinct, so the identity below allows
+      # one row per owner and name for the first and any number for the second
+      {:single, :boolean, allow_nil?: true, public?: false, writable?: false}
     ]
 
     polymorphic_attrs =
@@ -116,6 +121,30 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
       )
     end
   end
+
+  @single_message "already has a file attached under this name"
+
+  # One identity per owner: per `belongs_to_resource` on its foreign key, or
+  # on the record type and id of a polymorphic resource
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp add_identities({:ok, dsl_state}, belongs_to_resources) do
+    opts = InternalActions.identity_opts(dsl_state, message: @single_message)
+
+    identities =
+      case belongs_to_resources do
+        [] ->
+          [{:unique_single_record, [:record_type, :record_id, :name, :single]}]
+
+        parents ->
+          Enum.map(parents, &{:"unique_single_#{&1.name}", [:"#{&1.name}_id", :name, :single]})
+      end
+
+    Enum.reduce(identities, {:ok, dsl_state}, fn {name, keys}, {:ok, dsl_state} ->
+      Ash.Resource.Builder.add_new_identity(dsl_state, name, keys, opts)
+    end)
+  end
+
+  defp add_identities({:error, error}, _), do: {:error, error}
 
   defp add_relationships({:ok, dsl_state}, blob_resource, belongs_to_resources) do
     with {:ok, dsl_state} <-

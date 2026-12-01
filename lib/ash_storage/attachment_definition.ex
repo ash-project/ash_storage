@@ -35,7 +35,7 @@ defmodule AshStorage.AttachmentDefinition do
     path: [
       type: {:fun, 2},
       doc:
-        "Specify a path for the key. Accepts a 2-arity function `fn ctx, changeset -> ...`. The changeset is `nil` for direct uploads, which have no parent action, so use `ctx.actor` and `ctx.tenant` for a path that works in both. When path is not specified, falls back to the tenant if available. The result must be a valid storage key, see `AshStorage.Key`.",
+        "Specify a path for the key. Accepts a 2-arity function `fn ctx, changeset -> ...`. The changeset is `nil` for direct uploads, which have no parent action, so use `ctx.actor` and `ctx.tenant` for a path that works in both. When path is not specified, falls back to the tenant if available. The result must be a valid storage key, see `AshStorage.Key`, and one no other file on the service has: a key another blob of the tenant uses is refused with `{:invalid_storage_key, :taken, key}` before anything is uploaded, so a fixed key such as `\"avatars/\#{user_id}\"` cannot be replaced in place. The check is per tenant while the service's keys are shared, so under multitenancy the key must contain the tenant.",
       required: false
     ]
   ]

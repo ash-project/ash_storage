@@ -6,5 +6,6 @@ defmodule AshStorage.Test.PgDomain do
     resource AshStorage.Test.PgPost
     resource AshStorage.Test.PgBlob
     resource AshStorage.Test.PgAttachment
+    resource AshStorage.Test.PgPolymorphicAttachment
   end
 end

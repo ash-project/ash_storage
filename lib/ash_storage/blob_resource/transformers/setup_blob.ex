@@ -49,6 +49,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
          {:ok, dsl_state} <-
            dsl_state
            |> add_attributes()
+           |> add_identities()
            |> add_relationships()
            |> add_calculations()
            |> add_actions() do
@@ -100,6 +101,30 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       Ash.Resource.Builder.add_new_update_timestamp(dsl_state, :updated_at, internal)
     end
   end
+
+  # A key names one file on a service, and a source blob has one variant per
+  # name and definition
+  defp add_identities({:ok, dsl_state}) do
+    with {:ok, dsl_state} <-
+           Ash.Resource.Builder.add_new_identity(
+             dsl_state,
+             :unique_key,
+             [:service_name, :key],
+             InternalActions.identity_opts(dsl_state,
+               message: InternalActions.key_message(),
+               field_names: [:key]
+             )
+           ) do
+      Ash.Resource.Builder.add_new_identity(
+        dsl_state,
+        :unique_variant,
+        [:variant_of_blob_id, :variant_name, :variant_digest],
+        InternalActions.identity_opts(dsl_state, [])
+      )
+    end
+  end
+
+  defp add_identities({:error, error}), do: {:error, error}
 
   defp add_relationships({:ok, dsl_state}) do
     blob_resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
@@ -158,11 +183,13 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
          {:ok, dsl_state} <-
            Ash.Resource.Builder.add_action(dsl_state, :update, :update_blob,
              accept: [],
+             require_atomic?: require_atomic?(dsl_state),
              atomic_upgrade_with: :read_blobs
            ),
          {:ok, dsl_state} <-
            Ash.Resource.Builder.add_action(dsl_state, :update, :mark_for_purge,
              accept: [],
+             require_atomic?: require_atomic?(dsl_state),
              atomic_upgrade_with: :read_blobs
            ),
          {:ok, dsl_state} <- add_complete_analysis_action(dsl_state),
@@ -205,9 +232,14 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       accept: [],
       arguments: [analyzer_key_arg, status_arg, metadata_to_merge_arg, error_arg, write_error_arg],
       changes: [complete_change],
+      require_atomic?: require_atomic?(dsl_state),
       atomic_upgrade_with: :read_blobs
     )
   end
+
+  # Where the identities are checked in a `before_action` hook, an update
+  # cannot be atomic; elsewhere these updates are
+  defp require_atomic?(dsl_state), do: not InternalActions.pre_check?(dsl_state)
 
   defp add_create_variant_action(dsl_state) do
     Ash.Resource.Builder.add_action(dsl_state, :create, :create_variant, accept: [])

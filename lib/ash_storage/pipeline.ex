@@ -48,6 +48,7 @@ defmodule AshStorage.Pipeline do
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
     with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
          {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
+         :ok <- check_key_free(target, service_mod, key, scope),
          # The service sees what the bytes are, so that it can record it on the
          # object (the S3 service sends the content type as `Content-Type`)
          ctx =
@@ -76,6 +77,26 @@ defmodule AshStorage.Pipeline do
          {:ok, blob} <-
            Rows.create_blob(target.blob_resource, attrs, :stored, Scope.to_opts(scope)) do
       {:ok, blob, :stored}
+    end
+  end
+
+  # A key from the attachment's `path` can be one another file already has.
+  # Uploading under it would overwrite that file before the insert is refused,
+  # so it is refused first. Generated keys are random and skip the query. The
+  # read sees every row in the scope's tenant, whatever the caller may read.
+  defp check_key_free(%Target{attachment: %{path: path}}, _service_mod, _key, _scope)
+       when path in [nil, ""],
+       do: :ok
+
+  defp check_key_free(target, service_mod, key, scope) do
+    target.blob_resource
+    |> Ash.Query.filter(service_name == ^service_mod and key == ^key)
+    |> Ash.Query.limit(1)
+    |> Ash.read(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
+    |> case do
+      {:ok, []} -> :ok
+      {:ok, [_ | _]} -> {:error, {:invalid_storage_key, :taken, key}}
+      {:error, _} = error -> error
     end
   end
 
@@ -418,7 +439,10 @@ defmodule AshStorage.Pipeline do
   end
 
   defp insert_attachment(record, blob, %Target{} = target, %Scope{} = scope) do
-    params = Map.new(Owner.keys(target, record) ++ [blob_id: blob.id])
+    # `single` makes the attachment resource's identity allow one row of a
+    # `has_one_attached` per record and name
+    single = if target.attachment.type == :one, do: true
+    params = Map.new(Owner.keys(target, record) ++ [blob_id: blob.id, single: single])
 
     Rows.create_attachment(
       target.attachment_resource,

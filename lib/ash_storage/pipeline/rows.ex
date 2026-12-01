@@ -49,9 +49,40 @@ defmodule AshStorage.Pipeline.Rows do
           {:ok, struct()} | {:error, term()}
   def create_blob(blob_resource, attrs, state, opts) when state in [:pending, :stored] do
     with :ok <- check_new_blob(attrs, @blob_attributes) do
-      create(blob_resource, :create_blob, Map.put(attrs, :state, state), opts)
+      case create(blob_resource, :create_blob, Map.put(attrs, :state, state), opts) do
+        {:error, error} -> {:error, key_taken(error, attrs[:key])}
+        created -> created
+      end
     end
   end
+
+  # An identity on `key` refused the row: the key is another file's. It is
+  # the error a fixed key gets before its upload, or after it when the key is
+  # another service's and the blob resource declares an identity on `key`
+  # alone. It is told apart by its field, `key`, whether the index refused the
+  # row (`InvalidAttribute`) or Ash's check before the insert
+  # (`InvalidChanges`); that covers the library's `:unique_key` identity,
+  # which names `key` as its field, and an identity on `key` the resource
+  # declares itself. This sees the error only when no transaction is open:
+  # inside one, Ash rolls the transaction back and the action fails with the
+  # identity's error as it is.
+  defp key_taken(error, key) do
+    taken? =
+      error
+      |> Ash.Error.to_error_class()
+      |> Map.get(:errors, [])
+      |> Enum.any?(&key_error?/1)
+
+    if taken?, do: {:invalid_storage_key, :taken, key}, else: error
+  end
+
+  # a unique index on `key`, not a missing or invalid value
+  defp key_error?(%Ash.Error.Changes.InvalidAttribute{field: :key, private_vars: vars})
+       when is_list(vars),
+       do: vars[:constraint_type] == :unique
+
+  defp key_error?(%Ash.Error.Changes.InvalidChanges{fields: [:key]}), do: true
+  defp key_error?(_error), do: false
 
   @doc "Creates the blob row of a variant, which is stored when it is created."
   @spec create_variant(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}

@@ -69,9 +69,9 @@ defmodule AshStorage.AttributeVisibilityTest do
 
     test "the owner and blob keys are private and not writable" do
       for {resource, names} <- [
-            {Attachment, [:blob_id, :post_id]},
-            {MultiAttachment, [:blob_id, :post_id, :comment_id]},
-            {PolymorphicAttachment, [:blob_id, :record_type, :record_id]}
+            {Attachment, [:blob_id, :post_id, :single]},
+            {MultiAttachment, [:blob_id, :post_id, :comment_id, :single]},
+            {PolymorphicAttachment, [:blob_id, :record_type, :record_id, :single]}
           ] do
         assert visibility(resource, names) == Map.new(names, &{&1, {false, false}})
       end
