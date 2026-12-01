@@ -208,8 +208,22 @@ storage do
 end
 ```
 
-File deletion happens outside the database transaction, so a failed file delete won't roll back the record destroy.
+With `dependent: :purge` or `:detach`, the record's attachment rows are removed before the record
+is deleted, in the same transaction. A destroy then works whatever the attachment's foreign key
+to its owner says, and a destroy that fails keeps the rows. With `dependent: false` AshStorage
+does nothing, and that foreign key decides:
+
+| Owner foreign key (`ON DELETE`) | Destroying a record with a `dependent: false` attachment |
+|---|---|
+| `NO ACTION` (the default), `RESTRICT` | fails while the attachment row exists |
+| `CASCADE` | removes the attachment row; the blob and its file stay |
+| `SET NULL` | keeps the attachment row without an owner; the blob and its file stay |
+
+File deletion happens outside the database transaction, and only once the destroy succeeded, so a
+failed file delete won't roll back the record destroy.
 Purging also removes the blob's variants, and keeps a blob that another record still references.
+On a data layer without transactions, such as ETS, a destroy that fails after the attachments were
+removed leaves the record without them.
 
 Soft destroy actions (where `action.soft?` is true) skip dependent attachment handling entirely.
 

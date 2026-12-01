@@ -1,6 +1,8 @@
 defmodule AshStorage.DependentTest do
   use AshStorage.StorageCase, async: false
 
+  require Ash.Query
+
   alias AshStorage.Operations
 
   # A host whose destroy only marks the record
@@ -67,9 +69,18 @@ defmodule AshStorage.DependentTest do
 
       Ash.destroy!(post)
 
-      # Files still in storage
-      assert AshStorage.Service.Test.exists?(blob1.key)
-      assert AshStorage.Service.Test.exists?(blob2.key)
+      # The attachment rows are gone; the blobs and files stay
+      blob_ids = [blob1.id, blob2.id]
+
+      assert [] =
+               AshStorage.Test.Attachment
+               |> Ash.Query.filter(blob_id in ^blob_ids)
+               |> Ash.read!()
+
+      for blob <- [blob1, blob2] do
+        assert {:ok, _} = Ash.get(AshStorage.Test.Blob, blob.id)
+        assert AshStorage.Service.Test.exists?(blob.key)
+      end
     end
   end
 
@@ -95,6 +106,28 @@ defmodule AshStorage.DependentTest do
         assert {:ok, _} = Ash.get(AshStorage.Test.Blob, blob.id)
         assert AshStorage.Service.Test.exists?(blob.key)
       end
+    end
+  end
+
+  describe "without transactions" do
+    # ETS has no transactions: the attachments are unlinked before the
+    # record's delete, so a destroy that fails after that leaves the record
+    # without them. The blob row goes with a purge; its file stays, since files
+    # are deleted only when the destroy succeeds.
+    test "a destroy that fails after the unlink leaves the record without its attachments" do
+      post = Ash.create!(AshStorage.Test.Post, %{title: "kept"})
+      {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "cover", filename: "c.txt")
+
+      assert {:error, _} =
+               post
+               |> Ash.Changeset.for_destroy(:destroy)
+               |> Ash.Changeset.before_action(&Ash.Changeset.add_error(&1, "a later hook failed"))
+               |> Ash.destroy()
+
+      assert {:ok, post} = Ash.get(AshStorage.Test.Post, post.id)
+      assert Ash.load!(post, :cover_image).cover_image == nil
+      assert {:error, _} = Ash.get(AshStorage.Test.Blob, blob.id)
+      assert AshStorage.Service.Test.exists?(blob.key)
     end
   end
 end
