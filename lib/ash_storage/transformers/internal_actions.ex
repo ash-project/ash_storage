@@ -1,0 +1,130 @@
+defmodule AshStorage.Transformers.InternalActions do
+  @moduledoc false
+  # What the blob and attachment resource transformers share about the actions
+  # they generate: the generated action names, the fallback primary read, and
+  # the read action of an AshOban trigger on one of the generated actions.
+  #
+  # The library calls only the actions it generates. The fallback `:read` is
+  # there for Ash and for users: `Ash.read/2`, `Ash.get/3`, record loads,
+  # aggregates and relationship-following policies need a primary read.
+
+  alias Spark.Dsl.Transformer
+
+  @doc """
+  Refuses an action the resource declares under one of `names`, the actions
+  AshStorage generates on it.
+  """
+  def check_names(dsl_state, names, kind) do
+    module = Transformer.get_persisted(dsl_state, :module)
+
+    dsl_state
+    |> Transformer.get_entities([:actions])
+    |> Enum.find(&(&1.name in names))
+    |> case do
+      nil ->
+        :ok
+
+      action ->
+        error(module, [:actions, action.name], """
+        #{inspect(module)} declares the action `#{inspect(action.name)}`. AshStorage generates \
+        an action of that name on #{kind} resource. Rename yours; resource-level changes, \
+        validations, preparations and policies apply to the generated action too.
+        """)
+    end
+  end
+
+  @doc """
+  Adds the fallback primary `:read`, with the pagination of `defaults [:read]`,
+  when the resource declares no primary read, as a read action entity or
+  through `defaults`; whichever of this and Ash's `SetPrimaryActions` runs
+  first, one of the two shows it.
+  """
+  def add_fallback_read(dsl_state, kind) do
+    module = Transformer.get_persisted(dsl_state, :module)
+    reads = user_reads(dsl_state)
+
+    cond do
+      reads.primary ->
+        {:ok, dsl_state}
+
+      :read in reads.names ->
+        error(module, [:actions, :read], """
+        #{inspect(module)} declares a read action named `:read` that is not primary, and no \
+        primary read action. AshStorage adds a primary `:read` to #{kind} resource that \
+        declares none. Mark the action `primary? true`, or give it another name.
+        """)
+
+      true ->
+        # as Ash's `SetPrimaryActions` builds the read of `defaults [:read]`
+        {:ok, pagination} =
+          Ash.Resource.Builder.build_pagination(
+            required?: false,
+            offset?: true,
+            keyset?: true,
+            countable: Ash.DataLayer.data_layer_can?(dsl_state, {:query_aggregate, :count})
+          )
+
+        Ash.Resource.Builder.add_action(dsl_state, :read, :read,
+          primary?: true,
+          transaction?: false,
+          pagination: pagination
+        )
+    end
+  end
+
+  @doc """
+  Refuses an AshOban trigger on one of `actions` whose `read_action` names no
+  read action of the resource, its own or one AshStorage generates. Without
+  this, the compile fails inside AshOban with a `RuntimeError` that wraps a
+  `KeyError` on `:pagination`.
+  """
+  def check_triggers(dsl_state, actions, generated_reads) do
+    module = Transformer.get_persisted(dsl_state, :module)
+    reads = user_reads(dsl_state)
+    known = generated_reads ++ reads.names ++ if(reads.primary, do: [], else: [:read])
+
+    dsl_state
+    |> Transformer.get_entities([:oban, :triggers])
+    |> Enum.filter(&(&1.action in actions))
+    |> Enum.find_value(:ok, fn trigger ->
+      if is_nil(trigger.read_action) or trigger.read_action in known do
+        nil
+      else
+        error(module, [:oban, :triggers, trigger.name], """
+        The AshOban trigger `#{inspect(trigger.name)}` on #{inspect(module)} runs \
+        `#{inspect(trigger.action)}` and reads through `#{inspect(trigger.read_action)}`, which \
+        is not a read action of the resource.
+        """)
+      end
+    end)
+  end
+
+  # The read actions the user declares, and which of them is primary
+  defp user_reads(dsl_state) do
+    reads =
+      dsl_state
+      |> Transformer.get_entities([:actions])
+      |> Enum.filter(&(&1.type == :read))
+
+    default_read? =
+      dsl_state
+      |> Transformer.get_option([:actions], :defaults)
+      |> List.wrap()
+      |> Enum.any?(&(&1 == :read or match?({:read, _}, &1)))
+
+    names = Enum.map(reads, & &1.name) ++ if(default_read?, do: [:read], else: [])
+
+    primary =
+      case Enum.find(reads, & &1.primary?) do
+        %{name: name} -> name
+        nil -> if default_read?, do: :read
+      end
+
+    %{names: Enum.uniq(names), primary: primary}
+  end
+
+  @doc "A compile error on `module` at `path`, as a transformer returns it."
+  def error(module, path, message) do
+    {:error, Spark.Error.DslError.exception(module: module, path: path, message: message)}
+  end
+end

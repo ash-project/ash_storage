@@ -112,16 +112,12 @@ defmodule AshStorage.Pipeline.TargetTest do
     root = Path.join(System.tmp_dir!(), "ash_storage_target_test")
 
     blob =
-      Ash.create!(
-        AshStorage.Test.Blob,
-        %{
-          key: "k",
-          filename: "f.txt",
-          service_name: Disk,
-          service_opts: Target.persistable_service_opts(Disk, root: root, base_url: "/files")
-        },
-        action: :create
-      )
+      Ash.Seed.seed!(AshStorage.Test.Blob, %{
+        key: "k",
+        filename: "f.txt",
+        service_name: Disk,
+        service_opts: Target.persistable_service_opts(Disk, root: root, base_url: "/files")
+      })
 
     loaded = Ash.load!(blob, :parsed_service_opts)
 

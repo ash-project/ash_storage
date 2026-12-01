@@ -73,7 +73,11 @@ defmodule AshStorage.Pipeline do
              extra_attrs
            ),
          {:ok, blob} <-
-           Ash.create(target.blob_resource, attrs, Scope.to_opts(scope, action: :create)) do
+           Ash.create(
+             target.blob_resource,
+             attrs,
+             Scope.to_opts(scope, action: :create_blob)
+           ) do
       {:ok, blob, :stored}
     end
   end
@@ -120,7 +124,7 @@ defmodule AshStorage.Pipeline do
   end
 
   defp fetch_adoptable(blob_ref, target, scope) do
-    case Ash.get(target.blob_resource, blob_ref, Scope.to_opts(scope)) do
+    case Ash.get(target.blob_resource, blob_ref, Scope.to_opts(scope, action: :read_blobs)) do
       {:ok, %{variant_of_blob_id: nil, pending_purge: false} = blob} -> {:ok, blob}
       _ -> {:error, :blob_not_found}
     end
@@ -153,7 +157,7 @@ defmodule AshStorage.Pipeline do
 
       nil ->
         blob
-        |> Ash.Changeset.for_update(:update_metadata, %{}, Scope.to_opts(scope))
+        |> Ash.Changeset.for_update(:update_blob, %{}, Scope.to_opts(scope))
         |> Ash.Changeset.force_change_attribute(:checksum, service_md5)
         |> Ash.update(Scope.to_opts(scope))
 
@@ -274,7 +278,7 @@ defmodule AshStorage.Pipeline do
             metadata: Map.put(blob.metadata || %{}, "__pending_variants__", pending),
             pending_variants: true
           },
-          Scope.to_opts(scope, action: :update_metadata)
+          Scope.to_opts(scope, action: :update_blob)
         )
     end
   end
@@ -312,7 +316,7 @@ defmodule AshStorage.Pipeline do
     target.attachment_resource
     |> Ash.Query.filter(^filter)
     |> Ash.Query.load(blob: Scope.related(scope, target.blob_resource))
-    |> Ash.read(Scope.to_opts(scope))
+    |> Ash.read(Scope.to_opts(scope, action: :read_attachments))
   end
 
   @doc """
@@ -377,7 +381,7 @@ defmodule AshStorage.Pipeline do
   end
 
   defp unlink_one(attachment, mode, target, scope) do
-    destroy_opts = Scope.to_opts(scope, action: :destroy, return_destroyed?: true)
+    destroy_opts = Scope.to_opts(scope, action: :destroy_attachment, return_destroyed?: true)
 
     with {:ok, destroyed} <- Ash.destroy(attachment, destroy_opts) do
       if mode == :detach do
@@ -415,6 +419,10 @@ defmodule AshStorage.Pipeline do
   defp insert_attachment(record, blob, %Target{} = target, %Scope{} = scope) do
     params = Map.new(Owner.keys(target, record) ++ [blob_id: blob.id])
 
-    Ash.create(target.attachment_resource, params, Scope.to_opts(scope, action: :create))
+    Ash.create(
+      target.attachment_resource,
+      params,
+      Scope.to_opts(scope, action: :create_attachment)
+    )
   end
 end

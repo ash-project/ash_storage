@@ -25,6 +25,11 @@ defmodule AshStorage.Test.Matrix.Deny do
   use AshStorage.Test.MatrixResources, policies: :deny
 end
 
+defmodule AshStorage.Test.Matrix.EmptyRead do
+  @moduledoc false
+  use AshStorage.Test.MatrixResources, primary_read: :nothing
+end
+
 defmodule AshStorage.Test.MatrixConfig do
   @moduledoc false
   # The resource configurations the attach matrix runs under. Each is a map:
@@ -33,12 +38,15 @@ defmodule AshStorage.Test.MatrixConfig do
   #   * `:caller` - the options the acting caller passes
   #   * `:inspect` - the options assertions read with: the caller's tenant and
   #     `authorize?: false`, since they check the library's bookkeeping
+  #   * `:rows` - `:inspect` for reads of blob rows, through the library's
+  #     read, which works whatever the primary read returns
+  #   * `:attachment_rows` - the same for reads of attachment rows
   #   * `:gaps` - cells that fail under this configuration only, with the issue
   #     that explains them
 
   alias AshStorage.Test.Matrix
 
-  def names, do: [:plain, :context, :attribute, :actor, :no_authorize, :deny]
+  def names, do: [:plain, :context, :attribute, :actor, :no_authorize, :deny, :empty_read]
 
   def build(:plain) do
     %{
@@ -48,6 +56,8 @@ defmodule AshStorage.Test.MatrixConfig do
       attachment: AshStorage.Test.PolymorphicAttachment,
       caller: [],
       inspect: [authorize?: false],
+      rows: [authorize?: false, action: :read_blobs],
+      attachment_rows: [authorize?: false, action: :read_attachments],
       gaps: %{}
     }
   end
@@ -79,14 +89,24 @@ defmodule AshStorage.Test.MatrixConfig do
     resources(Matrix.Deny, :deny, [actor: %{id: "actor"}], %{})
   end
 
+  # Blob and attachment resources whose primary read returns nothing: the
+  # library reads through `:read_blobs` and `:read_attachments` only
+  def build(:empty_read) do
+    resources(Matrix.EmptyRead, :empty_read, [], %{})
+  end
+
   defp resources(module, name, caller, gaps) do
+    inspect = Keyword.take(caller, [:tenant]) ++ [authorize?: false]
+
     %{
       name: name,
       post: Module.concat(module, Post),
       blob: Module.concat(module, Blob),
       attachment: Module.concat(module, Attachment),
       caller: caller,
-      inspect: Keyword.take(caller, [:tenant]) ++ [authorize?: false],
+      inspect: inspect,
+      rows: inspect ++ [action: :read_blobs],
+      attachment_rows: inspect ++ [action: :read_attachments],
       gaps: gaps
     }
   end

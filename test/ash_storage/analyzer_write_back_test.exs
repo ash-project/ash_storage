@@ -389,7 +389,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
             analyzers:
               put_in(blob.analyzers, [@analyzer, "opts"], %{"include_word_count" => true})
           },
-          action: :update_metadata
+          action: :update_blob
         )
 
       log =

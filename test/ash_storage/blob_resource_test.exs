@@ -48,25 +48,29 @@ defmodule AshStorage.BlobResourceTest do
   end
 
   describe "actions" do
-    test "has create action" do
-      action = Ash.Resource.Info.action(Blob, :create)
-      assert action.type == :create
+    test "the library's read has optional keyset pagination" do
+      action = Ash.Resource.Info.action(Blob, :read_blobs)
+      assert action.pagination.keyset?
+      refute action.pagination.required?
     end
 
-    test "has read action" do
-      action = Ash.Resource.Info.action(Blob, :read)
-      assert action.type == :read
+    test "the generated updates and destroys upgrade through the library's read" do
+      for %{type: type} = action <- Ash.Resource.Info.actions(Blob),
+          type in [:update, :destroy] do
+        assert action.atomic_upgrade_with == :read_blobs, inspect(action.name)
+      end
     end
 
-    test "has destroy action" do
-      action = Ash.Resource.Info.action(Blob, :destroy)
-      assert action.type == :destroy
-    end
+    test "the generated relationships read through the library's read" do
+      for name <- [:source_blob, :variants] do
+        assert Ash.Resource.Info.relationship(Blob, name).read_action == :read_blobs
+      end
 
-    test "has update_metadata action" do
-      action = Ash.Resource.Info.action(Blob, :update_metadata)
-      assert action.type == :update
-      assert :metadata in action.accept
+      assert Ash.Resource.Info.relationship(AshStorage.Test.Attachment, :blob).read_action ==
+               :read_blobs
+
+      assert Ash.Resource.Info.relationship(AshStorage.Test.Post, :cover_image).read_action ==
+               :read_attachments
     end
   end
 end

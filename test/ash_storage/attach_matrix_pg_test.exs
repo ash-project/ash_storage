@@ -1,11 +1,12 @@
 defmodule AshStorage.AttachMatrixPgTest do
   # The Postgres half of `attach_matrix_test.exs`: background jobs, foreign
-  # keys and transactions. It runs once over the plain resources and once over
+  # keys and transactions. It runs once over the plain resources, once over
   # resources whose blob and attachment rows allow nothing but AshStorage's and
-  # AshOban's own calls, where the jobs run under policies.
+  # AshOban's calls, where the jobs run under policies, and once over
+  # resources whose primary read returns nothing.
   use AshStorage.RepoCase,
     async: false,
-    parameterize: [%{config: :plain}, %{config: :deny}]
+    parameterize: [%{config: :plain}, %{config: :deny}, %{config: :empty_read}]
 
   use Oban.Testing, repo: AshStorage.TestRepo
 
@@ -39,6 +40,25 @@ defmodule AshStorage.AttachMatrixPgTest do
     end
   end
 
+  # Blob and attachment resources whose primary read returns no rows, so that
+  # anything the library read through it would be missing
+  defmodule EmptyRead do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      primary_read: :nothing,
+      host: AshStorage.AttachMatrixPgTest.EmptyRead.Post,
+      oban: [triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers]]
+
+    defmodule Post do
+      @moduledoc false
+      use AshStorage.Test.PgPostResource,
+        storage:
+          {AshStorage.AttachMatrixPgTest.EmptyRead.Blob,
+           AshStorage.AttachMatrixPgTest.EmptyRead.Attachment}
+    end
+  end
+
   # Cells that fail today, with the issue that explains them. A listed cell
   # fails the suite once it passes.
   @gaps %{
@@ -55,8 +75,20 @@ defmodule AshStorage.AttachMatrixPgTest do
     %{m: configuration(config)}
   end
 
-  defp configuration(:plain),
-    do: %{post: PgPost, blob: PgBlob, attachment: PgAttachment, caller: [], inspect: []}
+  # `:rows` and `:attachment_rows` are `:inspect` for reads of blob and of
+  # attachment rows, through the library's reads, which work whatever the
+  # primary read returns
+  defp configuration(:plain) do
+    %{
+      post: PgPost,
+      blob: PgBlob,
+      attachment: PgAttachment,
+      caller: [],
+      inspect: [],
+      rows: [action: :read_blobs],
+      attachment_rows: [action: :read_attachments]
+    }
+  end
 
   defp configuration(:deny) do
     %{
@@ -64,7 +96,21 @@ defmodule AshStorage.AttachMatrixPgTest do
       blob: Deny.Blob,
       attachment: Deny.Attachment,
       caller: [actor: %{id: "actor"}],
-      inspect: [authorize?: false]
+      inspect: [authorize?: false],
+      rows: [authorize?: false, action: :read_blobs],
+      attachment_rows: [authorize?: false, action: :read_attachments]
+    }
+  end
+
+  defp configuration(:empty_read) do
+    %{
+      post: EmptyRead.Post,
+      blob: EmptyRead.Blob,
+      attachment: EmptyRead.Attachment,
+      caller: [],
+      inspect: [],
+      rows: [action: :read_blobs],
+      attachment_rows: [action: :read_attachments]
     }
   end
 
@@ -76,14 +122,14 @@ defmodule AshStorage.AttachMatrixPgTest do
         KnownGap.check(@gaps, {@entry, :oban_analyzer}, fn ->
           {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :report, "one\ntwo")
 
-          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.pending_analyzers
           assert blob.analyzers[@analyzer]["status"] == "pending"
           assert_enqueued(worker: worker(m.blob, :run_pending_analyzers))
 
           assert %{failure: 0} = drain(m.blob, :run_pending_analyzers)
 
-          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.analyzers[@analyzer]["status"] == "complete"
           assert blob.metadata["line_count"] == 2
           refute blob.pending_analyzers
@@ -94,7 +140,7 @@ defmodule AshStorage.AttachMatrixPgTest do
         KnownGap.check(@gaps, {@entry, :oban_variant}, fn ->
           {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :report, "shout")
 
-          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.pending_variants
           pending = blob.metadata["__pending_variants__"]["oban_upper"]
           assert pending["status"] == "pending"
@@ -102,17 +148,17 @@ defmodule AshStorage.AttachMatrixPgTest do
           assert_enqueued(worker: worker(m.blob, :run_pending_variants))
 
           # before the job: the eager variant only
-          assert [eager] = Ash.load!(blob, :variants, m.inspect).variants
+          assert [eager] = Ash.load!(blob, :variants, m.rows).variants
           assert eager.variant_name == "eager_upper"
           assert {:ok, "SHOUT"} = Store.download(eager.key, [])
 
           assert %{failure: 0} = drain(m.blob, :run_pending_variants)
 
-          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          blob = Ash.get!(m.blob, blob.id, m.rows)
           refute blob.pending_variants
           assert blob.metadata["__pending_variants__"]["oban_upper"]["status"] == "complete"
 
-          variants = Ash.load!(blob, :variants, m.inspect).variants
+          variants = Ash.load!(blob, :variants, m.rows).variants
           assert variant = Enum.find(variants, &(&1.variant_name == "oban_upper"))
           assert {:ok, "SHOUT"} = Store.download(variant.key, [])
         end)
@@ -122,12 +168,12 @@ defmodule AshStorage.AttachMatrixPgTest do
         KnownGap.check(@gaps, {@entry, :replace_removes_variants}, fn ->
           post = post!(m)
           {:ok, %{blob: old}} = attach(m, :action, post, :cover_image, "old")
-          assert [variant] = Ash.load!(old, :variants, m.inspect).variants
+          assert [variant] = Ash.load!(old, :variants, m.rows).variants
 
           assert {:ok, _} = attach(m, @entry, post, :cover_image, "new")
 
-          assert {:error, _} = Ash.get(m.blob, old.id, m.inspect)
-          assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
+          assert {:error, _} = Ash.get(m.blob, old.id, m.rows)
+          assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
           refute Store.exists?(old.key)
           refute Store.exists?(variant.key)
         end)
@@ -184,12 +230,12 @@ defmodule AshStorage.AttachMatrixPgTest do
       KnownGap.check(@gaps, {:purge, :removes_variants}, fn ->
         post = post!(m)
         {:ok, %{blob: blob}} = attach(m, :action, post, :cover_image, "shout")
-        [variant] = Ash.load!(blob, :variants, m.inspect).variants
+        [variant] = Ash.load!(blob, :variants, m.rows).variants
 
         assert {:ok, [_]} = Operations.purge(post, :cover_image, m.caller)
 
-        assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
-        assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
+        assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
         refute Store.exists?(blob.key)
         refute Store.exists?(variant.key)
       end)
@@ -205,14 +251,14 @@ defmodule AshStorage.AttachMatrixPgTest do
         {:ok, _} = update_with_blob(other, :cover_image, shared, m.caller)
 
         assert {:ok, [_]} = Operations.purge(post, :cover_image, m.caller)
-        assert {:ok, _} = Ash.get(m.blob, shared.id, m.inspect)
+        assert {:ok, _} = Ash.get(m.blob, shared.id, m.rows)
         assert Store.exists?(shared.key)
 
         assert Ash.load!(other, [cover_image: :blob], m.inspect).cover_image.blob.id ==
                  shared.id
 
         assert {:ok, [_]} = Operations.purge(other, :cover_image, m.caller)
-        assert {:error, _} = Ash.get(m.blob, shared.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, shared.id, m.rows)
         refute Store.exists?(shared.key)
       end)
     end
@@ -251,19 +297,19 @@ defmodule AshStorage.AttachMatrixPgTest do
       KnownGap.check(@gaps, {:host_destroy, :removes_variants}, fn ->
         post = post!(m)
         {:ok, %{blob: blob}} = attach(m, :action, post, :cover_image, "shout")
-        [variant] = Ash.load!(blob, :variants, m.inspect).variants
+        [variant] = Ash.load!(blob, :variants, m.rows).variants
 
         Ash.destroy!(post, m.caller)
 
-        marked = Ash.get!(m.blob, blob.id, m.inspect)
+        marked = Ash.get!(m.blob, blob.id, m.rows)
         assert marked.pending_purge
         assert Store.exists?(blob.key)
 
         assert_enqueued(worker: worker(m.blob, :purge_blob))
         assert %{failure: 0} = drain(m.blob, :purge_blob)
 
-        assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
-        assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
+        assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
         refute Store.exists?(blob.key)
         refute Store.exists?(variant.key)
       end)
@@ -278,7 +324,7 @@ defmodule AshStorage.AttachMatrixPgTest do
 
         Ash.destroy!(post, m.caller)
 
-        refute Ash.get!(m.blob, shared.id, m.inspect).pending_purge
+        refute Ash.get!(m.blob, shared.id, m.rows).pending_purge
         assert Store.exists?(shared.key)
       end)
     end
@@ -298,13 +344,13 @@ defmodule AshStorage.AttachMatrixPgTest do
         AshOban.run_trigger(blob, :purge_blob)
         assert %{failure: 1} = drain(m.blob, :purge_blob)
 
-        assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
+        assert {:ok, _} = Ash.get(m.blob, blob.id, m.rows)
         assert Store.exists?(blob.key)
 
         # The retry, once the file can be deleted, removes both
         Ash.Seed.update!(blob, %{service_name: AshStorage.Service.Test})
         assert %{success: 1} = drain(m.blob, :purge_blob, with_scheduled: true)
-        assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
         refute Store.exists?(blob.key)
       end)
     end
@@ -339,10 +385,10 @@ defmodule AshStorage.AttachMatrixPgTest do
     assert [%{blob_id: blob_id}] =
              m.attachment
              |> Ash.Query.filter(post_id == ^post.id and name == ^to_string(name))
-             |> Ash.read!(m.inspect)
+             |> Ash.read!(m.attachment_rows)
 
     assert blob_id == old.id
-    assert {:ok, _} = Ash.get(m.blob, old.id, m.inspect)
+    assert {:ok, _} = Ash.get(m.blob, old.id, m.rows)
     assert Store.exists?(old.key)
   end
 

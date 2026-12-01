@@ -197,7 +197,7 @@ defmodule MyApp.StorageBlob do
     triggers do
       trigger :run_pending_analyzers do
         action :run_pending_analyzers
-        read_action :read
+        read_action :read_blobs
         where expr(pending_analyzers == true)
         scheduler_cron("* * * * *")
         max_attempts(3)
@@ -213,7 +213,7 @@ defmodule MyApp.StorageBlob do
 end
 ```
 
-The `where` clause ensures only blobs with pending analyzers are picked up. When the trigger fires, the `:run_pending_analyzers` action downloads the file from storage and runs each pending analyzer.
+The `where` clause ensures only blobs with pending analyzers are picked up. When the trigger fires, the `:run_pending_analyzers` action downloads the file from storage and runs each pending analyzer. Keep the trigger's name, which AshStorage enqueues it by. `read_action :read_blobs` is optional: without it the trigger reads through the primary read, which works for the `:read` AshStorage adds and for `defaults [:read]`, but fails to compile once you declare a primary read without keyset pagination, and skips the blobs that read filters out.
 
 A job carries the actor of the call that enqueued it only when the trigger, or
 the `:ash_oban` application config, has an actor persister. Otherwise it runs

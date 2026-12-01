@@ -18,7 +18,7 @@ defmodule Demo.Blob do
     triggers do
       trigger :purge_blob do
         action :purge_blob
-        read_action :read
+        read_action :read_blobs
         where expr(pending_purge == true)
         scheduler_cron("* * * * *")
         max_attempts(3)
@@ -28,7 +28,7 @@ defmodule Demo.Blob do
 
       trigger :run_pending_variants do
         action :run_pending_variants
-        read_action :read
+        read_action :read_blobs
         where expr(pending_variants == true)
         scheduler_cron("* * * * *")
         max_attempts(3)
@@ -38,7 +38,7 @@ defmodule Demo.Blob do
 
       trigger :run_pending_analyzers do
         action :run_pending_analyzers
-        read_action :read
+        read_action :read_blobs
         where expr(pending_analyzers == true)
         scheduler_cron("* * * * *")
         max_attempts(3)

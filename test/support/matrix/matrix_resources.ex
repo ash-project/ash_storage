@@ -16,6 +16,7 @@ defmodule AshStorage.Test.MatrixResources do
   #     attachment resource allow nothing but the library's calls and the host
   #     requires an actor; or `:through_host`, which is `:deny` plus reads of
   #     the rows through the host record
+  #   * `:primary_read` - passed to `AshStorage.Test.StorageResources`
 
   @attachments [:doc, :files, :fragile, :plain, :lazy]
 
@@ -26,6 +27,7 @@ defmodule AshStorage.Test.MatrixResources do
     domain = Keyword.get(opts, :domain, AshStorage.Test.Domain)
     multitenancy = Keyword.get(opts, :multitenancy)
     policies = Keyword.get(opts, :policies)
+    primary_read = Keyword.get(opts, :primary_read)
     service = Keyword.get(opts, :service, quote(do: {AshStorage.Service.Test, []}))
 
     {blob, attachment, storage} =
@@ -45,7 +47,8 @@ defmodule AshStorage.Test.MatrixResources do
                multitenancy: unquote(multitenancy),
                policies: unquote(policies),
                host: unquote(post),
-               attachments: unquote(@attachments)
+               attachments: unquote(@attachments),
+               primary_read: unquote(primary_read)
            end}
       end
 

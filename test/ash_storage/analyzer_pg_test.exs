@@ -164,7 +164,7 @@ defmodule AshStorage.AnalyzerPgTest do
               }
             }
           },
-          action: :update_metadata
+          action: :update_blob
         )
 
       {:ok, updated_blob} =
@@ -238,7 +238,7 @@ defmodule AshStorage.AnalyzerPgTest do
         )
 
       {:ok, blob} =
-        Ash.update(blob, %{pending_analyzers: true}, action: :update_metadata)
+        Ash.update(blob, %{pending_analyzers: true}, action: :update_blob)
 
       # Run only TestAnalyzer — FailingAnalyzer is still pending
       {:ok, _blob} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)

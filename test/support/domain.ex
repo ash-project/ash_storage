@@ -36,5 +36,8 @@ defmodule AshStorage.Test.Domain do
     resource AshStorage.Test.Matrix.Deny.Blob
     resource AshStorage.Test.Matrix.Deny.Attachment
     resource AshStorage.Test.Matrix.Deny.Post
+    resource AshStorage.Test.Matrix.EmptyRead.Blob
+    resource AshStorage.Test.Matrix.EmptyRead.Attachment
+    resource AshStorage.Test.Matrix.EmptyRead.Post
   end
 end

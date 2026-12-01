@@ -150,7 +150,7 @@ defmodule AshStorage.AnalyzerTest do
         Ash.update!(
           blob,
           %{analyzers: %{key => %{"status" => "error", "error" => ":earlier", "opts" => %{}}}},
-          action: :update_metadata
+          action: :update_blob
         )
 
       assert {:ok, blob} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)

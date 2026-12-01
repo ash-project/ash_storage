@@ -131,7 +131,7 @@ defmodule AshStorage.Operations do
                },
                # No host action authorizes this, so the blob is created as one
                # of the library's own calls; the caller authorizes beforehand
-               Scope.to_opts(scope, action: :create)
+               Scope.to_opts(scope, action: :create_blob)
              ),
            {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do
         {:ok, Map.put(upload_info, :blob, blob)}
