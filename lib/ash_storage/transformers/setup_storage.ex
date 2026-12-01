@@ -22,7 +22,8 @@ defmodule AshStorage.Transformers.SetupStorage do
 
     attachment_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :attachment_resource)
 
-    with {:ok, key} <- record_key(dsl_state, attachments),
+    with :ok <- check_oban_triggers(dsl_state, attachments),
+         {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource) do
       dsl_state
       |> maybe_add_dependent_change(attachments)
@@ -32,6 +33,99 @@ defmodule AshStorage.Transformers.SetupStorage do
       |> add_write_back_action(attachments)
     end
   end
+
+  # An `analyze: :oban` analyzer or a `generate: :oban` variant asks for a job,
+  # which AshStorage enqueues on the blob resource's trigger named after the
+  # action (`AshStorage.Pipeline.Triggers`). This reads the blob
+  # resource's `oban` section when the host compiles; it raises here, where an
+  # error stops the compile, rather than in a verifier, whose errors are
+  # printed as warnings.
+  @jobs [
+    analyzers: {:run_pending_analyzers, :pending_analyzers, "RunPendingAnalyzers"},
+    variants: {:run_pending_variants, :pending_variants, "RunPendingVariants"}
+  ]
+
+  defp check_oban_triggers(dsl_state, attachments) do
+    asks =
+      for attachment_def <- attachments,
+          {kind, items} <- [
+            analyzers: Enum.filter(attachment_def.analyzers || [], &(&1.analyze == :oban)),
+            variants: Enum.filter(attachment_def.variants || [], &(&1.generate == :oban))
+          ],
+          item <- items,
+          do: {attachment_def, kind, item}
+
+    case asks do
+      [] ->
+        :ok
+
+      asks ->
+        blob_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :blob_resource)
+        Code.ensure_compiled!(blob_resource)
+
+        Enum.find_value(asks, :ok, fn {attachment_def, kind, item} ->
+          {action, _, _} = Keyword.fetch!(@jobs, kind)
+
+          if AshStorage.Pipeline.Triggers.declared?(blob_resource, action) do
+            nil
+          else
+            missing_trigger(dsl_state, blob_resource, attachment_def, kind, item)
+          end
+        end)
+    end
+  end
+
+  defp missing_trigger(dsl_state, blob_resource, attachment_def, kind, item) do
+    module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+    {action, flag, camelized} = Keyword.fetch!(@jobs, kind)
+
+    asked =
+      case kind do
+        :analyzers -> "the analyzer #{inspect(item.module)} with `analyze: :oban`"
+        :variants -> "the variant #{inspect(item.name)} with `generate: :oban`"
+      end
+
+    oban? = AshOban in List.wrap(Spark.Dsl.Extension.get_persisted(blob_resource, :extensions))
+
+    add =
+      case oban? && Enum.find(AshOban.Info.oban_triggers(blob_resource), &(&1.action == action)) do
+        %{name: other} ->
+          "Its trigger `#{inspect(other)}` runs that action, but AshStorage enqueues the job " <>
+            "on the trigger named `#{inspect(action)}`. Rename it:"
+
+        _ when oban? ->
+          "Add one to #{inspect(blob_resource)}:"
+
+        _ ->
+          "Add `AshOban` to the extensions of #{inspect(blob_resource)}, and a trigger:"
+      end
+
+    {:error,
+     Spark.Error.DslError.exception(
+       module: module,
+       path: [:storage, entity(attachment_def), attachment_def.name],
+       message: """
+       #{inspect(module)}'s attachment #{inspect(attachment_def.name)} runs #{asked}, \
+       which needs a background job, but its blob resource #{inspect(blob_resource)} has \
+       no AshOban trigger named `#{inspect(action)}`. #{add}
+
+           oban do
+             triggers do
+               trigger #{inspect(action)} do
+                 action #{inspect(action)}
+                 read_action :read_blobs
+                 where expr(#{flag} == true)
+                 scheduler_module_name #{inspect(blob_resource)}.#{camelized}Scheduler
+                 worker_module_name #{inspect(blob_resource)}.#{camelized}Worker
+               end
+             end
+           end
+       """
+     )}
+  end
+
+  defp entity(%{type: :one}), do: :has_one_attached
+  defp entity(%{type: :many}), do: :has_many_attached
 
   # Attachment rows hold one value that identifies their host record, so a host
   # needs exactly one primary key attribute

@@ -126,7 +126,7 @@ Old variant blobs with outdated digests are not automatically cleaned up. You ca
 
 ## Oban setup
 
-To use `generate: :oban`, add AshOban to your blob resource with a `:run_pending_variants` trigger. Its `read_action :read_blobs` is optional, and keeps the trigger working whatever primary read the resource declares later; see [Analyzers](analyzers.md#background-analysis-with-ashoban):
+To use `generate: :oban`, add AshOban to your blob resource with a trigger named `:run_pending_variants`. Its `read_action :read_blobs` is optional, and keeps the trigger working whatever primary read the resource declares later; see [Analyzers](analyzers.md#background-analysis-with-ashoban):
 
 ```elixir
 defmodule MyApp.StorageBlob do
@@ -167,7 +167,7 @@ With policies on the blob resource, see
 [Authorization and multitenancy](authorization.md) for the bypasses the jobs
 need.
 
-If you use `generate: :oban` without this trigger configured, a compile-time verifier will raise an error.
+If you use `generate: :oban` without this trigger configured, the host resource does not compile, and the error shows the trigger to add.
 
 ## Mixing generation modes
 

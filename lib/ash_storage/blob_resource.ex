@@ -65,7 +65,7 @@ defmodule AshStorage.BlobResource do
   ## AshOban integration
 
   To enable async file purging, add `AshOban` to your blob resource's extensions
-  and define a trigger that runs the `:purge_blob` action:
+  and define a trigger named `:purge_blob` that runs the `:purge_blob` action:
 
       defmodule MyApp.Storage.Blob do
         use Ash.Resource,
@@ -84,19 +84,28 @@ defmodule AshStorage.BlobResource do
         end
       end
 
-  AshStorage enqueues the jobs by trigger name: `:purge_blob`,
-  `:run_pending_analyzers` and `:run_pending_variants`. `read_action
-  :read_blobs` is optional: without it a trigger reads through the primary
-  read, which works for the fallback `:read` and for `defaults [:read]`, but
-  fails to compile once you declare a primary read without keyset pagination,
-  and skips the blobs that read filters out. A `read_action` that names no read
-  action of the resource does not compile.
+  AshStorage enqueues its jobs on the triggers named `:purge_blob`,
+  `:run_pending_analyzers` and `:run_pending_variants`, and each must run the
+  action of its name: a trigger with one of these names that runs another
+  action does not compile. A trigger's `where` picks the blobs its job is for:
+  `pending_purge == true` for `:purge_blob`, `pending_analyzers == true` for
+  `:run_pending_analyzers` and `pending_variants == true` for
+  `:run_pending_variants`. The `:purge_blob` action purges any blob it is given,
+  so the `where` of the `:purge_blob` trigger is required: without it the
+  trigger's scheduler would purge every blob, and the resource does not
+  compile. Other triggers on these actions, under other names, are the
+  application's: AshStorage does not enqueue on them.
 
-  When AshOban is detected on the blob resource, dependent attachment purging
-  on record destroy will mark blobs as `pending_purge: true` instead of
-  deleting files synchronously. The AshOban trigger then picks them up and
-  runs `:purge_blob`, which removes the blob's variants first and then
-  the blob, with their files.
+  `read_action :read_blobs` is optional: without it a trigger reads through
+  the primary read, which works for the fallback `:read` and for
+  `defaults [:read]`, but fails to compile once you declare a primary read
+  without keyset pagination, and skips the blobs that read filters out. A
+  `read_action` that names no read action of the resource does not compile.
+
+  With the `:purge_blob` trigger, dependent attachment purging on record
+  destroy marks blobs as `pending_purge: true` instead of deleting files
+  synchronously. The trigger then picks them up and runs `:purge_blob`, which
+  removes the blob's variants first and then the blob, with their files.
   """
 
   @blob %Spark.Dsl.Section{

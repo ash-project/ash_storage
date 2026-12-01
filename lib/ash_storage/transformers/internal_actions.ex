@@ -99,6 +99,55 @@ defmodule AshStorage.Transformers.InternalActions do
     end)
   end
 
+  @doc """
+  Refuses an AshOban trigger named after one of `names` that runs another
+  action. AshStorage enqueues its jobs on the triggers of these names, and
+  each must run the action of its name.
+  """
+  def check_trigger_names(dsl_state, names) do
+    module = Transformer.get_persisted(dsl_state, :module)
+
+    dsl_state
+    |> Transformer.get_entities([:oban, :triggers])
+    |> Enum.find_value(:ok, fn trigger ->
+      if trigger.name in names and trigger.action != trigger.name do
+        listed = names |> Enum.sort() |> Enum.map(&"`#{inspect(&1)}`")
+
+        error(module, [:oban, :triggers, trigger.name], """
+        The AshOban trigger `#{inspect(trigger.name)}` on #{inspect(module)} runs \
+        `#{inspect(trigger.action)}`. AshStorage enqueues its jobs on the triggers named \
+        #{Enum.join(Enum.drop(listed, -1), ", ")} and #{List.last(listed)}, and each must run \
+        the action of its name. Set `action #{inspect(trigger.name)}` on this trigger, or give \
+        the trigger another name.
+        """)
+      end
+    end)
+  end
+
+  @doc """
+  Refuses an AshOban trigger named `:purge_blob` without a `where`. The
+  `:purge_blob` action purges any blob it is given, so the trigger's `where` is
+  all that limits what its scheduler purges.
+  """
+  def check_purge_where(dsl_state) do
+    module = Transformer.get_persisted(dsl_state, :module)
+
+    dsl_state
+    |> Transformer.get_entities([:oban, :triggers])
+    |> Enum.find_value(:ok, fn trigger ->
+      if trigger.name == :purge_blob and is_nil(trigger.where) do
+        error(module, [:oban, :triggers, :purge_blob], """
+        The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The \
+        `:purge_blob` action purges any blob it is given, so without a `where` the trigger's \
+        scheduler would purge every blob, not only those awaiting a purge. Add this line to \
+        the trigger:
+
+            where expr(pending_purge == true)
+        """)
+      end
+    end)
+  end
+
   # The read actions the user declares, and which of them is primary
   defp user_reads(dsl_state) do
     reads =
