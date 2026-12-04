@@ -16,8 +16,9 @@ defmodule AshStorage.Test.StorageResources do
   #     (needs `:attachments`)
   #   * `:attachment_policies` - the attachment resource's, when they differ
   #     from `:policies`
-  #   * `:host` - the host resource of `belongs_to_resource :post`; without
-  #     it the attachment resource is polymorphic (ETS only)
+  #   * `:host` - the host resource of `belongs_to_resource :post`
+  #   * `:hosts` - `[{record_type, resource}]` for a polymorphic attachment
+  #     resource (ETS only), one `host` entry each; used instead of `:host`
   #   * `:attachments` - the host's attachment names, for `:through_host`
   #   * `:blob` - an existing blob resource: only `Attachment` is defined
   #   * `:attachment` - `false` defines only `Blob`
@@ -50,6 +51,7 @@ defmodule AshStorage.Test.StorageResources do
     policies = Keyword.get(opts, :policies)
     attachment_policies = Keyword.get(opts, :attachment_policies, policies)
     host = opts |> Keyword.get(:host) |> Macro.expand(__CALLER__)
+    hosts = Keyword.get(opts, :hosts, [])
     define_attachment? = Keyword.get(opts, :attachment, true)
     attachments = Keyword.get(opts, :attachments, [])
     oban = Keyword.get(opts, :oban, false)
@@ -82,9 +84,13 @@ defmodule AshStorage.Test.StorageResources do
         end
       end
 
-    belongs_to =
+    owners =
       if host do
         quote do: belongs_to_resource(:post, unquote(host))
+      else
+        for {record_type, resource} <- hosts do
+          quote do: host(unquote(record_type), unquote(resource))
+        end
       end
 
     attachment_def =
@@ -104,7 +110,7 @@ defmodule AshStorage.Test.StorageResources do
 
             attachment do
               blob_resource(unquote(blob))
-              unquote(belongs_to)
+              unquote_splicing(List.wrap(owners))
             end
 
             attributes do

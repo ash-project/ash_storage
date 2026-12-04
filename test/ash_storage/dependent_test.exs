@@ -5,6 +5,16 @@ defmodule AshStorage.DependentTest do
 
   alias AshStorage.Operations
 
+  # A polymorphic attachment resource for the hosts of this file
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"soft_post", AshStorage.DependentTest.SoftPost}
+      ]
+  end
+
   # A host whose destroy only marks the record
   defmodule SoftPost do
     @moduledoc false
@@ -20,7 +30,7 @@ defmodule AshStorage.DependentTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.DependentTest.Storage.Attachment)
 
       has_one_attached(:cover)
       has_many_attached(:docs, dependent: :detach)
@@ -96,7 +106,7 @@ defmodule AshStorage.DependentTest do
       assert %{archived?: true} = Ash.get!(SoftPost, post.id)
 
       attachments =
-        AshStorage.Test.PolymorphicAttachment
+        __MODULE__.Storage.Attachment
         |> Ash.read!()
         |> Enum.filter(&(&1.record_id == post.id))
 

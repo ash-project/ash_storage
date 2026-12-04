@@ -4,6 +4,8 @@ defmodule AshStorage.Transformers.SetupStorage do
 
   require Ash.Expr
 
+  alias AshStorage.AttachmentResource.Info, as: AttachmentInfo
+
   @before_transformers [
     Ash.Resource.Transformers.DefaultAccept,
     Ash.Resource.Transformers.SetTypes
@@ -20,10 +22,11 @@ defmodule AshStorage.Transformers.SetupStorage do
 
     attachment_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :attachment_resource)
 
-    with {:ok, key} <- record_key(dsl_state, attachments) do
+    with {:ok, key} <- record_key(dsl_state, attachments),
+         {:ok, owner} <- owner(dsl_state, attachments, attachment_resource) do
       dsl_state
       |> maybe_add_dependent_change(attachments)
-      |> add_relationships(attachments, attachment_resource, key)
+      |> add_relationships(attachments, attachment_resource, key, owner)
       |> add_url_calculations(attachments)
       |> add_attachment_actions(attachments)
       |> add_write_back_action(attachments)
@@ -58,6 +61,57 @@ defmodule AshStorage.Transformers.SetupStorage do
     end
   end
 
+  # How the attachment resource's rows name a record of this host: a
+  # `belongs_to_resource` entry for it, or the record type of its `host` entry.
+  # A host that is in neither does not compile.
+  defp owner(_dsl_state, [], _attachment_resource), do: {:ok, nil}
+
+  defp owner(dsl_state, _attachments, attachment_resource) do
+    resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+
+    cond do
+      parent = AttachmentInfo.parent(attachment_resource, resource) ->
+        {:ok, {:parent, parent}}
+
+      host = AttachmentInfo.host(attachment_resource, resource) ->
+        {:ok, {:record_type, host.record_type}}
+
+      AttachmentInfo.parents(attachment_resource) != [] ->
+        not_listed(resource, """
+        #{inspect(resource)} attaches files through #{inspect(attachment_resource)}, which has
+        `belongs_to_resource` for other resources only. Add
+        `belongs_to_resource :#{short_name(resource)}, #{inspect(resource)}` to it, or use another attachment
+        resource.
+        """)
+
+      true ->
+        not_listed(resource, """
+        #{inspect(resource)} attaches files through #{inspect(attachment_resource)}, which stores
+        the owner of each row as a record type and does not list #{inspect(resource)}.
+        Add it to that resource's `attachment` section:
+
+            host "#{short_name(resource)}", #{inspect(resource)}
+
+        The first argument is stored in each attachment row's `record_type`.
+        To keep rows written before this was required, use the value they have:
+
+            host "#{resource}", #{inspect(resource)}
+        """)
+    end
+  end
+
+  defp not_listed(resource, message) do
+    {:error,
+     Spark.Error.DslError.exception(
+       module: resource,
+       path: [:storage, :attachment_resource],
+       message: message
+     )}
+  end
+
+  # The last part of a module's name, underscored: `MyApp.BlogPost` is `blog_post`
+  defp short_name(resource), do: resource |> Module.split() |> List.last() |> Macro.underscore()
+
   defp describe_keys([]), do: "empty"
   defp describe_keys(keys), do: "made of " <> Enum.map_join(keys, ", ", &inspect/1)
 
@@ -79,16 +133,12 @@ defmodule AshStorage.Transformers.SetupStorage do
   end
 
   # sobelow_skip ["DOS.BinToAtom"]
-  defp add_relationships({:ok, dsl_state}, attachments, attachment_resource, key) do
-    belongs_to_resources =
-      Spark.Dsl.Extension.get_entities(attachment_resource, [:attachment])
-
-    resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
-
+  defp add_relationships({:ok, dsl_state}, attachments, attachment_resource, key, owner) do
     parent_rel =
-      Enum.find(belongs_to_resources, fn bt ->
-        bt.resource == resource
-      end)
+      case owner do
+        {:parent, parent} -> parent
+        _ -> nil
+      end
 
     destination_attribute =
       if parent_rel do
@@ -109,7 +159,7 @@ defmodule AshStorage.Transformers.SetupStorage do
           source_attribute: key,
           destination_attribute: destination_attribute,
           validate_destination_attribute?: not is_nil(parent_rel),
-          filters: relationship_filters(dsl_state, attachment_def, parent_rel),
+          filters: relationship_filters(attachment_def, owner),
           public?: true
         ]
 
@@ -130,25 +180,25 @@ defmodule AshStorage.Transformers.SetupStorage do
     end)
   end
 
-  defp add_relationships({:error, error}, _, _, _), do: {:error, error}
+  defp add_relationships({:error, error}, _, _, _, _), do: {:error, error}
 
   # A polymorphic attachment resource is shared by every host resource that names
   # it, so its relationship has to match the host's record type as well as the
   # attachment name. With `belongs_to_resource` the foreign key already does that.
-  defp relationship_filters(dsl_state, attachment_def, parent_rel) do
+  defp relationship_filters(attachment_def, owner) do
     name_filter = %Ash.Resource.Dsl.Filter{
       filter: Ash.Expr.expr(name == ^to_string(attachment_def.name))
     }
 
-    if parent_rel do
-      [name_filter]
-    else
-      record_type = AshStorage.Info.record_type(dsl_state)
+    case owner do
+      {:record_type, record_type} ->
+        [
+          name_filter,
+          %Ash.Resource.Dsl.Filter{filter: Ash.Expr.expr(record_type == ^record_type)}
+        ]
 
-      [
-        name_filter,
-        %Ash.Resource.Dsl.Filter{filter: Ash.Expr.expr(record_type == ^record_type)}
-      ]
+      {:parent, _parent} ->
+        [name_filter]
     end
   end
 

@@ -29,6 +29,16 @@ defmodule AshStorage.AnalyzerTest do
     def analyze(_path, _opts), do: {:error, {:unreadable, String.duplicate("x", 600)}}
   end
 
+  # A polymorphic attachment resource for the hosts of this file
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"failure_post", AshStorage.AnalyzerTest.FailurePost}
+      ]
+  end
+
   defmodule FailurePost do
     @moduledoc false
     use Ash.Resource,
@@ -43,7 +53,7 @@ defmodule AshStorage.AnalyzerTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.AnalyzerTest.Storage.Attachment)
 
       has_one_attached :too_large do
         analyzer(AshStorage.AnalyzerTest.TooLargeAnalyzer)

@@ -81,11 +81,13 @@ attachment do
 end
 ```
 
-For fully polymorphic attachments (using `record_type`/`record_id` string columns instead of foreign keys), omit `belongs_to_resource` entirely:
+For fully polymorphic attachments (using `record_type`/`record_id` string columns instead of foreign keys), list each host with `host` instead of `belongs_to_resource`. The first argument is the value stored in `record_type` for that host's rows; a host that is not listed does not compile:
 
 ```elixir
 attachment do
   blob_resource MyApp.StorageBlob
+  host "post", MyApp.Post
+  host "comment", MyApp.Comment
 end
 ```
 

@@ -29,12 +29,12 @@ defmodule AshStorage.Info do
 
   @doc """
   The value that identifies a resource in the `record_type` attribute of a
-  polymorphic attachment resource (one with no `belongs_to_resource`).
+  polymorphic attachment resource: the record type its `host` entry lists,
+  for example `"post"` for `host "post", MyApp.Post`.
 
   The library writes this value when it attaches a file, and matches on it when
-  it loads or looks up attachments. It is the module name as a string, for
-  example `"Elixir.MyApp.Post"`. Call this function instead of building the
-  value yourself, for example when you query the attachment resource directly:
+  it loads or looks up attachments. Call this function instead of repeating
+  the value, for example when you query the attachment resource directly:
 
       require Ash.Query
 
@@ -42,15 +42,27 @@ defmodule AshStorage.Info do
       |> Ash.Query.filter(record_type == ^AshStorage.Info.record_type(MyApp.Post))
       |> Ash.read!()
 
+  Returns `nil` for a host whose attachment resource has a `belongs_to_resource`
+  for it, where the foreign key identifies the owner and nothing is stored, and
+  for a resource without storage. Before 1.0 the value was the module name; a
+  host listed with that value, `host "Elixir.MyApp.Post", MyApp.Post`, keeps it.
+
   Accepts a resource module or its DSL state.
   """
-  @spec record_type(Ash.Resource.t() | Spark.Dsl.t()) :: String.t()
-  def record_type(resource) when is_atom(resource), do: to_string(resource)
+  @spec record_type(Ash.Resource.t() | Spark.Dsl.t()) :: String.t() | nil
+  def record_type(resource_or_dsl) do
+    resource =
+      if is_atom(resource_or_dsl),
+        do: resource_or_dsl,
+        else: Spark.Dsl.Extension.get_persisted(resource_or_dsl, :module)
 
-  def record_type(dsl_state) when is_map(dsl_state) do
-    dsl_state
-    |> Spark.Dsl.Extension.get_persisted(:module)
-    |> record_type()
+    with {:ok, attachment_resource} <- storage_attachment_resource(resource_or_dsl),
+         %{record_type: record_type} <-
+           AshStorage.AttachmentResource.Info.host(attachment_resource, resource) do
+      record_type
+    else
+      _ -> nil
+    end
   end
 
   @doc """

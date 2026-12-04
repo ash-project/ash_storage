@@ -10,18 +10,77 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
   def before?(transformer) when transformer in @before_transformers, do: true
   def before?(_), do: false
 
+  alias AshStorage.AttachmentResource.Info
+
   def transform(dsl_state) do
     blob_resource =
       Spark.Dsl.Extension.get_opt(dsl_state, [:attachment], :blob_resource)
 
-    belongs_to_resources =
-      Spark.Dsl.Extension.get_entities(dsl_state, [:attachment])
+    belongs_to_resources = Info.parents(dsl_state)
+    hosts = Info.hosts(dsl_state)
 
-    dsl_state
-    |> add_attributes(belongs_to_resources)
-    |> add_relationships(blob_resource, belongs_to_resources)
-    |> add_calculations(belongs_to_resources)
-    |> add_actions(belongs_to_resources)
+    with :ok <- validate_hosts(dsl_state, hosts, belongs_to_resources) do
+      dsl_state
+      |> add_attributes(belongs_to_resources)
+      |> add_relationships(blob_resource, belongs_to_resources)
+      |> add_calculations(belongs_to_resources, hosts)
+      |> add_actions(belongs_to_resources)
+    end
+  end
+
+  # The hosts of a polymorphic attachment resource identify their rows by
+  # record type, so the list has to map record types and resources one to
+  # one. A resource with foreign keys identifies them by those instead.
+  defp validate_hosts(dsl_state, hosts, belongs_to_resources) do
+    module = Spark.Dsl.Transformer.get_persisted(dsl_state, :module)
+
+    cond do
+      hosts != [] and belongs_to_resources != [] ->
+        error(
+          module,
+          [:attachment, :host],
+          "#{inspect(module)} has both `host` and `belongs_to_resource` entries. " <>
+            "An attachment resource identifies its owners either by record type " <>
+            "(`host`) or by a foreign key (`belongs_to_resource`), not both."
+        )
+
+      host = Enum.find(hosts, &(&1.record_type == "")) ->
+        error(
+          module,
+          [:attachment, :host],
+          "#{inspect(module)} lists #{inspect(host.resource)} with an empty record type."
+        )
+
+      record_type = duplicate(hosts, & &1.record_type) ->
+        error(
+          module,
+          [:attachment, :host],
+          "#{inspect(module)} lists the record type #{inspect(record_type)} more than " <>
+            "once. Each host needs a different record type: it is how a row names its owner."
+        )
+
+      resource = duplicate(hosts, & &1.resource) ->
+        error(
+          module,
+          [:attachment, :host],
+          "#{inspect(module)} lists #{inspect(resource)} more than once. " <>
+            "A host has one record type."
+        )
+
+      true ->
+        :ok
+    end
+  end
+
+  defp duplicate(hosts, fun) do
+    hosts
+    |> Enum.map(fun)
+    |> Enum.frequencies()
+    |> Enum.find_value(fn {value, count} -> if count > 1, do: value end)
+  end
+
+  defp error(module, path, message) do
+    {:error, Spark.Error.DslError.exception(module: module, path: path, message: message)}
   end
 
   defp add_attributes(dsl_state, belongs_to_resources) do
@@ -81,17 +140,20 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
 
   defp add_relationships({:error, error}, _, _), do: {:error, error}
 
-  defp add_calculations({:ok, dsl_state}, belongs_to_resources) do
+  defp add_calculations({:ok, dsl_state}, belongs_to_resources, hosts) do
     parent_resources =
       Enum.map(belongs_to_resources, fn %{name: name, resource: resource} ->
         {name, resource}
       end)
 
+    # The reverse lookup from a stored record type to its host
+    hosts = Map.new(hosts, &{&1.record_type, &1.resource})
+
     Ash.Resource.Builder.add_calculation(
       dsl_state,
       :url,
       :string,
-      {AshStorage.Calculations.Url, parent_resources: parent_resources},
+      {AshStorage.Calculations.Url, parent_resources: parent_resources, hosts: hosts},
       public?: true,
       authorize?: true,
       filterable?: false,
@@ -99,7 +161,7 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     )
   end
 
-  defp add_calculations({:error, error}, _), do: {:error, error}
+  defp add_calculations({:error, error}, _, _), do: {:error, error}
 
   # sobelow_skip ["DOS.BinToAtom"]
   defp add_actions({:ok, dsl_state}, belongs_to_resources) do

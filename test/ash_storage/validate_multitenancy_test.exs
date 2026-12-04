@@ -7,6 +7,27 @@ defmodule AshStorage.ValidateMultitenancyTest do
 
   alias AshStorage.Verifiers.ValidateMultitenancy
 
+  @silent_cases [
+    {"a multitenant host", AttributeBlob, ContextAttachment, :host},
+    {"storage resources without multitenancy", PlainBlob, PlainAttachment, nil},
+    {"storage resources with global? true", GlobalBlob, GlobalAttachment, nil},
+    {"a multitenant host over storage resources without one", PlainBlob, PlainAttachment, :host}
+  ]
+
+  # The hosts compiled below, by the name given to `compile_host/4`; each
+  # attachment resource lists all of them
+  @host_names [
+                :scoped_blob,
+                :scoped_attachment,
+                :runtime,
+                :destroy_blob_scoped,
+                :destroy_attachment_scoped
+              ] ++ Enum.map(@silent_cases, &String.replace(elem(&1, 0), ~r/\W+/, "_"))
+
+  @hosts Enum.map_join(@host_names, "\n", fn name ->
+           ~s(host "#{name}", #{inspect(Module.concat(__MODULE__, Macro.camelize("#{name}_host")))})
+         end)
+
   # Storage resources with each kind of multitenancy, ETS, for the hosts
   # compiled below
   for {name, tenancy} <- [
@@ -18,7 +39,7 @@ defmodule AshStorage.ValidateMultitenancyTest do
     for {kind, extension, section} <- [
           {"Blob", "AshStorage.BlobResource", "blob do\n end"},
           {"Attachment", "AshStorage.AttachmentResource",
-           "attachment do\n blob_resource(#{inspect(__MODULE__)}.PlainBlob)\n end"}
+           "attachment do\n blob_resource(#{inspect(__MODULE__)}.PlainBlob)\n #{@hosts}\n end"}
         ] do
       Code.compile_string("""
       defmodule #{inspect(__MODULE__)}.#{name}#{kind} do
@@ -126,13 +147,9 @@ defmodule AshStorage.ValidateMultitenancyTest do
     assert message =~ "global? true"
   end
 
-  for {case_name, blob, attachment, tenancy} <- [
-        {"a multitenant host", AttributeBlob, ContextAttachment, @host_tenancy},
-        {"storage resources without multitenancy", PlainBlob, PlainAttachment, ""},
-        {"storage resources with global? true", GlobalBlob, GlobalAttachment, ""},
-        {"a multitenant host over storage resources without one", PlainBlob, PlainAttachment,
-         @host_tenancy}
-      ] do
+  for {case_name, blob, attachment, tenancy} <- @silent_cases do
+    tenancy = if tenancy == :host, do: @host_tenancy, else: ""
+
     test "silent for #{case_name}" do
       {module, _output} =
         compile_host(

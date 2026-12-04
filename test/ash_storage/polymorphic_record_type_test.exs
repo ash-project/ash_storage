@@ -4,10 +4,24 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   require Ash.Query
 
   alias AshStorage.Operations
-  alias AshStorage.Test.{ExtraAttrsPost, NoHeadPost, PolymorphicAttachment}
+  alias AshStorage.Test.{ExtraAttrsPost, NoHeadPost}
+
+  # A polymorphic attachment resource for the two hosts below
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"article", AshStorage.PolymorphicRecordTypeTest.Article},
+        {"profile", AshStorage.PolymorphicRecordTypeTest.Profile}
+      ]
+  end
+
+  alias __MODULE__.Storage.Attachment
 
   # Two hosts that differ only in their name, so attachments on the same id
-  # differ only in their record type
+  # differ only in their record type. Each URL starts with the name of the
+  # host it was made for.
   for name <- [Article, Profile] do
     defmodule Module.concat(__MODULE__, name) do
       @moduledoc false
@@ -21,9 +35,15 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(
+          {AshStorage.Service.Test,
+           base_url:
+             "http://test.local/" <>
+               (__MODULE__ |> Module.split() |> List.last() |> String.downcase())}
+        )
+
         blob_resource(AshStorage.Test.Blob)
-        attachment_resource(AshStorage.Test.PolymorphicAttachment)
+        attachment_resource(AshStorage.PolymorphicRecordTypeTest.Storage.Attachment)
 
         has_one_attached :image do
           variant(:uppercase, AshStorage.Test.UppercaseVariant)
@@ -61,27 +81,43 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   defp text(opts), do: Keyword.merge([content_type: "text/plain"], opts)
 
   describe "record_type/1" do
-    test "is the module name as a string" do
-      assert AshStorage.Info.record_type(Article) ==
-               "Elixir.AshStorage.PolymorphicRecordTypeTest.Article"
+    test "is the record type the host is listed with" do
+      assert AshStorage.Info.record_type(Article) == "article"
+      assert AshStorage.Info.record_type(Profile) == "profile"
+      assert AshStorage.Info.record_type(NoHeadPost) == "no_head_post"
+    end
+
+    test "is the same for the host's DSL state" do
+      assert AshStorage.Info.record_type(Article.spark_dsl_config()) == "article"
+    end
+
+    test "is nil for a host whose attachment resource has belongs_to_resource for it" do
+      assert AshStorage.Info.record_type(AshStorage.Test.Post) == nil
+    end
+
+    test "is nil for a resource without storage" do
+      assert AshStorage.Info.record_type(AshStorage.Test.Blob) == nil
+      assert AshStorage.Info.record_type(Attachment) == nil
     end
 
     test "matches what attach writes", %{profile: profile} do
       {:ok, %{attachment: attachment}} =
         Operations.attach(profile, :image, "p", text(filename: "p.txt"))
 
-      assert attachment.record_type == AshStorage.Info.record_type(Profile)
+      assert attachment.record_type == "profile"
     end
   end
 
   describe "generated relationship" do
     test "polymorphic mode filters on name and record_type" do
-      for {resource, name} <- [{Article, :image}, {Article, :files}, {NoHeadPost, :cover_image}] do
+      for {resource, name, record_type} <- [
+            {Article, :image, "article"},
+            {Article, :files, "article"},
+            {NoHeadPost, :cover_image, "no_head_post"}
+          ] do
         rel = Ash.Resource.Info.relationship(resource, name)
         assert length(rel.filters) == 2
-
-        assert inspect(rel.filter) =~
-                 ~s(record_type == "#{AshStorage.Info.record_type(resource)}")
+        assert inspect(rel.filter) =~ ~s(record_type == "#{record_type}")
 
         assert inspect(rel.filter) =~ ~s(name == "#{name}")
       end
@@ -117,7 +153,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
 
       profile = Ash.load!(profile, [:image_url, image: :blob])
       assert profile.image.blob.id == blob.id
-      assert profile.image_url == "http://test.local/storage/#{blob.key}"
+      assert profile.image_url == "http://test.local/profile/#{blob.key}"
     end
 
     test "has_one: each host loads its own file", %{article: article, profile: profile} do
@@ -126,8 +162,8 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
 
       assert Ash.load!(article, image: :blob).image.blob.id == a_blob.id
       assert Ash.load!(profile, image: :blob).image.blob.id == p_blob.id
-      assert Ash.load!(article, :image_url).image_url == "http://test.local/storage/#{a_blob.key}"
-      assert Ash.load!(profile, :image_url).image_url == "http://test.local/storage/#{p_blob.key}"
+      assert Ash.load!(article, :image_url).image_url == "http://test.local/article/#{a_blob.key}"
+      assert Ash.load!(profile, :image_url).image_url == "http://test.local/profile/#{p_blob.key}"
     end
 
     test "has_many: files and urls stay with their host", %{article: article, profile: profile} do
@@ -137,7 +173,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
 
       article = Ash.load!(article, [:files_urls, :files_count, files: :blob])
       assert Enum.map(article.files, & &1.blob_id) == [a1.id]
-      assert article.files_urls == ["http://test.local/storage/#{a1.key}"]
+      assert article.files_urls == ["http://test.local/article/#{a1.key}"]
       assert article.files_count == 1
 
       profile = Ash.load!(profile, [:files_urls, :files_count, files: :blob])
@@ -175,7 +211,27 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
     test "the attachment url calculation still resolves the host", %{profile: profile} do
       {:ok, %{blob: blob}} = Operations.attach(profile, :image, "p", text(filename: "p.txt"))
       profile = Ash.load!(profile, image: [:url])
-      assert profile.image.url == "http://test.local/storage/#{blob.key}"
+      assert profile.image.url == "http://test.local/profile/#{blob.key}"
+    end
+
+    # The calculation finds each row's host from its record type
+    test "the attachment url of rows of two hosts, read together", %{
+      article: article,
+      profile: profile
+    } do
+      {:ok, %{blob: a_blob}} = Operations.attach(article, :image, "a", text(filename: "a.txt"))
+      {:ok, %{blob: p_blob}} = Operations.attach(profile, :image, "p", text(filename: "p.txt"))
+
+      urls =
+        Attachment
+        |> Ash.Query.filter(blob_id in ^[a_blob.id, p_blob.id])
+        |> Ash.read!(load: :url)
+        |> Map.new(&{&1.record_type, &1.url})
+
+      assert urls == %{
+               "article" => "http://test.local/article/#{a_blob.key}",
+               "profile" => "http://test.local/profile/#{p_blob.key}"
+             }
     end
 
     test "purging one host's file leaves the other's", %{article: article, profile: profile} do
@@ -202,25 +258,43 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
       assert post.cover_image_url == nil
 
       other = Ash.load!(other, [:cover_image_url, cover_image: :blob])
-      assert other.cover_image.record_type == "Elixir.AshStorage.Test.NoHeadPost"
+      assert other.cover_image.record_type == "no_head_post"
       assert other.cover_image.blob.id == blob.id
       assert is_binary(other.cover_image_url)
     end
   end
 
-  describe "rows stored under another record_type" do
+  describe "rows stored under another record_type or name" do
     test "are not loaded", %{article: article} do
       {:ok, %{blob: blob}} = Operations.attach(article, :image, "a", text(filename: "a.txt"))
-      [attachment] = Ash.read!(PolymorphicAttachment |> Ash.Query.filter(blob_id == ^blob.id))
+      [attachment] = Ash.read!(Attachment |> Ash.Query.filter(blob_id == ^blob.id))
 
-      stale = Ash.Seed.update!(attachment, %{record_type: "Elixir.MyApp.RenamedArticle"})
+      stale = Ash.Seed.update!(attachment, %{record_type: "renamed_article"})
 
       loaded = Ash.load!(article, [:image, :image_url])
       assert loaded.image == nil
       assert loaded.image_url == nil
 
-      Ash.Seed.update!(stale, %{record_type: AshStorage.Info.record_type(Article)})
+      Ash.Seed.update!(stale, %{record_type: "article"})
       assert Ash.load!(article, :image).image.id == attachment.id
+    end
+
+    test "have no url when read from the attachment resource", %{article: article} do
+      {:ok, %{blob: blob}} = Operations.attach(article, :image, "a", text(filename: "a.txt"))
+      [attachment] = Ash.read!(Attachment |> Ash.Query.filter(blob_id == ^blob.id))
+      Ash.Seed.update!(attachment, %{record_type: "renamed_article"})
+
+      assert [%{url: nil}] =
+               Attachment |> Ash.Query.filter(blob_id == ^blob.id) |> Ash.read!(load: :url)
+    end
+
+    test "under a name the host does not declare have no url", %{article: article} do
+      {:ok, %{blob: blob}} = Operations.attach(article, :image, "a", text(filename: "a.txt"))
+      [attachment] = Ash.read!(Attachment |> Ash.Query.filter(blob_id == ^blob.id))
+      Ash.Seed.update!(attachment, %{name: "removed_attachment"})
+
+      assert [%{url: nil}] =
+               Attachment |> Ash.Query.filter(blob_id == ^blob.id) |> Ash.read!(load: :url)
     end
   end
 end
