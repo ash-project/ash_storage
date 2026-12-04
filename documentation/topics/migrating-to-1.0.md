@@ -776,3 +776,47 @@ end
 Use filter policies rather than checks that cannot be turned into a filter
 where a reader should get `nil` instead of an error. See
 [Authorization and multitenancy](authorization.md#reads).
+
+## Destroying a record no longer depends on the attachment's foreign key rule
+
+What changed: a host record's `dependent: :purge` and `dependent: :detach`
+attachments are now removed before the record is deleted, in the same
+transaction. Before, they were removed after it. On Postgres that order made
+the destroy depend on the `ON DELETE` rule of the attachment's foreign key to
+its owner:
+
+| Owner foreign key | Before | Now |
+|---|---|---|
+| `NO ACTION` (what a generated migration has by default), `RESTRICT` | the destroy fails: "would leave records behind" | the destroy succeeds |
+| `CASCADE` | the destroy fails: "Attempted to update stale record" | the destroy succeeds |
+| `SET NULL` | the destroy succeeds | the destroy succeeds |
+
+A destroy that fails still removes nothing: the rows come back with the
+rollback, and files are deleted only after the transaction, when it
+succeeded. An asynchronous purge marks the blob and enqueues its job in the
+same transaction, so a rollback takes both with it.
+
+With `dependent: false` AshStorage removes nothing, and the foreign key rule
+decides, as before:
+
+| Owner foreign key | Destroying a record with a `dependent: false` attachment |
+|---|---|
+| `NO ACTION`, `RESTRICT` | fails while the attachment row exists |
+| `CASCADE` | removes the attachment row; the blob and its file stay |
+| `SET NULL` | keeps the attachment row without an owner; the blob and its file stay |
+
+On a data layer without transactions, such as ETS, a destroy that fails after
+the attachments were removed now leaves the record without them. With
+`dependent: :purge` the blob row is gone too, while its file stays in the
+service with no row pointing at it, since files are deleted only when the
+destroy succeeds. Before, the opposite could happen: the record gone and its
+attachments left.
+
+Who this affects: applications on Postgres whose attachment resource has
+`belongs_to_resource` and an owner foreign key other than `SET NULL`; their
+destroys failed before.
+
+What to do: nothing. A `references` block that sets `on_delete: :nilify` on
+the attachment's owner reference only to make destroys work is no longer
+needed. For `dependent: false` attachments, pick the rule that matches what
+should happen to their rows.
