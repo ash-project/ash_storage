@@ -42,7 +42,7 @@ defmodule AshStorage.ChecksumVerificationTest do
                  content_type: "text/plain"
                )
 
-      assert blob.checksum == encoded_md5("hello world")
+      assert blob.checksum == stored_md5("hello world")
       assert {:ok, "hello world"} = AshStorage.Service.Test.download(blob.key, [])
     end
   end
@@ -63,7 +63,7 @@ defmodule AshStorage.ChecksumVerificationTest do
       post = Ash.load!(post, cover_image: :blob)
       blob = post.cover_image.blob
 
-      assert blob.checksum == encoded_md5("from disk")
+      assert blob.checksum == stored_md5("from disk")
       assert {:ok, "from disk"} = AshStorage.Service.Test.download(blob.key, [])
     end
   end
@@ -122,7 +122,7 @@ defmodule AshStorage.ChecksumVerificationTest do
           filename: "f.txt"
         )
 
-      assert blob.checksum in [nil, ""]
+      assert blob.checksum == nil
 
       :ok = AshStorage.Service.Test.upload(blob.key, data, AshStorage.Service.Context.new([]))
 
@@ -137,7 +137,7 @@ defmodule AshStorage.ChecksumVerificationTest do
                |> Ash.update()
 
       reloaded = Ash.get!(AshStorage.Test.Blob, blob.id)
-      assert reloaded.checksum == encoded_md5(data)
+      assert reloaded.checksum == stored_md5(data)
     end
   end
 
@@ -219,10 +219,13 @@ defmodule AshStorage.ChecksumVerificationTest do
       variant = Enum.find(blob.variants, &(&1.variant_name == "eager_uppercase"))
 
       assert variant
-      assert variant.checksum == encoded_md5("HELLO WORLD")
+      assert variant.checksum == stored_md5("HELLO WORLD")
       assert {:ok, "HELLO WORLD"} = AshStorage.Service.Test.download(variant.key, [])
     end
   end
 
   defp encoded_md5(data), do: data |> :erlang.md5() |> Base.encode64()
+
+  # how the blob stores it: tagged with its algorithm
+  defp stored_md5(data), do: "md5:" <> encoded_md5(data)
 end

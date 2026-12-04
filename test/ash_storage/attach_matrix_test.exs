@@ -45,8 +45,11 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert blob.filename == "plain.txt"
           assert attachment.blob_id == blob.id
-          # a direct upload's blob is confirmed by the attach
-          assert Ash.get!(m.blob, blob.id, m.rows).state == :stored
+          # a direct upload's blob is confirmed by the attach, and every
+          # checksum is stored with its algorithm
+          stored = Ash.get!(m.blob, blob.id, m.rows)
+          assert stored.state == :stored
+          assert stored.checksum == "md5:" <> (:erlang.md5("hello") |> Base.encode64())
           assert {:ok, "hello"} = Store.download(blob.key, [])
           assert Ash.load!(record, [plain: :blob], m.inspect).plain.blob.id == blob.id
         end)
@@ -107,6 +110,7 @@ defmodule AshStorage.AttachMatrixTest do
           assert [variant] = Ash.load!(blob, :variants, m.rows).variants
           assert variant.variant_name == "upper"
           assert variant.state == :stored
+          assert "md5:" <> _ = variant.checksum
           assert {:ok, "SHOUT"} = Store.download(variant.key, [])
 
           assert {:ok, %{blob: binary}} =

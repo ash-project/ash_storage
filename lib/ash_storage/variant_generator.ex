@@ -107,7 +107,7 @@ defmodule AshStorage.VariantGenerator do
          service_mod,
          ctx
        ) do
-    checksum = :crypto.hash(:md5, variant_data) |> Base.encode64()
+    checksum = AshStorage.Checksum.compute(:md5, variant_data)
     byte_size = byte_size(variant_data)
 
     variant_content_type =
@@ -127,7 +127,7 @@ defmodule AshStorage.VariantGenerator do
     # header) silently lose them for variants specifically.
     ctx =
       ctx
-      |> Context.put_expected_md5(checksum)
+      |> Context.put_expected_md5(AshStorage.Checksum.md5(checksum))
       |> Context.put_blob_metadata(content_type: variant_content_type, filename: variant_filename)
 
     with {:ok, key} <- AshStorage.resolve_variant_key(source_blob.key),

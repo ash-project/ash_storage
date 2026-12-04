@@ -4,7 +4,7 @@ defmodule AshStorage.Pipeline.SourceTest do
   alias AshStorage.Pipeline.Source
 
   @content "hello\nworld\n"
-  @md5 Base.encode64(:crypto.hash(:md5, @content))
+  @md5 "md5:" <> Base.encode64(:crypto.hash(:md5, @content))
 
   setup do
     path =

@@ -37,7 +37,9 @@ defmodule AshStorage.BlobResource do
   your code loads, but not in API layers, filters from outside, or the input
   of any action:
   - `key` (string, required) - unique storage key
-  - `checksum` (string) - base64-encoded MD5 (nil for pending direct uploads)
+  - `checksum` (string) - the algorithm and the base64 digest, as
+    `"md5:<base64>"`; a value without a tag, written before the tag, is an
+    MD5 (nil when unknown)
   - `service_name` (atom, required)
   - `service_opts` (map, default `%{}`) - persisted service options for async operations
   - `analyzers` (map, default `%{}`) - each analyzer's status

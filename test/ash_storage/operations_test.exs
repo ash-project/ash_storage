@@ -24,7 +24,7 @@ defmodule AshStorage.OperationsTest do
       assert blob.filename == "hello.txt"
       assert blob.content_type == "text/plain"
       assert blob.byte_size == 11
-      assert blob.checksum == Base.encode64(:crypto.hash(:md5, "hello world"))
+      assert blob.checksum == "md5:" <> Base.encode64(:crypto.hash(:md5, "hello world"))
       assert blob.service_name == AshStorage.Service.Test
 
       assert attachment.name == "cover_image"
