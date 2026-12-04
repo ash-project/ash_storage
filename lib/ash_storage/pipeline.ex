@@ -6,7 +6,7 @@ defmodule AshStorage.Pipeline do
   require Ash.Query
 
   alias AshStorage.Info
-  alias AshStorage.Pipeline.{Analysis, Owner, Purge, Scope, Source, Target}
+  alias AshStorage.Pipeline.{Analysis, Owner, Purge, Rows, Scope, Source, Target}
   alias AshStorage.Service.Context
 
   @doc "Resolves an attachment of `resource` by name."
@@ -73,10 +73,10 @@ defmodule AshStorage.Pipeline do
              extra_attrs
            ),
          {:ok, blob} <-
-           Ash.create(
+           Rows.create_blob(
              target.blob_resource,
              attrs,
-             Scope.to_opts(scope, action: :create_blob)
+             Scope.to_opts(scope)
            ) do
       {:ok, blob, :stored}
     end
@@ -156,10 +156,12 @@ defmodule AshStorage.Pipeline do
         {:ok, blob}
 
       nil ->
-        blob
-        |> Ash.Changeset.for_update(:update_blob, %{}, Scope.to_opts(scope))
-        |> Ash.Changeset.force_change_attribute(:checksum, service_md5)
-        |> Ash.update(Scope.to_opts(scope))
+        Rows.update_blob(
+          blob,
+          :update_blob,
+          %{checksum: service_md5},
+          Scope.to_opts(scope)
+        )
 
       _ when is_nil(service_md5) ->
         {:error, :checksum_unverifiable}
@@ -272,13 +274,14 @@ defmodule AshStorage.Pipeline do
              }}
           end)
 
-        Ash.update(
+        Rows.update_blob(
           blob,
+          :update_blob,
           %{
             metadata: Map.put(blob.metadata || %{}, "__pending_variants__", pending),
             pending_variants: true
           },
-          Scope.to_opts(scope, action: :update_blob)
+          Scope.to_opts(scope)
         )
     end
   end
@@ -419,10 +422,10 @@ defmodule AshStorage.Pipeline do
   defp insert_attachment(record, blob, %Target{} = target, %Scope{} = scope) do
     params = Map.new(Owner.keys(target, record) ++ [blob_id: blob.id])
 
-    Ash.create(
+    Rows.create_attachment(
       target.attachment_resource,
       params,
-      Scope.to_opts(scope, action: :create_attachment)
+      Scope.to_opts(scope)
     )
   end
 end

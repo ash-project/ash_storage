@@ -1,0 +1,108 @@
+defmodule AshStorage.Pipeline.Rows do
+  @moduledoc false
+  # The one place that writes the attributes of blob and attachment rows.
+  # Those attributes are not writable, and the generated actions accept
+  # nothing, so no action of the user's and no API layer can set them; the
+  # library sets them on the changeset with `force_change_attributes/2` and
+  # runs the generated action.
+  #
+  # `opts` are the options of `Scope.to_opts/2`.
+
+  @changeset_opts [:actor, :tenant, :authorize?, :tracer, :context]
+
+  # What a new blob row may be given. A service's extra attributes from
+  # `upload/3` are merged into it, so they are held to the same list: a
+  # service cannot, say, mark a new blob for purge.
+  @blob_attributes [
+    :key,
+    :filename,
+    :content_type,
+    :byte_size,
+    :checksum,
+    :service_name,
+    :service_opts,
+    :metadata,
+    :analyzers
+  ]
+
+  # A variant's row takes the same, but no analyzers, and names its source
+  @variant_attributes List.delete(@blob_attributes, :analyzers) ++
+                        [:variant_of_blob_id, :variant_name, :variant_digest]
+
+  # What an update of a blob may change. The rest is set when the row is
+  # created and stays.
+  @updatable [
+    :metadata,
+    :analyzers,
+    :pending_analyzers,
+    :pending_variants,
+    :pending_purge,
+    :checksum
+  ]
+
+  @doc """
+  Creates a blob row with `attrs`: the stored file's attributes, and any
+  extra attributes its service returned from `upload/3`.
+  """
+  @spec create_blob(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def create_blob(blob_resource, attrs, opts) do
+    with :ok <- check_new_blob(attrs, @blob_attributes) do
+      create(blob_resource, :create_blob, attrs, opts)
+    end
+  end
+
+  @doc "Creates the blob row of a variant."
+  @spec create_variant(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def create_variant(blob_resource, attrs, opts) do
+    with :ok <- check_new_blob(attrs, @variant_attributes) do
+      create(blob_resource, :create_variant, attrs, opts)
+    end
+  end
+
+  defp check_new_blob(attrs, allowed) do
+    case Map.keys(attrs) -- allowed do
+      [] ->
+        :ok
+
+      other ->
+        {:error,
+         "#{inspect(attrs[:service_name])} returned attributes from upload/3 that a new " <>
+           "blob does not take: #{Enum.map_join(other, ", ", &inspect/1)}. It may return " <>
+           Enum.map_join(allowed, ", ", &inspect/1) <> "."}
+    end
+  end
+
+  @doc "Creates an attachment row that links a blob to its owner."
+  @spec create_attachment(Ash.Resource.t(), map(), keyword()) ::
+          {:ok, struct()} | {:error, term()}
+  def create_attachment(attachment_resource, attrs, opts) do
+    create(attachment_resource, :create_attachment, attrs, opts)
+  end
+
+  @doc """
+  Updates `blob` through `action` with `attrs`, which may only name the
+  attributes the library changes after a blob is created.
+  """
+  @spec update_blob(struct(), atom(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def update_blob(blob, action, attrs, opts) do
+    case Map.keys(attrs) -- @updatable do
+      [] ->
+        blob
+        |> Ash.Changeset.for_update(action, %{}, Keyword.take(opts, @changeset_opts))
+        |> Ash.Changeset.force_change_attributes(attrs)
+        |> Ash.update(opts)
+
+      other ->
+        raise ArgumentError,
+              "a blob's #{Enum.map_join(other, ", ", &inspect/1)} is set when it is created " <>
+                "and not updated"
+    end
+  end
+
+  defp create(resource, action, attrs, opts) do
+    resource
+    |> Ash.Changeset.for_create(action, %{}, Keyword.take(opts, @changeset_opts))
+    |> Ash.Changeset.force_change_attributes(attrs)
+    |> Ash.create(opts)
+  end
+end

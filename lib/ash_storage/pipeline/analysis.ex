@@ -7,7 +7,7 @@ defmodule AshStorage.Pipeline.Analysis do
 
   require Logger
 
-  alias AshStorage.Pipeline.{Owner, Scope, Source, Target}
+  alias AshStorage.Pipeline.{Owner, Rows, Scope, Source, Target}
 
   @max_error_length 500
 
@@ -30,7 +30,7 @@ defmodule AshStorage.Pipeline.Analysis do
             do: %{analyzers: entries, pending_analyzers: true},
             else: %{analyzers: entries}
 
-        Ash.update(blob, params, Scope.to_opts(scope, action: :update_blob))
+        Rows.update_blob(blob, :update_blob, params, Scope.to_opts(scope))
     end
   end
 
@@ -204,7 +204,7 @@ defmodule AshStorage.Pipeline.Analysis do
             else: {key, entry}
         end)
 
-      Ash.update(blob, %{analyzers: analyzers}, Scope.to_opts(scope, action: :update_blob))
+      Rows.update_blob(blob, :update_blob, %{analyzers: analyzers}, Scope.to_opts(scope))
     else
       {:ok, blob}
     end

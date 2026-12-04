@@ -50,6 +50,17 @@ Analyzer results are stored across two blob fields:
 - `blob.analyzers` tracks the status of each analyzer
 - `blob.metadata` holds the merged result data from all analyzers
 
+`metadata` is public. `analyzers` is private: it is on the blob records your
+code loads, as below, but an API layer over the blob resource does not show it
+and no action accepts it. To expose the status on purpose, add a calculation to
+the blob resource:
+
+```elixir
+calculations do
+  calculate :analysis, :map, expr(analyzers), public?: true
+end
+```
+
 ```elixir
 post = Ash.load!(post, cover_image: :blob)
 

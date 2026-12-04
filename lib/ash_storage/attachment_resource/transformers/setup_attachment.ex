@@ -18,6 +18,9 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
   # The actions this transformer generates
   @generated_actions [:create_attachment, :read_attachments, :destroy_attachment]
 
+  @doc false
+  def generated_actions, do: @generated_actions
+
   def transform(dsl_state) do
     blob_resource =
       Spark.Dsl.Extension.get_opt(dsl_state, [:attachment], :blob_resource)
@@ -32,7 +35,7 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
       |> add_attributes(belongs_to_resources)
       |> add_relationships(blob_resource, belongs_to_resources)
       |> add_calculations(belongs_to_resources, hosts)
-      |> add_actions(belongs_to_resources)
+      |> add_actions()
     end
   end
 
@@ -89,14 +92,14 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
 
   defp add_attributes(dsl_state, belongs_to_resources) do
     base_attrs = [
-      {:name, :string, allow_nil?: false, public?: true, writable?: true}
+      {:name, :string, allow_nil?: false, public?: true, writable?: false}
     ]
 
     polymorphic_attrs =
       if belongs_to_resources == [] do
         [
-          {:record_type, :string, allow_nil?: false, public?: true, writable?: true},
-          {:record_id, :string, allow_nil?: false, public?: true, writable?: true}
+          {:record_type, :string, allow_nil?: false, public?: false, writable?: false},
+          {:record_id, :string, allow_nil?: false, public?: false, writable?: false}
         ]
       else
         []
@@ -117,7 +120,8 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
              blob_resource,
              allow_nil?: false,
              public?: true,
-             attribute_writable?: true,
+             attribute_public?: false,
+             attribute_writable?: false,
              read_action: :read_blobs
            ) do
       Enum.reduce(belongs_to_resources, {:ok, dsl_state}, fn %{
@@ -131,11 +135,17 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
             [
               allow_nil?: true,
               public?: true,
-              attribute_writable?: true,
+              attribute_public?: false,
+              attribute_writable?: false,
               attribute_type: attribute_type
             ]
           else
-            [allow_nil?: true, public?: true, attribute_writable?: true]
+            [
+              allow_nil?: true,
+              public?: true,
+              attribute_public?: false,
+              attribute_writable?: false
+            ]
           end
 
         Ash.Resource.Builder.add_relationship(dsl_state, :belongs_to, name, resource, opts)
@@ -168,18 +178,11 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
 
   defp add_calculations({:error, error}, _, _), do: {:error, error}
 
-  # sobelow_skip ["DOS.BinToAtom"]
-  defp add_actions({:ok, dsl_state}, belongs_to_resources) do
-    accept =
-      if belongs_to_resources == [] do
-        [:name, :record_type, :record_id, :blob_id]
-      else
-        belongs_to_attrs = Enum.map(belongs_to_resources, &:"#{&1.name}_id")
-        [:name, :blob_id] ++ belongs_to_attrs
-      end
-
+  # The create accepts nothing: `AshStorage.Pipeline.Rows` sets the row's
+  # attributes, none of which is writable
+  defp add_actions({:ok, dsl_state}) do
     with {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :create, :create_attachment, accept: accept),
+           Ash.Resource.Builder.add_action(dsl_state, :create, :create_attachment, accept: []),
          {:ok, dsl_state} <-
            Ash.Resource.Builder.add_action(dsl_state, :read, :read_attachments),
          {:ok, dsl_state} <-
@@ -190,5 +193,5 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     end
   end
 
-  defp add_actions({:error, error}, _), do: {:error, error}
+  defp add_actions({:error, error}), do: {:error, error}
 end

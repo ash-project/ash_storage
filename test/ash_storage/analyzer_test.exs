@@ -147,11 +147,9 @@ defmodule AshStorage.AnalyzerTest do
       key = to_string(AshStorage.Test.TestAnalyzer)
 
       blob =
-        Ash.update!(
-          blob,
-          %{analyzers: %{key => %{"status" => "error", "error" => ":earlier", "opts" => %{}}}},
-          action: :update_blob
-        )
+        Ash.Seed.update!(blob, %{
+          analyzers: %{key => %{"status" => "error", "error" => ":earlier", "opts" => %{}}}
+        })
 
       assert {:ok, blob} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
       assert blob.analyzers[key] == %{"status" => "complete", "opts" => %{}}

@@ -1033,3 +1033,58 @@ Who this affects: hosts that declare one of those names, and code that reads
 the metadata keys of the host actions directly.
 
 What to do: rename what the error names, and read the new metadata keys.
+
+## Blob and attachment attributes are private
+
+This affects API layers over blob or attachment resources, and actions of
+yours that accept their attributes.
+
+What changed: before, every attribute AshStorage generated was public and
+writable, including `key`, `service_name`, `service_opts` and the
+`pending_*` flags, so an API layer exposed them and any action with a default
+accept list could change them. Now:
+
+| Resource | Public, writable | Public, not writable | Private, not writable |
+|---|---|---|---|
+| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `analyzers`, `pending_purge`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest` |
+| Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys |
+
+Relationships stay public. The generated actions accept no input; the library
+sets the attributes itself. `metadata` is public and writable, and still holds
+the library's `"__pending_variants__"` entry while `generate: :oban` variants
+wait for their job, so an action of yours that accepts `metadata` should merge
+into it, not replace it.
+
+- A JSON:API or GraphQL layer over a blob resource shows only `id`,
+  `filename`, `metadata`, `content_type`, `byte_size`, the relationships and
+  any calculations of yours, and filters and sorts from its clients can use
+  only those. Over an attachment resource it shows `id`, `name` and the
+  relationships.
+- Private attributes are still on the records your code loads, and your code
+  can still filter on them with `Ash.Query.filter/2`. `blob.analyzers` holds
+  each analyzer's status as before.
+- An action of yours that accepts a now non-writable attribute, such as
+  `accept [:key]`, is reported when the resource compiles:
+
+  ```text
+  actions -> rekey -> accept:
+    Cannot accept `[:key]` because they are not writable
+  ```
+
+  It is a warning, which fails a build with `--warnings-as-errors`, and the
+  action refuses that input. With `default_accept :*`, an action of yours on
+  a blob resource accepts `filename` and `metadata`, and on an attachment
+  resource nothing.
+
+Who this affects: applications with an API layer over the blob or attachment
+resource, and applications whose actions accept or change those attributes.
+
+What to do: remove the internal attributes from your actions' `accept`
+lists. To show a private value through an API on purpose, add a calculation,
+for example the analyzers' status:
+
+```elixir
+calculations do
+  calculate :analysis, :map, expr(analyzers), public?: true
+end
+```

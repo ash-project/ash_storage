@@ -383,14 +383,9 @@ defmodule AshStorage.AnalyzerWriteBackTest do
 
       # the analyzer returns a word count only when asked to
       blob =
-        Ash.update!(
-          blob,
-          %{
-            analyzers:
-              put_in(blob.analyzers, [@analyzer, "opts"], %{"include_word_count" => true})
-          },
-          action: :update_blob
-        )
+        Ash.Seed.update!(blob, %{
+          analyzers: put_in(blob.analyzers, [@analyzer, "opts"], %{"include_word_count" => true})
+        })
 
       log =
         capture_log(fn ->

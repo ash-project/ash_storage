@@ -18,6 +18,9 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     :purge_blob
   ]
 
+  @doc false
+  def generated_actions, do: @generated_actions
+
   # The generated actions AshOban triggers run
   @trigger_actions [
     :run_pending_analyzers,
@@ -53,26 +56,30 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     end
   end
 
+  # What a reader may see and an action of the user's may change. The rest is
+  # the library's bookkeeping: private, so API layers do not expose it, and set
+  # only by `AshStorage.Pipeline.Rows`.
   defp add_attributes(dsl_state) do
+    public = [public?: true, writable?: true]
+    read_only = [public?: true, writable?: false]
+    internal = [public?: false, writable?: false]
+
     attrs = [
-      {:key, :string, allow_nil?: false, public?: true, writable?: true},
-      {:filename, :string, allow_nil?: false, public?: true, writable?: true},
-      {:content_type, :string, allow_nil?: true, public?: true, writable?: true},
-      {:byte_size, :integer, allow_nil?: true, public?: true, writable?: true},
-      {:checksum, :string, allow_nil?: true, public?: true, writable?: true},
-      {:service_name, :atom, allow_nil?: false, public?: true, writable?: true},
-      {:service_opts, :map, allow_nil?: true, public?: true, writable?: true, default: %{}},
-      {:metadata, :map, allow_nil?: true, public?: true, writable?: true, default: %{}},
-      {:analyzers, :map, allow_nil?: true, public?: true, writable?: true, default: %{}},
-      {:pending_purge, :boolean,
-       allow_nil?: false, public?: true, writable?: true, default: false},
-      {:pending_analyzers, :boolean,
-       allow_nil?: false, public?: true, writable?: true, default: false},
-      {:pending_variants, :boolean,
-       allow_nil?: false, public?: true, writable?: true, default: false},
-      {:variant_of_blob_id, :uuid, allow_nil?: true, public?: true, writable?: true},
-      {:variant_name, :string, allow_nil?: true, public?: true, writable?: true},
-      {:variant_digest, :string, allow_nil?: true, public?: true, writable?: true}
+      {:key, :string, [allow_nil?: false] ++ internal},
+      {:filename, :string, [allow_nil?: false] ++ public},
+      {:content_type, :string, [allow_nil?: true] ++ read_only},
+      {:byte_size, :integer, [allow_nil?: true] ++ read_only},
+      {:checksum, :string, [allow_nil?: true] ++ internal},
+      {:service_name, :atom, [allow_nil?: false] ++ internal},
+      {:service_opts, :map, [allow_nil?: true, default: %{}] ++ internal},
+      {:metadata, :map, [allow_nil?: true, default: %{}] ++ public},
+      {:analyzers, :map, [allow_nil?: true, default: %{}] ++ internal},
+      {:pending_purge, :boolean, [allow_nil?: false, default: false] ++ internal},
+      {:pending_analyzers, :boolean, [allow_nil?: false, default: false] ++ internal},
+      {:pending_variants, :boolean, [allow_nil?: false, default: false] ++ internal},
+      {:variant_of_blob_id, :uuid, [allow_nil?: true] ++ internal},
+      {:variant_name, :string, [allow_nil?: true] ++ internal},
+      {:variant_digest, :string, [allow_nil?: true] ++ internal}
     ]
 
     Enum.reduce(attrs, {:ok, dsl_state}, fn {name, type, opts}, {:ok, dsl_state} ->
@@ -124,19 +131,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
 
   defp add_actions({:ok, dsl_state}) do
     with {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :create, :create_blob,
-             accept: [
-               :key,
-               :filename,
-               :content_type,
-               :byte_size,
-               :checksum,
-               :service_name,
-               :service_opts,
-               :metadata,
-               :analyzers
-             ]
-           ),
+           Ash.Resource.Builder.add_action(dsl_state, :create, :create_blob, accept: []),
          # keyset pagination for the AshOban triggers that read through it
          {:ok, pagination} <-
            Ash.Resource.Builder.build_pagination(keyset?: true, required?: false),
@@ -148,12 +143,12 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
            ),
          {:ok, dsl_state} <-
            Ash.Resource.Builder.add_action(dsl_state, :update, :update_blob,
-             accept: [:metadata, :analyzers, :pending_analyzers, :pending_variants],
+             accept: [],
              atomic_upgrade_with: :read_blobs
            ),
          {:ok, dsl_state} <-
            Ash.Resource.Builder.add_action(dsl_state, :update, :mark_for_purge,
-             accept: [:pending_purge],
+             accept: [],
              atomic_upgrade_with: :read_blobs
            ),
          {:ok, dsl_state} <- add_complete_analysis_action(dsl_state),
@@ -201,21 +196,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   end
 
   defp add_create_variant_action(dsl_state) do
-    Ash.Resource.Builder.add_action(dsl_state, :create, :create_variant,
-      accept: [
-        :key,
-        :filename,
-        :content_type,
-        :byte_size,
-        :checksum,
-        :service_name,
-        :service_opts,
-        :metadata,
-        :variant_of_blob_id,
-        :variant_name,
-        :variant_digest
-      ]
-    )
+    Ash.Resource.Builder.add_action(dsl_state, :create, :create_variant, accept: [])
   end
 
   defp add_run_pending_variants_action(dsl_state) do
