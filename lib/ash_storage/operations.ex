@@ -62,8 +62,8 @@ defmodule AshStorage.Operations do
       {:ok, record} ->
         {:ok,
          %{
-           blob: record.__metadata__[:blob],
-           attachment: record.__metadata__[:attachment],
+           blob: metadata(record, attachment_name, "blob"),
+           attachment: metadata(record, attachment_name, "attachment"),
            record: record
          }}
 
@@ -172,7 +172,7 @@ defmodule AshStorage.Operations do
 
     case Ash.update(record, args, action_opts) do
       {:ok, record} ->
-        {:ok, record.__metadata__[:detached_attachments] || []}
+        {:ok, metadata(record, attachment_name, "detached") || []}
 
       {:error, error} ->
         {:error, error}
@@ -201,7 +201,7 @@ defmodule AshStorage.Operations do
 
     case Ash.update(record, args, action_opts) do
       {:ok, record} ->
-        {:ok, record.__metadata__[:detached_attachments] || []}
+        {:ok, metadata(record, attachment_name, "detached") || []}
 
       {:error, error} ->
         {:error, error}
@@ -237,11 +237,17 @@ defmodule AshStorage.Operations do
 
     case Ash.update(record, args, action_opts) do
       {:ok, record} ->
-        {:ok, record.__metadata__[:purged_attachments] || []}
+        {:ok, metadata(record, attachment_name, "purged") || []}
 
       {:error, error} ->
         {:error, error}
     end
+  end
+
+  # What a host action put in the record's metadata under the attachment's
+  # name. The action has run, so its change has made the key.
+  defp metadata(record, attachment_name, suffix) do
+    record.__metadata__[String.to_existing_atom("#{attachment_name}_#{suffix}")]
   end
 
   @doc """

@@ -1003,3 +1003,33 @@ the trigger for them.
 What to do: add the trigger or the `where` the error shows, or rename a
 trigger that runs one of these actions under another name. For the purge, keep a trigger named
 `:purge_blob` to purge in a job, or have none to purge at once.
+
+## Names generated on a host are reserved
+
+This affects host resources, and code that reads the metadata of the host
+actions.
+
+What changed:
+
+- The names AshStorage generates on a host for an attachment
+  (`attach_<name>`, `detach_<name>`, `purge_<name>`, the relationship
+  `<name>`, the URL calculations) and `:write_analyzer_attributes` are
+  reserved. A host that declares one of them gets an error that names the
+  attachment, instead of Ash's error about duplicate names:
+
+  ```text
+  MyApp.Post declares the action `:attach_cover_image`, which AshStorage generates for the attachment `:cover_image`. Rename the action or the attachment.
+  ```
+
+- The host actions put their results in the record's metadata under the
+  attachment's name, like `attach_file/2` and `attach_blob/2`:
+  `attach_<name>` sets `:<name>_blob` and `:<name>_attachment` (before
+  `:blob` and `:attachment`), `detach_<name>` sets `:<name>_detached` (before
+  `:detached_attachments`), and `purge_<name>` sets `:<name>_purged` (before
+  `:purged_attachments`). `AshStorage.Operations` returns what it returned
+  before.
+
+Who this affects: hosts that declare one of those names, and code that reads
+the metadata keys of the host actions directly.
+
+What to do: rename what the error names, and read the new metadata keys.

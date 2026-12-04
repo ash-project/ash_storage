@@ -440,16 +440,11 @@ defmodule AshStorage.AttachMatrixPgTest do
       end
 
     with {:ok, record} <- Ash.update(changeset) do
-      {blob_key, attachment_key} =
-        if entry == :action,
-          do: {:blob, :attachment},
-          else: {:"#{name}_blob", :"#{name}_attachment"}
-
       {:ok,
        %{
          record: record,
-         blob: record.__metadata__[blob_key],
-         attachment: record.__metadata__[attachment_key]
+         blob: record.__metadata__[:"#{name}_blob"],
+         attachment: record.__metadata__[:"#{name}_attachment"]
        }}
     end
   end

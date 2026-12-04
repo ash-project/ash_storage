@@ -23,6 +23,7 @@ defmodule AshStorage.Transformers.SetupStorage do
     attachment_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :attachment_resource)
 
     with :ok <- check_oban_triggers(dsl_state, attachments),
+         :ok <- check_reserved_names(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource) do
       dsl_state
@@ -126,6 +127,95 @@ defmodule AshStorage.Transformers.SetupStorage do
 
   defp entity(%{type: :one}), do: :has_one_attached
   defp entity(%{type: :many}), do: :has_many_attached
+
+  # The names this transformer adds to a host, per attachment. A name the
+  # resource already uses would otherwise fail with Ash's error about duplicate
+  # names, which does not say where the second one comes from.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp reserved_names(attachment_def) do
+    name = attachment_def.name
+    url = if attachment_def.type == :many, do: "urls", else: "url"
+
+    fields =
+      [name, :"#{name}_#{url}"] ++
+        Enum.map(attachment_def.variants || [], &:"#{name}_#{&1.name}_#{url}")
+
+    actions = [:"attach_#{name}", :"detach_#{name}", :"purge_#{name}"]
+
+    Enum.map(fields, &{:field, &1, name}) ++ Enum.map(actions, &{:action, &1, name})
+  end
+
+  defp check_reserved_names(dsl_state, attachments) do
+    module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+
+    actions =
+      dsl_state
+      |> Spark.Dsl.Transformer.get_entities([:actions])
+      |> Map.new(&{&1.name, {"action", :actions}})
+
+    fields =
+      [
+        {[:attributes], "attribute"},
+        {[:relationships], "relationship"},
+        {[:calculations], "calculation"},
+        {[:aggregates], "aggregate"}
+      ]
+      |> Enum.flat_map(fn {path, kind} ->
+        dsl_state
+        |> Spark.Dsl.Transformer.get_entities(path)
+        |> Enum.map(&{&1.name, {kind, hd(path)}})
+      end)
+      |> Map.new()
+
+    write_back =
+      if Enum.any?(attachments, &write_back?/1),
+        do: [{:action, :write_analyzer_attributes, nil}],
+        else: []
+
+    attachments
+    |> Enum.flat_map(&reserved_names/1)
+    |> Kernel.++(write_back)
+    |> Enum.find_value(:ok, fn {type, name, attachment} ->
+      declared = if type == :action, do: actions, else: fields
+
+      case Map.fetch(declared, name) do
+        {:ok, {kind, section}} -> clash(module, section, kind, name, attachment)
+        :error -> nil
+      end
+    end)
+  end
+
+  defp write_back?(attachment_def) do
+    attachment_def.analyzers
+    |> List.wrap()
+    |> AshStorage.AttachmentDefinition.normalize_analyzers()
+    |> Enum.any?(fn {_module, _analyze, _opts, write_attributes} -> write_attributes != [] end)
+  end
+
+  defp clash(module, section, kind, name, nil) do
+    {:error,
+     Spark.Error.DslError.exception(
+       module: module,
+       path: [section, name],
+       message: """
+       #{inspect(module)} declares the #{kind} `#{inspect(name)}`. AshStorage adds an action of \
+       that name for the analyzers that write to the resource (`write_attributes`). Rename \
+       the #{kind}.
+       """
+     )}
+  end
+
+  defp clash(module, section, kind, name, attachment) do
+    {:error,
+     Spark.Error.DslError.exception(
+       module: module,
+       path: [section, name],
+       message: """
+       #{inspect(module)} declares the #{kind} `#{inspect(name)}`, which AshStorage generates \
+       for the attachment `#{inspect(attachment)}`. Rename the #{kind} or the attachment.
+       """
+     )}
+  end
 
   # Attachment rows hold one value that identifies their host record, so a host
   # needs exactly one primary key attribute
@@ -402,8 +492,7 @@ defmodule AshStorage.Transformers.SetupStorage do
   # change sets only the attributes the analyzers name, so the host's `:update`
   # action is not involved; the resource's global
   # changes and validations, and its policies, still apply. An action of the
-  # same name already on the resource is refused by Ash's check for unique
-  # action names.
+  # same name already on the resource is refused by `check_reserved_names/2`.
   defp add_write_back_action({:ok, dsl_state}, attachments) do
     attributes =
       attachments

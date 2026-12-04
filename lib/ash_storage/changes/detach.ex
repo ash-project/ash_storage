@@ -8,6 +8,7 @@ defmodule AshStorage.Changes.Detach do
   @impl true
   def init(opts), do: {:ok, opts}
 
+  # sobelow_skip ["DOS.BinToAtom"]
   @impl true
   def change(changeset, opts, context) do
     attachment_name = opts[:attachment_name]
@@ -21,7 +22,7 @@ defmodule AshStorage.Changes.Detach do
            {:ok, attachments} <- Pipeline.attachments(record, target, scope),
            {:ok, to_detach} <- Pipeline.select(attachments, target, blob_id, all?),
            {:ok, %{attachments: detached}} <- Pipeline.unlink(to_detach, :detach, target, scope) do
-        {:ok, Ash.Resource.put_metadata(record, :detached_attachments, detached)}
+        {:ok, Ash.Resource.put_metadata(record, :"#{attachment_name}_detached", detached)}
       end
     end)
   end

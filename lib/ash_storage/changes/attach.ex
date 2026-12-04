@@ -22,7 +22,10 @@ defmodule AshStorage.Changes.Attach do
       opts[:attachment_name],
       {:upload, Ash.Changeset.get_argument(changeset, :io), source_opts},
       argument: :io,
-      metadata_keys: {:blob, :attachment}
+      metadata_keys: metadata_keys(opts[:attachment_name])
     )
   end
+
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp metadata_keys(name), do: {:"#{name}_blob", :"#{name}_attachment"}
 end

@@ -424,7 +424,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
   end
 
   test "an application action named :write_analyzer_attributes is refused at compile time" do
-    assert_raise Spark.Error.DslError, ~r/Multiple actions .* `write_analyzer_attributes`/s, fn ->
+    assert_raise Spark.Error.DslError, ~r/AshStorage adds an action of that name/, fn ->
       Code.compile_string("""
       defmodule AshStorage.AnalyzerWriteBackTest.CollidingHost do
         use Ash.Resource,
