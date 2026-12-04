@@ -182,6 +182,154 @@ defmodule AshStorage.InternalActionsTest do
 
       assert error.path == [:oban, :triggers, :purge, :read_action]
     end
+
+    # A host that asks for a job its blob resource has no trigger for does not
+    # compile, and the error shows the trigger to add
+    test "a host with an :oban analyzer over a blob resource without AshOban does not compile" do
+      error =
+        oban_host_error(
+          :analyzer_post,
+          AshStorage.Test.Blob,
+          "has_one_attached :cover do\n analyzer AshStorage.Test.TestAnalyzer, analyze: :oban\n end"
+        )
+
+      assert error.path == [:storage, :has_one_attached, :cover]
+
+      assert error.message == """
+             AshStorage.InternalActionsTest.AnalyzerPost's attachment :cover runs the analyzer AshStorage.Test.TestAnalyzer with `analyze: :oban`, which needs a background job, but its blob resource AshStorage.Test.Blob has no AshOban trigger named `:run_pending_analyzers`. Add `AshOban` to the extensions of AshStorage.Test.Blob, and a trigger:
+
+                 oban do
+                   triggers do
+                     trigger :run_pending_analyzers do
+                       action :run_pending_analyzers
+                       read_action :read_blobs
+                       where expr(pending_analyzers == true)
+                       scheduler_module_name AshStorage.Test.Blob.RunPendingAnalyzersScheduler
+                       worker_module_name AshStorage.Test.Blob.RunPendingAnalyzersWorker
+                     end
+                   end
+                 end
+             """
+    end
+
+    test "a host with an :oban variant over a blob resource without that trigger does not compile" do
+      blob = Module.concat(__MODULE__, PurgeOnlyBlob)
+      compile_string(trigger_blob(blob, "read_action :read_blobs"))
+
+      error =
+        oban_host_error(
+          :variant_post,
+          blob,
+          "has_many_attached :docs do\n variant :upper, AshStorage.Test.UppercaseVariant, generate: :oban\n end"
+        )
+
+      assert error.path == [:storage, :has_many_attached, :docs]
+
+      assert error.message =~
+               "AshStorage.InternalActionsTest.VariantPost's attachment :docs runs the variant " <>
+                 ":upper with `generate: :oban`, which needs a background job, but its blob " <>
+                 "resource #{inspect(blob)} has no AshOban trigger named " <>
+                 "`:run_pending_variants`. Add one to #{inspect(blob)}:"
+
+      assert error.message =~ "trigger :run_pending_variants do"
+      assert error.message =~ "where expr(pending_variants == true)"
+    end
+
+    test "a host with an :oban analyzer whose trigger has another name does not compile" do
+      blob = Module.concat(__MODULE__, AnalyzeElsewhereBlob)
+
+      compile_string(
+        trigger_blob(blob, "read_action :read_blobs", "", {:analyze, :run_pending_analyzers})
+      )
+
+      error =
+        oban_host_error(
+          :renamed_post,
+          blob,
+          "has_one_attached :cover do\n analyzer AshStorage.Test.TestAnalyzer, analyze: :oban\n end"
+        )
+
+      assert error.path == [:storage, :has_one_attached, :cover]
+
+      assert error.message =~
+               "resource #{inspect(blob)} has no AshOban trigger named " <>
+                 "`:run_pending_analyzers`. Its trigger `:analyze` runs that action, but " <>
+                 "AshStorage enqueues the job on the trigger named `:run_pending_analyzers`. " <>
+                 "Rename it:"
+
+      assert error.message =~ "trigger :run_pending_analyzers do"
+    end
+
+    test "a trigger on a generated action under another name is not the library's" do
+      module = Module.concat(__MODULE__, TriggerElsewhere)
+      compile_string(trigger_blob(module, "read_action :read_blobs"))
+
+      assert AshStorage.Pipeline.Triggers.declared?(module, :purge_blob) == false
+    end
+  end
+
+  describe "an AshOban trigger named after a generated action" do
+    for name <- [:purge_blob, :run_pending_analyzers, :run_pending_variants] do
+      test "#{inspect(name)}, on another action, does not compile" do
+        name = unquote(name)
+        module = Module.concat(__MODULE__, Macro.camelize("misnamed_#{name}_blob"))
+
+        error =
+          assert_raise Spark.Error.DslError, fn ->
+            compile_string(
+              trigger_blob(module, "read_action :read_blobs", "update :touch", {name, :touch})
+            )
+          end
+
+        assert error.path == [:oban, :triggers, name]
+
+        assert error.message ==
+                 "The AshOban trigger `#{inspect(name)}` on #{inspect(module)} runs `:touch`. " <>
+                   "AshStorage enqueues its jobs on the triggers named `:purge_blob`, " <>
+                   "`:run_pending_analyzers` and `:run_pending_variants`, and each must run " <>
+                   "the action of its name. Set `action #{inspect(name)}` on this trigger, or " <>
+                   "give the trigger another name.\n"
+      end
+    end
+
+    test ":purge_blob without a where does not compile" do
+      module = Module.concat(__MODULE__, UnboundPurgeBlob)
+
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_string(
+            trigger_blob(module, "read_action :read_blobs", "", {:purge_blob, :purge_blob, ""})
+          )
+        end
+
+      assert error.path == [:oban, :triggers, :purge_blob]
+
+      assert error.message == """
+             The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
+
+                 where expr(pending_purge == true)
+             """
+    end
+
+    test "under another name, on :purge_blob without a where, compiles" do
+      module = Module.concat(__MODULE__, UnboundSweepBlob)
+
+      compile_string(
+        trigger_blob(module, "read_action :read_blobs", "", {:sweep, :purge_blob, ""})
+      )
+
+      assert %{name: :sweep, where: nil} = AshOban.Info.oban_trigger(module, :sweep)
+    end
+
+    test "on the action of its name compiles and is the library's" do
+      module = Module.concat(__MODULE__, TriggerNamed)
+
+      compile_string(
+        trigger_blob(module, "read_action :read_blobs", "", {:purge_blob, :purge_blob})
+      )
+
+      assert AshStorage.Pipeline.Triggers.declared?(module, :purge_blob)
+    end
   end
 
   describe "on resources that declare no read" do
@@ -237,6 +385,35 @@ defmodule AshStorage.InternalActionsTest do
 
       assert Ash.load!(attachment, [:url, :blob]).blob.filename == "a.txt"
       assert Ash.get!(Storage.Attachment, attachment.id).id == attachment.id
+    end
+  end
+
+  # Compiles a host over `blob` with `attachment` in its storage section, and
+  # returns the error its compile raises
+  defp oban_host_error(name, blob, attachment) do
+    module = Module.concat(__MODULE__, Macro.camelize("#{name}"))
+
+    assert_raise Spark.Error.DslError, fn ->
+      compile_string("""
+      defmodule #{inspect(module)} do
+        use Ash.Resource,
+          domain: AshStorage.Test.OpenDomain,
+          data_layer: Ash.DataLayer.Ets,
+          extensions: [AshStorage]
+
+        storage do
+          service({AshStorage.Service.Test, []})
+          blob_resource(#{inspect(blob)})
+          attachment_resource(AshStorage.InternalActionsTest.Storage.Attachment)
+
+          #{attachment}
+        end
+
+        attributes do
+          uuid_primary_key :id
+        end
+      end
+      """)
     end
   end
 
@@ -299,7 +476,13 @@ defmodule AshStorage.InternalActionsTest do
     end
   end
 
-  defp trigger_blob(module, read_action, actions \\ "") do
+  defp trigger_blob(module, read_action, actions \\ "", trigger \\ {:purge, :purge_blob}) do
+    {name, action, where} =
+      case trigger do
+        {name, action} -> {name, action, "where expr(pending_purge == true)"}
+        {name, action, where} -> {name, action, where}
+      end
+
     """
     defmodule #{inspect(module)} do
       use Ash.Resource,
@@ -316,10 +499,10 @@ defmodule AshStorage.InternalActionsTest do
 
       oban do
         triggers do
-          trigger :purge do
-            action :purge_blob
+          trigger #{inspect(name)} do
+            action #{inspect(action)}
             #{read_action}
-            where expr(pending_purge == true)
+            #{where}
             scheduler_module_name #{inspect(module)}.Scheduler
             worker_module_name #{inspect(module)}.Worker
           end

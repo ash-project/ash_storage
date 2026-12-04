@@ -48,13 +48,12 @@ defmodule AshStorage.Changes.HandleDependentAttachments do
     {:ok, change(changeset, opts, context)}
   end
 
+  # The purge is left to a job when the blob resource has an AshOban trigger
+  # named `:purge_blob`
   defp async_purge?(resource) do
-    blob_resource = AshStorage.Info.storage_blob_resource!(resource)
-
-    Code.ensure_loaded?(AshOban) &&
-      Spark.Dsl.Extension.get_persisted(blob_resource, :extensions)
-      |> List.wrap()
-      |> Enum.member?(AshOban)
+    resource
+    |> AshStorage.Info.storage_blob_resource!()
+    |> AshStorage.Pipeline.Triggers.declared?(:purge_blob)
   end
 
   defp prefetch(record, scope) do

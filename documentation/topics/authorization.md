@@ -295,9 +295,8 @@ that enqueued them.
 - The actor is stored only when the trigger, or `config :ash_oban,
   :actor_persister`, has an actor persister. Otherwise the job runs with no
   actor, or with the trigger's `default_actor` (AshOban 0.8.11 or later), as in
-  the blob resource above. Give the triggers on
-  `:run_pending_variants` and `:purge_blob` the same
-  `default_actor` when you have them.
+  the blob resource above. Give the `:run_pending_variants` and `:purge_blob`
+  triggers the same `default_actor` when you have them.
 - AshOban marks its read of the blob a trigger runs on, and
   `AshOban.Checks.AshObanInteraction` matches that mark; the library's calls in
   the job carry AshStorage's marker.

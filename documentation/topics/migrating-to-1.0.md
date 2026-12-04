@@ -931,3 +931,75 @@ and the primary read alike.
 What to do: write policies on blob and attachment resources with
 `action_type/1`, or with the new action names. Replace calls of the old
 actions with `AshStorage.Operations`, or declare the primary actions you need.
+
+## AshOban trigger names are a contract, checked when you compile
+
+This affects blob resources with AshOban, and hosts with `analyze: :oban`
+analyzers or `generate: :oban` variants.
+
+What changed: AshStorage enqueues its jobs on the triggers named
+`:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, as
+before. The names are now documented, and each of these triggers must run the
+action of its name. Other triggers on these actions, under other names, are
+yours: AshStorage does not enqueue on them.
+
+- A trigger with one of these names that runs another action does not
+  compile:
+
+  ```text
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
+  ```
+
+- The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
+  action purges any blob it is given, so without a `where` the trigger's
+  scheduler would purge every blob, including blobs kept after a detach and
+  direct uploads not yet attached. Such a trigger does not compile:
+
+  ```text
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
+
+      where expr(pending_purge == true)
+  ```
+
+- A `dependent: :purge` destroy leaves the files to a job only when the blob
+  resource has a trigger named `:purge_blob`; otherwise it purges at once.
+  Before, any blob resource with the AshOban extension made it asynchronous,
+  and without a trigger named `:purge_blob` the destroy failed with an error
+  from AshOban and was rolled back.
+- A host with an `analyze: :oban` analyzer or a `generate: :oban` variant
+  whose blob resource has no trigger of the matching name does not compile.
+  Before, the host compiled, with a warning when no trigger ran the action,
+  and the attach failed with a `KeyError` from inside AshOban. The error shows
+  the trigger to add:
+
+  ```text
+  MyApp.Post's attachment :cover_image runs the analyzer MyApp.ImageDimensions with `analyze: :oban`, which needs a background job, but its blob resource MyApp.StorageBlob has no AshOban trigger named `:run_pending_analyzers`. Add one to MyApp.StorageBlob:
+
+      oban do
+        triggers do
+          trigger :run_pending_analyzers do
+            action :run_pending_analyzers
+            read_action :read_blobs
+            where expr(pending_analyzers == true)
+            scheduler_module_name MyApp.StorageBlob.RunPendingAnalyzersScheduler
+            worker_module_name MyApp.StorageBlob.RunPendingAnalyzersWorker
+          end
+        end
+      end
+  ```
+
+  When the blob resource has a trigger on that action under another name,
+  the error names it and asks you to rename it. The check reads the blob
+  resource's `oban` section when the host compiles. The `read_action` is
+  optional; see
+  [above](#blob-and-attachment-resources-no-longer-claim-the-primary-actions)
+  for why it is recommended.
+
+Who this affects: blob resources with AshOban but without a trigger named
+`:purge_blob`, blob resources with a trigger of one of these names on another
+action or a `:purge_blob` trigger without a `where`, and hosts with `:oban` analyzers or variants whose blob resource lacks
+the trigger for them.
+
+What to do: add the trigger or the `where` the error shows, or rename a
+trigger that runs one of these actions under another name. For the purge, keep a trigger named
+`:purge_blob` to purge in a job, or have none to purge at once.

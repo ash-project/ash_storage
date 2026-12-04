@@ -299,6 +299,162 @@ defmodule AshStorage.DependentPgTest do
     end
   end
 
+  # A blob resource with two triggers on `:purge_blob`: the application's,
+  # declared first, and the one named `:purge_blob`, which the library's
+  # jobs go on
+  defmodule Swept do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage.BlobResource, AshOban]
+
+    postgres do
+      table "storage_blobs"
+      repo(AshStorage.TestRepo)
+    end
+
+    blob do
+    end
+
+    oban do
+      triggers do
+        trigger :sweep_huge do
+          action :purge_blob
+          read_action :read_blobs
+          where expr(byte_size > 1_000_000_000)
+          queue(:dependent_pg_swept_sweep_huge)
+          scheduler_module_name(AshStorage.DependentPgTest.Swept.SweepHugeScheduler)
+          worker_module_name(AshStorage.DependentPgTest.Swept.SweepHugeWorker)
+        end
+
+        trigger :purge_blob do
+          action :purge_blob
+          read_action :read_blobs
+          where expr(pending_purge == true)
+          queue(:dependent_pg_swept_purge_blob)
+          scheduler_module_name(AshStorage.DependentPgTest.Swept.PurgeBlobScheduler)
+          worker_module_name(AshStorage.DependentPgTest.Swept.PurgeBlobWorker)
+        end
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+  end
+
+  defmodule SweptStorage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      blob: AshStorage.DependentPgTest.Swept,
+      host: AshStorage.DependentPgTest.SweptPost
+  end
+
+  defmodule SweptPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage]
+
+    postgres do
+      table "posts"
+      repo(AshStorage.TestRepo)
+    end
+
+    storage do
+      service({AshStorage.Service.Test, []})
+      blob_resource(AshStorage.DependentPgTest.Swept)
+      attachment_resource(AshStorage.DependentPgTest.SweptStorage.Attachment)
+
+      has_one_attached(:cover_image)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, allow_nil?: false, public?: true
+    end
+
+    actions do
+      defaults [:read, :destroy, create: [:title]]
+    end
+  end
+
+  # A blob resource with AshOban whose only trigger on `:purge_blob` has
+  # another name
+  defmodule Renamed do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage.BlobResource, AshOban]
+
+    postgres do
+      table "storage_blobs"
+      repo(AshStorage.TestRepo)
+    end
+
+    blob do
+    end
+
+    oban do
+      triggers do
+        trigger :sweep_huge do
+          action :purge_blob
+          read_action :read_blobs
+          where expr(pending_purge == true)
+          queue(:dependent_pg_renamed_sweep_huge)
+          scheduler_module_name(AshStorage.DependentPgTest.Renamed.SweepHugeScheduler)
+          worker_module_name(AshStorage.DependentPgTest.Renamed.SweepHugeWorker)
+        end
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+  end
+
+  defmodule RenamedStorage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      blob: AshStorage.DependentPgTest.Renamed,
+      host: AshStorage.DependentPgTest.RenamedPost
+  end
+
+  defmodule RenamedPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage]
+
+    postgres do
+      table "posts"
+      repo(AshStorage.TestRepo)
+    end
+
+    storage do
+      service({AshStorage.Service.Test, []})
+      blob_resource(AshStorage.DependentPgTest.Renamed)
+      attachment_resource(AshStorage.DependentPgTest.RenamedStorage.Attachment)
+
+      has_one_attached(:cover_image)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, allow_nil?: false, public?: true
+    end
+
+    actions do
+      defaults [:read, :destroy, create: [:title]]
+    end
+  end
+
   describe "the asynchronous purge" do
     test "marks the blob and enqueues its job; the job removes the file" do
       set_rule("NO ACTION")
@@ -313,6 +469,22 @@ defmodule AshStorage.DependentPgTest do
 
       assert %{success: 1, failure: 0} = drain(PgBlob, :purge_blob)
       assert {:error, _} = Ash.get(PgBlob, blob.id)
+      refute Store.exists?(blob.key)
+    end
+
+    test "goes on the trigger named :purge_blob, not another on that action" do
+      set_rule("NO ACTION")
+      post = Ash.create!(SweptPost, %{title: "swept"})
+      blob = attach!(post, :cover_image, "gone")
+
+      assert :ok = Ash.destroy(post)
+
+      assert Ash.get!(Swept, blob.id).pending_purge
+      assert [job] = all_enqueued()
+      assert job.worker == inspect(worker(Swept, :purge_blob))
+
+      assert %{success: 1, failure: 0} = drain(Swept, :purge_blob)
+      assert {:error, _} = Ash.get(Swept, blob.id)
       refute Store.exists?(blob.key)
     end
 
@@ -368,6 +540,67 @@ defmodule AshStorage.DependentPgTest do
         assert Enum.all?(blobs, &Store.exists?(&1.key))
       end
     end
+  end
+
+  # A blob resource with AshOban, and a trigger for analyzers only
+  defmodule AnalyzersOnly do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      host: AshStorage.DependentPgTest.AnalyzersOnlyPost,
+      oban: [triggers: [:run_pending_analyzers]]
+  end
+
+  defmodule AnalyzersOnlyPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage]
+
+    postgres do
+      table "posts"
+      repo(AshStorage.TestRepo)
+    end
+
+    storage do
+      service({AshStorage.Service.Test, []})
+      blob_resource(AshStorage.DependentPgTest.AnalyzersOnly.Blob)
+      attachment_resource(AshStorage.DependentPgTest.AnalyzersOnly.Attachment)
+
+      has_one_attached(:cover_image)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, allow_nil?: false, public?: true
+    end
+
+    actions do
+      defaults [:read, :destroy, create: [:title]]
+    end
+  end
+
+  test "without a trigger named :purge_blob the destroy purges at once, AshOban or not" do
+    post = Ash.create!(AnalyzersOnlyPost, %{title: "gone"})
+    {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "gone", filename: "gone.bin")
+
+    assert :ok = Ash.destroy(post)
+
+    assert {:error, _} = Ash.get(AnalyzersOnly.Blob, blob.id)
+    refute AshStorage.Service.Test.exists?(blob.key)
+    assert all_enqueued() == []
+  end
+
+  test "a trigger on :purge_blob under another name leaves the purge at once" do
+    post = Ash.create!(RenamedPost, %{title: "gone"})
+    {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "gone", filename: "gone.bin")
+
+    assert :ok = Ash.destroy(post)
+
+    assert {:error, _} = Ash.get(Renamed, blob.id)
+    refute AshStorage.Service.Test.exists?(blob.key)
+    assert all_enqueued() == []
   end
 
   test "a destroy in the caller's transaction that fails later keeps the rows and the file" do
