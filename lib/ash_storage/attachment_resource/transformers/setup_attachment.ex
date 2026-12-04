@@ -33,6 +33,7 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     with :ok <- validate_hosts(dsl_state, hosts, belongs_to_resources),
          :ok <-
            InternalActions.check_names(dsl_state, @generated_actions, "an attachment"),
+         :ok <- InternalActions.check_reference(dsl_state, :blob, "attachment rows"),
          {:ok, blob_key} <- InternalActions.blob_key(blob_resource) do
       dsl_state
       |> add_attributes(belongs_to_resources, blob_key)

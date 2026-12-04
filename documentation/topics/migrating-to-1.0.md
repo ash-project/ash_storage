@@ -105,7 +105,8 @@ To keep rows written before this was required, use the value they have:
 
 What to do: add a `host` line for each host, then make the stored values
 match. List them, and rewrite each one to the record type you chose. Use your
-attachment table's name.
+attachment table's name; [Database](database.md) describes the blob and
+attachment tables.
 
 ```sql
 SELECT record_type, count(*) FROM storage_attachments GROUP BY 1;
@@ -1336,3 +1337,32 @@ UPDATE storage_blobs SET checksum = NULL WHERE checksum = '';
 UPDATE storage_blobs SET checksum = 'md5:' || checksum
 WHERE checksum IS NOT NULL AND position(':' in checksum) = 0;
 ```
+
+## Cascading blob references are refused
+
+This affects blob and attachment resources on AshPostgres with a
+`references` block.
+
+What changed: a blob resource that sets `on_delete: :delete` or `:nilify` on
+`reference :source_blob`, or an attachment resource that sets either on
+`reference :blob`, no longer compiles. Those rules would delete or orphan rows
+behind AshStorage, which removes a blob's attachment rows and variants itself
+before the blob, and would leave their files in the service.
+
+Who this affects: resources that set either option on either reference, and
+databases whose foreign keys from a variant to its source or from an
+attachment to its blob were written by hand with `ON DELETE CASCADE` or
+`SET NULL`, which no resource declares and no generator sees.
+
+What to do: remove the option. For a foreign key written by hand, put it back
+to the default rule, with your table's name:
+
+```sql
+ALTER TABLE storage_blobs DROP CONSTRAINT storage_blobs_variant_of_blob_id_fkey;
+
+ALTER TABLE storage_blobs ADD CONSTRAINT storage_blobs_variant_of_blob_id_fkey
+  FOREIGN KEY (variant_of_blob_id) REFERENCES storage_blobs (id);
+```
+
+See [Database](database.md#deletion-rules) for the deletion rules and the
+indexes to add.

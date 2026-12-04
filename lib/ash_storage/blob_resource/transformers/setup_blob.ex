@@ -46,6 +46,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
          :ok <- InternalActions.check_triggers(dsl_state, @trigger_actions, [:read_blobs]),
          :ok <- InternalActions.check_trigger_names(dsl_state, @trigger_actions),
          :ok <- InternalActions.check_purge_where(dsl_state),
+         :ok <- InternalActions.check_reference(dsl_state, :source_blob, "variants"),
          {:ok, key} <- InternalActions.blob_key(dsl_state),
          {:ok, dsl_state} <-
            dsl_state

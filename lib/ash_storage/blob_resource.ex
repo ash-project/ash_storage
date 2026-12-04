@@ -23,47 +23,22 @@ defmodule AshStorage.BlobResource do
   every reference to a blob (`variant_of_blob_id`, an attachment's `blob_id`,
   the `blob_id` argument of `detach_<name>` and `purge_<name>`) takes its type.
 
-  The following attributes are added automatically.
+  The extension adds:
 
-  Public and writable, so an action of yours may change them:
-  - `filename` (string, required)
-  - `metadata` (map, default `%{}`) - the caller's metadata and what analyzers found
+  - the attributes `filename` and `metadata`, public and writable;
+    `content_type` and `byte_size`, public; and the library's bookkeeping,
+    private and not writable: `key`, `checksum`, `service_name`,
+    `service_opts`, `analyzers`, `state`, `pending_analyzers`,
+    `pending_variants`, `inserted_at`, `updated_at`, `variant_of_blob_id`,
+    `variant_name` and `variant_digest`;
+  - the identities `:unique_key` and `:unique_variant`;
+  - the relationships `source_blob` and `variants`;
+  - the actions below, and a primary `:read` when the resource declares none.
 
-  Public, not writable:
-  - `content_type` (string)
-  - `byte_size` (integer) - file size in bytes (nil for pending direct uploads)
-
-  Private and not writable, the library's bookkeeping. They are on the records
-  your code loads, but not in API layers, filters from outside, or the input
-  of any action:
-  - `key` (string, required) - unique storage key
-  - `checksum` (string) - the algorithm and the base64 digest, as
-    `"md5:<base64>"`; a value without a tag, written before the tag, is an
-    MD5 (nil when unknown)
-  - `service_name` (atom, required)
-  - `service_opts` (map, default `%{}`) - persisted service options for async operations
-  - `analyzers` (map, default `%{}`) - each analyzer's status
-  - `state` (atom, default `:stored`) - `:pending` from
-    `AshStorage.Operations.prepare_direct_upload/3` until an attach confirms
-    the upload, `:stored` once the file is in the service, `:purging` once a
-    purge job is to remove the blob
-  - `pending_analyzers`, `pending_variants` (booleans, default `false`) - work
-    a background job still has to do
-  - `inserted_at`, `updated_at` - timestamps, unless the resource declares
-    attributes of those names
-  - `variant_of_blob_id`, `variant_name`, `variant_digest` - set on a variant's
-    blob
-
-  To show one of the private values through an API, add a calculation, for
-  example `calculate :analysis, :map, expr(analyzers)`.
-
-  Two identities are added: `:unique_key` on `service_name` and `key`, and
-  `:unique_variant` on `variant_of_blob_id`, `variant_name` and
-  `variant_digest`. Under multitenancy both are per tenant. On a data layer
-  without unique indexes (ETS, Mnesia), Ash checks them in a `before_action`
-  hook through the primary read, so a primary read that hides rows hides them
-  from the check, and an update action you declare on the resource needs
-  `require_atomic? false`.
+  [Database](database.md) describes each attribute and identity, the primary
+  `:read`, and what differs on a data layer without unique indexes (ETS,
+  Mnesia). For policies on a blob resource, see
+  [Authorization and multitenancy](authorization.md).
 
   The following actions are added. AshStorage calls them itself; call
   `AshStorage.Operations` and the host's actions instead. They accept no
@@ -88,15 +63,8 @@ defmodule AshStorage.BlobResource do
   - `:purge_blob` (destroy) - destroys the blob's variants and then the
     record, and deletes their files from storage
 
-  None of them is primary. When the resource declares no primary read, a
-  primary `:read` with the pagination of `defaults [:read]` is added, so that
-  `Ash.read/2` and `Ash.get/3` work; a primary read you declare, or
-  `defaults [:read]`, replaces it. A non-primary read named `:read` on a
-  resource without a primary read does not compile. Declare create, update and
-  destroy actions as you need them.
-
-  For policies on a blob resource, see
-  [Authorization and multitenancy](authorization.md).
+  None of them is primary. Declare create, update and destroy actions as you
+  need them.
 
   ## AshOban integration
 
