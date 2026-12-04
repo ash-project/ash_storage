@@ -24,6 +24,11 @@ defmodule AshStorage.Test.StorageResources do
   #     primary read; or `:nothing`, a primary read on both resources that
   #     returns no rows, for showing that the library does not read through it
   #   * `:blob` - an existing blob resource: only `Attachment` is defined
+  #   * `:blob_key` - `Blob`'s primary key: its type, `:uuid` (default),
+  #     `:string` or `:integer`, each generated on create, as the attribute
+  #     `:id`; or `{name, type}` for another name
+  #   * `:tables` - Postgres only: `{blob_table, attachment_table}`, default
+  #     `{"storage_blobs", "storage_attachments"}`
   #   * `:attachment` - `false` defines only `Blob`
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
   #     `:triggers` (from `:purge_blob`, `:run_pending_variants`,
@@ -63,6 +68,11 @@ defmodule AshStorage.Test.StorageResources do
     define_attachment? = Keyword.get(opts, :attachment, true)
     attachments = Keyword.get(opts, :attachments, [])
     oban = Keyword.get(opts, :oban, false)
+    blob_key = blob_key(Keyword.get(opts, :blob_key, :uuid))
+
+    {blob_table, attachment_table} =
+      Keyword.get(opts, :tables, {"storage_blobs", "storage_attachments"})
+
     primary_read = primary_read(Keyword.get(opts, :primary_read))
 
     blob_def =
@@ -77,7 +87,7 @@ defmodule AshStorage.Test.StorageResources do
               extensions: unquote(blob_extensions(oban)),
               primary_read_warning?: unquote(is_nil(primary_read))
 
-            unquote(storage(data_layer, "storage_blobs"))
+            unquote(storage(data_layer, blob_table))
             unquote(tenancy(multitenancy))
             unquote(blob_policies(policies, blob, attachment, oban))
 
@@ -88,7 +98,7 @@ defmodule AshStorage.Test.StorageResources do
             unquote(primary_read)
 
             attributes do
-              uuid_primary_key :id
+              unquote(blob_key)
               unquote(org_id(multitenancy, data_layer))
             end
           end
@@ -116,7 +126,7 @@ defmodule AshStorage.Test.StorageResources do
               extensions: [AshStorage.AttachmentResource],
               primary_read_warning?: unquote(is_nil(primary_read))
 
-            unquote(storage(data_layer, "storage_attachments"))
+            unquote(storage(data_layer, attachment_table))
             unquote(tenancy(multitenancy))
             unquote(attachment_policies(attachment_policies, host, attachments))
 
@@ -153,6 +163,34 @@ defmodule AshStorage.Test.StorageResources do
       end
     end
   end
+
+  defp blob_key(type) when is_atom(type), do: blob_key({:id, type})
+
+  defp blob_key({name, :uuid}), do: quote(do: uuid_primary_key(unquote(name)))
+
+  defp blob_key({name, :string}) do
+    quote do
+      attribute unquote(name), :string,
+        primary_key?: true,
+        allow_nil?: false,
+        default: &AshStorage.Test.StorageResources.string_id/0
+    end
+  end
+
+  defp blob_key({name, :integer}) do
+    quote do
+      attribute unquote(name), :integer,
+        primary_key?: true,
+        allow_nil?: false,
+        default: &AshStorage.Test.StorageResources.integer_id/0
+    end
+  end
+
+  @doc false
+  def string_id, do: "blob_" <> Ash.UUID.generate()
+
+  @doc false
+  def integer_id, do: System.unique_integer([:positive])
 
   defp data_layer_module(:ets), do: Ash.DataLayer.Ets
   defp data_layer_module(:postgres), do: AshPostgres.DataLayer

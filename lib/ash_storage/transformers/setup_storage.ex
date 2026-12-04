@@ -5,6 +5,7 @@ defmodule AshStorage.Transformers.SetupStorage do
   require Ash.Expr
 
   alias AshStorage.AttachmentResource.Info, as: AttachmentInfo
+  alias AshStorage.Transformers.InternalActions
 
   @before_transformers [
     Ash.Resource.Transformers.DefaultAccept,
@@ -25,12 +26,14 @@ defmodule AshStorage.Transformers.SetupStorage do
     with :ok <- check_oban_triggers(dsl_state, attachments),
          :ok <- check_reserved_names(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
-         {:ok, owner} <- owner(dsl_state, attachments, attachment_resource) do
+         {:ok, owner} <- owner(dsl_state, attachments, attachment_resource),
+         :ok <- check_key_type(dsl_state, key, owner, attachment_resource),
+         {:ok, blob_key} <- blob_key(dsl_state, attachments) do
       dsl_state
       |> maybe_add_dependent_change(attachments)
       |> add_relationships(attachments, attachment_resource, key, owner)
       |> add_url_calculations(attachments)
-      |> add_attachment_actions(attachments)
+      |> add_attachment_actions(attachments, blob_key)
       |> add_write_back_action(attachments)
     end
   end
@@ -239,7 +242,7 @@ defmodule AshStorage.Transformers.SetupStorage do
            message: """
            #{inspect(resource)} declares attachments, and AshStorage identifies the \
            record an attachment belongs to by a single primary key attribute. \
-           The resource's primary key is #{describe_keys(keys)}.
+           The resource's primary key is #{InternalActions.describe_keys(keys)}.
            """
          )}
     end
@@ -284,6 +287,100 @@ defmodule AshStorage.Transformers.SetupStorage do
     end
   end
 
+  # The blob resource's primary key, which the `blob_id` argument of
+  # `detach_<name>` and `purge_<name>` takes its type from
+  defp blob_key(_dsl_state, []), do: {:ok, nil}
+
+  defp blob_key(dsl_state, _attachments) do
+    dsl_state
+    |> Spark.Dsl.Extension.get_opt([:storage], :blob_resource)
+    |> InternalActions.blob_key()
+  end
+
+  # A polymorphic attachment resource stores the host's key as text in
+  # `record_id`, and the relationship casts the key to text to match it; that
+  # cast agrees with how the key is written only for these storage types
+  @record_id_types [:uuid, :integer, :string, :text]
+
+  defp check_key_type(_dsl_state, nil, _owner, _attachment_resource), do: :ok
+
+  defp check_key_type(dsl_state, key, owner, attachment_resource) do
+    resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+
+    attribute =
+      dsl_state
+      |> Spark.Dsl.Extension.get_entities([:attributes])
+      |> Enum.find(&(&1.name == key))
+
+    storage_type = storage_type(attribute.type, attribute.constraints)
+
+    case owner do
+      {:record_type, _} when storage_type in @record_id_types ->
+        :ok
+
+      {:record_type, _} ->
+        not_listed(resource, """
+        #{inspect(resource)}'s primary key #{inspect(key)} is of type \
+        #{describe_type(attribute.type)}, and #{inspect(attachment_resource)} stores the owner of \
+        each row as a record type and an id in text, which works for a UUID, an integer \
+        or a string key only. Use an attachment resource with \
+        `belongs_to_resource :#{short_name(resource)}, #{inspect(resource)}, attribute_type: \
+        #{describe_type(attribute.type)}` for this host.
+        """)
+
+      {:parent, parent} ->
+        check_foreign_key(resource, key, attribute, storage_type, parent, attachment_resource)
+    end
+  end
+
+  # A `belongs_to_resource` refers to the host's `:id`, through a foreign key
+  # of its `attribute_type` (UUID by default). The attachment resource cannot
+  # read the host when it compiles, since the host reads the attachment
+  # resource, so the host checks the pair here.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp check_foreign_key(resource, key, attribute, storage_type, parent, attachment_resource) do
+    foreign_type = parent.attribute_type || :uuid
+    foreign_key = :"#{parent.name}_id"
+
+    cond do
+      key != :id ->
+        not_listed(resource, """
+        #{inspect(attachment_resource)} refers to #{inspect(resource)} through \
+        `belongs_to_resource #{inspect(parent.name)}`, which points at an attribute \
+        named :id, but #{inspect(resource)}'s primary key is #{inspect(key)}. Use a \
+        polymorphic attachment resource for this host, with \
+        `host "#{parent.name}", #{inspect(resource)}`.
+        """)
+
+      storage_type(foreign_type, []) != storage_type ->
+        not_listed(resource, """
+        #{inspect(attachment_resource)} refers to #{inspect(resource)} through \
+        `belongs_to_resource #{inspect(parent.name)}`, whose foreign key \
+        #{inspect(foreign_key)} is of type #{describe_type(foreign_type)}, but \
+        #{inspect(resource)}'s primary key #{inspect(key)} is of type \
+        #{describe_type(attribute.type)}. Set `attribute_type: #{describe_type(attribute.type)}` on that \
+        `belongs_to_resource`.
+        """)
+
+      true ->
+        :ok
+    end
+  end
+
+  # A type as a user writes it: its short name, such as `:integer`
+  defp describe_type(type) do
+    module = Ash.Type.get_type(type)
+
+    case Enum.find(Ash.Type.short_names(), fn {_short, mod} -> mod == module end) do
+      {short, _} -> inspect(short)
+      nil -> inspect(type)
+    end
+  end
+
+  defp storage_type(type, constraints) do
+    type |> Ash.Type.get_type() |> Ash.Type.storage_type(constraints || [])
+  end
+
   defp not_listed(resource, message) do
     {:error,
      Spark.Error.DslError.exception(
@@ -295,9 +392,6 @@ defmodule AshStorage.Transformers.SetupStorage do
 
   # The last part of a module's name, underscored: `MyApp.BlogPost` is `blog_post`
   defp short_name(resource), do: resource |> Module.split() |> List.last() |> Macro.underscore()
-
-  defp describe_keys([]), do: "empty"
-  defp describe_keys(keys), do: "made of " <> Enum.map_join(keys, ", ", &inspect/1)
 
   defp maybe_add_dependent_change(dsl_state, attachments) do
     has_dependent? =
@@ -318,19 +412,6 @@ defmodule AshStorage.Transformers.SetupStorage do
 
   # sobelow_skip ["DOS.BinToAtom"]
   defp add_relationships({:ok, dsl_state}, attachments, attachment_resource, key, owner) do
-    parent_rel =
-      case owner do
-        {:parent, parent} -> parent
-        _ -> nil
-      end
-
-    destination_attribute =
-      if parent_rel do
-        :"#{parent_rel.name}_id"
-      else
-        :record_id
-      end
-
     Enum.reduce(attachments, {:ok, dsl_state}, fn attachment_def, {:ok, dsl_state} ->
       rel_type =
         case attachment_def.type do
@@ -341,12 +422,10 @@ defmodule AshStorage.Transformers.SetupStorage do
       opts =
         [
           source_attribute: key,
-          destination_attribute: destination_attribute,
-          validate_destination_attribute?: not is_nil(parent_rel),
-          filters: relationship_filters(attachment_def, owner),
+          filters: relationship_filters(attachment_def, owner, key),
           read_action: :read_attachments,
           public?: true
-        ]
+        ] ++ join_opts(owner)
 
       opts =
         if attachment_def.sort do
@@ -367,10 +446,20 @@ defmodule AshStorage.Transformers.SetupStorage do
 
   defp add_relationships({:error, error}, _, _, _, _), do: {:error, error}
 
-  # A polymorphic attachment resource is shared by every host resource that names
-  # it, so its relationship has to match the host's record type as well as the
-  # attachment name. With `belongs_to_resource` the foreign key already does that.
-  defp relationship_filters(attachment_def, owner) do
+  # A polymorphic attachment resource is shared by every host resource that
+  # names it, so its relationship has to match the host's record type as well
+  # as the attachment name. With `belongs_to_resource` the foreign key joins
+  # the rows. A polymorphic row holds the host's key as text in `record_id`,
+  # which a join on the key would compare with a key of another type
+  # (`uuid = text` on Postgres, an integer that never equals a string on ETS),
+  # so the relationship joins on nothing and its filters cast the key instead.
+  # `source_attribute` stays set: loading the relationship for a calculation
+  # selects it.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp join_opts({:parent, parent}), do: [destination_attribute: :"#{parent.name}_id"]
+  defp join_opts({:record_type, _}), do: [no_attributes?: true]
+
+  defp relationship_filters(attachment_def, owner, key) do
     name_filter = %Ash.Resource.Dsl.Filter{
       filter: Ash.Expr.expr(name == ^to_string(attachment_def.name))
     }
@@ -379,7 +468,10 @@ defmodule AshStorage.Transformers.SetupStorage do
       {:record_type, record_type} ->
         [
           name_filter,
-          %Ash.Resource.Dsl.Filter{filter: Ash.Expr.expr(record_type == ^record_type)}
+          %Ash.Resource.Dsl.Filter{filter: Ash.Expr.expr(record_type == ^record_type)},
+          %Ash.Resource.Dsl.Filter{
+            filter: Ash.Expr.expr(record_id == type(parent(^Ash.Expr.ref(key)), :string))
+          }
         ]
 
       {:parent, _parent} ->
@@ -474,18 +566,18 @@ defmodule AshStorage.Transformers.SetupStorage do
   end
 
   # sobelow_skip ["DOS.BinToAtom"]
-  defp add_attachment_actions({:ok, dsl_state}, attachments) do
+  defp add_attachment_actions({:ok, dsl_state}, attachments, blob_key) do
     Enum.reduce(attachments, {:ok, dsl_state}, fn attachment_def, {:ok, dsl_state} ->
       name = attachment_def.name
 
       with {:ok, dsl_state} <- add_attach_action(dsl_state, name),
-           {:ok, dsl_state} <- add_detach_action(dsl_state, name) do
-        add_purge_action(dsl_state, name)
+           {:ok, dsl_state} <- add_detach_action(dsl_state, name, blob_key) do
+        add_purge_action(dsl_state, name, blob_key)
       end
     end)
   end
 
-  defp add_attachment_actions({:error, error}, _), do: {:error, error}
+  defp add_attachment_actions({:error, error}, _, _), do: {:error, error}
 
   # The action a background analyzer writes its `write_attributes` through. It
   # is not public, since only the job calls it. It accepts nothing, and its one
@@ -553,9 +645,8 @@ defmodule AshStorage.Transformers.SetupStorage do
   end
 
   # sobelow_skip ["DOS.BinToAtom"]
-  defp add_detach_action(dsl_state, name) do
-    {:ok, blob_id_arg} =
-      Ash.Resource.Builder.build_action_argument(:blob_id, :string)
+  defp add_detach_action(dsl_state, name, blob_key) do
+    {:ok, blob_id_arg} = blob_id_argument(blob_key)
 
     {:ok, all_arg} =
       Ash.Resource.Builder.build_action_argument(:all, :boolean, default: false)
@@ -572,9 +663,8 @@ defmodule AshStorage.Transformers.SetupStorage do
   end
 
   # sobelow_skip ["DOS.BinToAtom"]
-  defp add_purge_action(dsl_state, name) do
-    {:ok, blob_id_arg} =
-      Ash.Resource.Builder.build_action_argument(:blob_id, :string)
+  defp add_purge_action(dsl_state, name, blob_key) do
+    {:ok, blob_id_arg} = blob_id_argument(blob_key)
 
     {:ok, all_arg} =
       Ash.Resource.Builder.build_action_argument(:all, :boolean, default: false)
@@ -587,6 +677,13 @@ defmodule AshStorage.Transformers.SetupStorage do
       require_atomic?: false,
       arguments: [blob_id_arg, all_arg],
       changes: [change]
+    )
+  end
+
+  # The id of a blob, of the type and constraints of the blob resource's key
+  defp blob_id_argument(blob_key) do
+    Ash.Resource.Builder.build_action_argument(:blob_id, blob_key.type,
+      constraints: blob_key.constraints
     )
   end
 end

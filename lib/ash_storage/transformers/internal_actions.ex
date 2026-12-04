@@ -205,6 +205,44 @@ defmodule AshStorage.Transformers.InternalActions do
       Ash.DataLayer.Verifiers.RequirePreCheckWith in data_layer.verifiers()
   end
 
+  @doc """
+  The primary key attribute of a blob resource, which every reference to a
+  blob takes its name, type and constraints from: `{:ok, attribute}`, or an
+  error when there is not exactly one. Takes the blob resource's DSL state,
+  or a compiled blob resource.
+  """
+  def blob_key(dsl_state) when is_map(dsl_state) do
+    module = Transformer.get_persisted(dsl_state, :module)
+
+    dsl_state
+    |> Transformer.get_entities([:attributes])
+    |> Enum.filter(& &1.primary_key?)
+    |> one_blob_key(module)
+  end
+
+  def blob_key(blob_resource) when is_atom(blob_resource) do
+    Code.ensure_compiled!(blob_resource)
+
+    blob_resource
+    |> Ash.Resource.Info.primary_key()
+    |> Enum.map(&Ash.Resource.Info.attribute(blob_resource, &1))
+    |> one_blob_key(blob_resource)
+  end
+
+  defp one_blob_key([attribute], _module), do: {:ok, attribute}
+
+  defp one_blob_key(attributes, module) do
+    error(module, [:attributes], """
+    #{inspect(module)} is a blob resource, and AshStorage refers to a blob by a single \
+    primary key attribute, of any name and type. Its primary key is \
+    #{describe_keys(Enum.map(attributes, & &1.name))}.
+    """)
+  end
+
+  @doc "How a compile error describes a primary key that is not one attribute."
+  def describe_keys([]), do: "empty"
+  def describe_keys(keys), do: "made of " <> Enum.map_join(keys, ", ", &inspect/1)
+
   @doc "A compile error on `module` at `path`, as a transformer returns it."
   def error(module, path, message) do
     {:error, Spark.Error.DslError.exception(module: module, path: path, message: message)}

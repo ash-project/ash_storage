@@ -156,7 +156,10 @@ defmodule AshStorage.Operations do
 
   ## Options
 
-  - `:blob_id` - (required for `has_many_attached`) which attachment to detach
+  - `:blob_id` - (required for `has_many_attached`) which attachment to
+    detach: the key of its blob, of the type of the blob resource's primary
+    key, whatever that attribute is named. A value that does not cast to that
+    type is refused.
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
   - `:authorize?` - whether to run authorization
@@ -218,6 +221,9 @@ defmodule AshStorage.Operations do
   ## Options
 
   - `:blob_id` - (required for `has_many_attached` unless `:all` is true)
+    which attachment to purge: the key of its blob, of the type of the blob
+    resource's primary key, whatever that attribute is named. A value that
+    does not cast to that type is refused.
   - `:all` - purge all attachments for this name (default: `false`)
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant

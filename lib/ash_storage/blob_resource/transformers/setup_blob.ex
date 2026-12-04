@@ -46,11 +46,12 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
          :ok <- InternalActions.check_triggers(dsl_state, @trigger_actions, [:read_blobs]),
          :ok <- InternalActions.check_trigger_names(dsl_state, @trigger_actions),
          :ok <- InternalActions.check_purge_where(dsl_state),
+         {:ok, key} <- InternalActions.blob_key(dsl_state),
          {:ok, dsl_state} <-
            dsl_state
-           |> add_attributes()
+           |> add_attributes(key)
            |> add_identities()
-           |> add_relationships()
+           |> add_relationships(key)
            |> add_calculations()
            |> add_actions() do
       InternalActions.add_fallback_read(dsl_state, "a blob")
@@ -60,7 +61,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   # What a reader may see and an action of the user's may change. The rest is
   # the library's bookkeeping: private, so API layers do not expose it, and set
   # only by `AshStorage.Pipeline.Rows`.
-  defp add_attributes(dsl_state) do
+  defp add_attributes(dsl_state, key) do
     public = [public?: true, writable?: true]
     read_only = [public?: true, writable?: false]
     internal = [public?: false, writable?: false]
@@ -87,7 +88,9 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
        ] ++ internal},
       {:pending_analyzers, :boolean, [allow_nil?: false, default: false] ++ internal},
       {:pending_variants, :boolean, [allow_nil?: false, default: false] ++ internal},
-      {:variant_of_blob_id, :uuid, [allow_nil?: true] ++ internal},
+      # a reference to the source blob takes the type of its primary key
+      {:variant_of_blob_id, key.type,
+       [allow_nil?: true, constraints: key.constraints] ++ internal},
       {:variant_name, :string, [allow_nil?: true] ++ internal},
       {:variant_digest, :string, [allow_nil?: true] ++ internal}
     ]
@@ -126,7 +129,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
 
   defp add_identities({:error, error}), do: {:error, error}
 
-  defp add_relationships({:ok, dsl_state}) do
+  defp add_relationships({:ok, dsl_state}, key) do
     blob_resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
 
     with {:ok, dsl_state} <-
@@ -136,6 +139,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
              :source_blob,
              blob_resource,
              source_attribute: :variant_of_blob_id,
+             destination_attribute: key.name,
              define_attribute?: false,
              read_action: :read_blobs,
              public?: true
@@ -145,6 +149,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
         :has_many,
         :variants,
         blob_resource,
+        source_attribute: key.name,
         destination_attribute: :variant_of_blob_id,
         read_action: :read_blobs,
         public?: true
@@ -152,7 +157,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     end
   end
 
-  defp add_relationships({:error, error}), do: {:error, error}
+  defp add_relationships({:error, error}, _), do: {:error, error}
 
   defp add_calculations({:ok, dsl_state}) do
     Ash.Resource.Builder.add_calculation(

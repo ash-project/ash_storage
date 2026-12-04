@@ -566,13 +566,12 @@ defmodule AshStorage.AttachMatrixTest do
   defp reports_prepared(error, _prepared), do: error
 
   # Reads the rows directly: loading a has_one relationship hides duplicates.
+  # The filter is the one the library writes and matches rows with.
   defp attachments(m, post, name) do
-    relationship = Ash.Resource.Info.relationship(post.__struct__, name)
+    {:ok, target} = AshStorage.Pipeline.resolve(post.__struct__, name)
 
-    relationship.destination
-    |> Ash.Query.filter(
-      ^[{:name, to_string(name)}, {relationship.destination_attribute, post.id}]
-    )
+    target.attachment_resource
+    |> Ash.Query.filter(^AshStorage.Pipeline.Owner.keys(target, post))
     |> Ash.read!(m.attachment_rows)
   end
 end

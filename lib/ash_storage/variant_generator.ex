@@ -1,7 +1,7 @@
 defmodule AshStorage.VariantGenerator do
   @moduledoc false
 
-  alias AshStorage.Pipeline.{Scope, Target}
+  alias AshStorage.Pipeline.{BlobKey, Scope, Target}
   alias AshStorage.Service.Context
   alias AshStorage.VariantDefinition
 
@@ -36,10 +36,11 @@ defmodule AshStorage.VariantGenerator do
     require Ash.Query
 
     name = to_string(variant_name)
+    source_id = BlobKey.value(source_blob)
 
     target.blob_resource
     |> Ash.Query.filter(
-      variant_of_blob_id == ^source_blob.id and variant_name == ^name and
+      variant_of_blob_id == ^source_id and variant_name == ^name and
         variant_digest == ^digest
     )
     |> Ash.Query.limit(1)
@@ -141,7 +142,7 @@ defmodule AshStorage.VariantGenerator do
           service_name: service_mod,
           service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
           metadata: extra_metadata,
-          variant_of_blob_id: source_blob.id,
+          variant_of_blob_id: BlobKey.value(source_blob),
           variant_name: to_string(variant_name),
           variant_digest: digest
         }

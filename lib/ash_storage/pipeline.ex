@@ -6,7 +6,7 @@ defmodule AshStorage.Pipeline do
   require Ash.Query
 
   alias AshStorage.Info
-  alias AshStorage.Pipeline.{Analysis, Owner, Purge, Rows, Scope, Source, Target}
+  alias AshStorage.Pipeline.{Analysis, BlobKey, Owner, Purge, Rows, Scope, Source, Target}
   alias AshStorage.Service.Context
 
   @doc "Resolves an attachment of `resource` by name."
@@ -152,7 +152,7 @@ defmodule AshStorage.Pipeline do
   defp linked?(_blob, nil, _target, _scope), do: {:ok, false}
 
   defp linked?(blob, record, target, scope) do
-    with {:ok, rows} <- attachments(record, target, scope, blob_id: blob.id) do
+    with {:ok, rows} <- attachments(record, target, scope, blob_id: BlobKey.value(blob)) do
       {:ok, rows != []}
     end
   end
@@ -222,7 +222,8 @@ defmodule AshStorage.Pipeline do
           | {:error, term()}
   def link(record, blob, %Target{} = target, %Scope{} = scope) do
     with {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
-         {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob.id)),
+         blob_id = BlobKey.value(blob),
+         {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
          {:ok, deletions} <- replace(others, target, scope),
          {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope),
          {:ok, blob} <- Analysis.bind_write_target(blob, target, record, scope) do
@@ -232,7 +233,9 @@ defmodule AshStorage.Pipeline do
 
   # A has_many replaces nothing, so only a row for this blob matters
   defp link_filters(%Target{attachment: %{type: :one}}, _blob), do: []
-  defp link_filters(%Target{attachment: %{type: :many}}, blob), do: [blob_id: blob.id]
+
+  defp link_filters(%Target{attachment: %{type: :many}}, blob),
+    do: [blob_id: BlobKey.value(blob)]
 
   defp replace(others, %Target{attachment: %{type: :one}} = target, scope) do
     with {:ok, %{deletions: deletions}} <- unlink(others, :purge, target, scope) do
@@ -442,7 +445,7 @@ defmodule AshStorage.Pipeline do
     # `single` makes the attachment resource's identity allow one row of a
     # `has_one_attached` per record and name
     single = if target.attachment.type == :one, do: true
-    params = Map.new(Owner.keys(target, record) ++ [blob_id: blob.id, single: single])
+    params = Map.new(Owner.keys(target, record) ++ [blob_id: BlobKey.value(blob), single: single])
 
     Rows.create_attachment(
       target.attachment_resource,

@@ -59,6 +59,8 @@ defmodule AshStorage.AttachmentResource do
     writable
   - `inserted_at` - private, unless the resource declares an attribute of that
     name
+  - `blob_id` - of the type of the blob resource's primary key; private, not
+    writable
   - `single` (boolean) - `true` on the row of a `has_one_attached`, `nil` on
     the rows of a `has_many_attached`; private, not writable
 
@@ -75,7 +77,9 @@ defmodule AshStorage.AttachmentResource do
   not writable:
   - `record_type` (string, required) - the owning resource's record type, as
     its `host` entry lists it; see `AshStorage.Info.record_type/1`
-  - `record_id` (string, required) - the ID of the owning record
+  - `record_id` (string, required) - the key of the owning record as text; the
+    host's relationship casts its key to text to match it, so the host's key
+    must be a UUID, an integer or a string
 
   The foreign keys of `blob` and of each `belongs_to_resource` are private and
   not writable too; the relationships are public.
