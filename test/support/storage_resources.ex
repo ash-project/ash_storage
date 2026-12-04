@@ -20,16 +20,23 @@ defmodule AshStorage.Test.StorageResources do
   #   * `:hosts` - `[{record_type, resource}]` for a polymorphic attachment
   #     resource (ETS only), one `host` entry each; used instead of `:host`
   #   * `:attachments` - the host's attachment names, for `:through_host`
+  #   * `:primary_read` - `nil` (default), where the library adds its fallback
+  #     primary read; or `:nothing`, a primary read on both resources that
+  #     returns no rows, for showing that the library does not read through it
   #   * `:blob` - an existing blob resource: only `Attachment` is defined
   #   * `:attachment` - `false` defines only `Blob`
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
   #     `:triggers` (from `:purge_blob`, `:run_pending_variants`,
-  #     `:run_pending_analyzers`), `:max_attempts` (default 3) and
-  #     `:actor_persister`. Each trigger has a queue and module names
+  #     `:run_pending_analyzers`, each the trigger's name, on the generated
+  #     action it maps to), `:max_attempts` (default 3),
+  #     `:actor_persister` and `:read_action` (default `:read_blobs`; `nil`
+  #     leaves it out, so the triggers read through the primary read). Each
+  #     trigger has a queue and module names
   #     derived from the blob resource's name. With policies, AshOban's calls
   #     are allowed.
 
-  @conditions [
+  # Each trigger, named after its action, and the attribute its `where` matches
+  @triggers [
     purge_blob: :pending_purge,
     run_pending_variants: :pending_variants,
     run_pending_analyzers: :pending_analyzers
@@ -55,6 +62,7 @@ defmodule AshStorage.Test.StorageResources do
     define_attachment? = Keyword.get(opts, :attachment, true)
     attachments = Keyword.get(opts, :attachments, [])
     oban = Keyword.get(opts, :oban, false)
+    primary_read = primary_read(Keyword.get(opts, :primary_read))
 
     blob_def =
       if define_blob? do
@@ -65,7 +73,8 @@ defmodule AshStorage.Test.StorageResources do
               domain: unquote(domain),
               data_layer: unquote(data_layer_module(data_layer)),
               authorizers: unquote(authorizers(policies)),
-              extensions: unquote(blob_extensions(oban))
+              extensions: unquote(blob_extensions(oban)),
+              primary_read_warning?: unquote(is_nil(primary_read))
 
             unquote(storage(data_layer, "storage_blobs"))
             unquote(tenancy(multitenancy))
@@ -75,6 +84,7 @@ defmodule AshStorage.Test.StorageResources do
             end
 
             unquote(triggers(oban, blob))
+            unquote(primary_read)
 
             attributes do
               uuid_primary_key :id
@@ -102,7 +112,8 @@ defmodule AshStorage.Test.StorageResources do
               domain: unquote(domain),
               data_layer: unquote(data_layer_module(data_layer)),
               authorizers: unquote(authorizers(attachment_policies)),
-              extensions: [AshStorage.AttachmentResource]
+              extensions: [AshStorage.AttachmentResource],
+              primary_read_warning?: unquote(is_nil(primary_read))
 
             unquote(storage(data_layer, "storage_attachments"))
             unquote(tenancy(multitenancy))
@@ -112,6 +123,8 @@ defmodule AshStorage.Test.StorageResources do
               blob_resource(unquote(blob))
               unquote_splicing(List.wrap(owners))
             end
+
+            unquote(primary_read)
 
             attributes do
               uuid_primary_key :id
@@ -124,6 +137,19 @@ defmodule AshStorage.Test.StorageResources do
     quote do
       unquote(blob_def)
       unquote(attachment_def)
+    end
+  end
+
+  defp primary_read(nil), do: nil
+
+  defp primary_read(:nothing) do
+    quote do
+      actions do
+        read :read do
+          primary? true
+          filter expr(false)
+        end
+      end
     end
   end
 
@@ -158,11 +184,12 @@ defmodule AshStorage.Test.StorageResources do
   defp triggers(oban, blob) do
     max_attempts = Keyword.get(oban, :max_attempts, 3)
     persister = Keyword.get(oban, :actor_persister)
+    read_action = Keyword.get(oban, :read_action, :read_blobs)
     queue_prefix = blob |> inspect() |> String.replace(".", "") |> Macro.underscore()
 
     triggers =
       for name <- Keyword.fetch!(oban, :triggers) do
-        condition = Keyword.fetch!(@conditions, name)
+        condition = Keyword.fetch!(@triggers, name)
         camelized = Macro.camelize(to_string(name))
 
         persister_option =
@@ -170,10 +197,15 @@ defmodule AshStorage.Test.StorageResources do
             quote do: actor_persister(unquote(persister))
           end
 
+        read_action_option =
+          if read_action do
+            quote do: read_action(unquote(read_action))
+          end
+
         quote do
           trigger unquote(name) do
             action unquote(name)
-            read_action :read
+            unquote(read_action_option)
             where expr(^ref(unquote(condition)) == true)
             unquote(persister_option)
             scheduler_cron("* * * * *")

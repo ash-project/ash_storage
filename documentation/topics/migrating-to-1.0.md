@@ -652,7 +652,7 @@ action as they were.
 
 Who this affects: applications whose blob resource has the
 `AshStorage.Checks.AshStorageInteraction` bypass. With it, the blob
-resource's `:create` policies no longer decide who may start a direct upload.
+resource's create policies no longer decide who may start a direct upload.
 Without the bypass nothing changes. Other Ash options, such as `load:` or
 `domain:`, are no longer passed to the blob's create action.
 
@@ -879,3 +879,55 @@ What to do: nothing. A `references` block that sets `on_delete: :nilify` on
 the attachment's owner reference only to make destroys work is no longer
 needed. For `dependent: false` attachments, pick the rule that matches what
 should happen to their rows.
+
+## Blob and attachment resources no longer claim the primary actions
+
+This affects every blob and attachment resource, and the policies on them.
+
+What changed: the library no longer generates the primary create, read and
+destroy on blob and attachment resources, so you can declare your own. It
+calls only the actions it generates, and none of them is primary:
+
+| Resource | Before | Now |
+|---|---|---|
+| Blob | `:create` (primary) | `:create_blob` |
+| Blob | `:read` (primary, keyset pagination required) | `:read_blobs` (keyset pagination optional) |
+| Blob | `:destroy` (primary) | `:destroy_blob` |
+| Blob | `:update_metadata` | `:update_blob` |
+| Attachment | `:create` (primary) | `:create_attachment` |
+| Attachment | `:read` (primary) | `:read_attachments` |
+| Attachment | `:destroy` (primary) | `:destroy_attachment` |
+
+The other blob actions keep their names: `:mark_for_purge`,
+`:complete_analysis`, `:create_variant`, `:run_pending_analyzers`,
+`:run_pending_variants` and `:purge_blob`.
+
+- When a blob or attachment resource declares no primary read, AshStorage adds
+  a primary `:read` with the pagination of `defaults [:read]`.
+  `Ash.read!(MyApp.StorageBlob)` now returns a list; before, the blob read
+  required `page:` and returned a page. `page:` still works. A primary read you
+  declare, or `defaults [:read]`, replaces the added one, and the library does
+  not call either. A read named `:read` that is not primary, on a resource
+  without a primary read, does not compile.
+- No primary create or destroy is generated. Declare them if your code calls
+  them; to attach and remove files, use `AshStorage.Operations` or the host's
+  actions.
+- An action you declare under the name of a generated one does not compile:
+
+  ```text
+  MyApp.StorageBlob declares the action `:purge_blob`. AshStorage generates an action of that name on a blob resource. Rename yours; resource-level changes, validations, preparations and policies apply to the generated action too.
+  ```
+
+- AshOban triggers keep their names and actions. `read_action :read_blobs`
+  is recommended: it keeps a trigger working whatever primary read you declare
+  later.
+
+Who this affects: code that calls the blob or attachment actions by name, and
+policies written for `action(:read)`, `action(:create)` or `action(:destroy)`
+on a blob or attachment resource, which no longer match the library's calls.
+A policy for `action_type(:read)` covers `:read_blobs`, `:read_attachments`
+and the primary read alike.
+
+What to do: write policies on blob and attachment resources with
+`action_type/1`, or with the new action names. Replace calls of the old
+actions with `AshStorage.Operations`, or declare the primary actions you need.

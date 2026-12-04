@@ -302,7 +302,7 @@ defmodule AshStorage.AnalyzerWriteBackPgTest do
         Ash.update!(
           blob,
           %{analyzers: pending_analyzers(["a", "b"]), pending_analyzers: true},
-          action: :update_metadata
+          action: :update_blob
         )
 
       %{blob: blob}

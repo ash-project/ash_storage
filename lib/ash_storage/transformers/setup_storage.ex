@@ -160,6 +160,7 @@ defmodule AshStorage.Transformers.SetupStorage do
           destination_attribute: destination_attribute,
           validate_destination_attribute?: not is_nil(parent_rel),
           filters: relationship_filters(attachment_def, owner),
+          read_action: :read_attachments,
           public?: true
         ]
 

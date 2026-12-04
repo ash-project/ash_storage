@@ -66,7 +66,7 @@ defmodule AshStorage.BlobResource.Changes.RunPendingVariants do
             case Ash.update(
                    blob,
                    update_params,
-                   Scope.to_opts(scope, action: :update_metadata)
+                   Scope.to_opts(scope, action: :update_blob)
                  ) do
               {:ok, blob} -> {:cont, {:ok, blob}}
               {:error, error} -> {:halt, {:error, error}}

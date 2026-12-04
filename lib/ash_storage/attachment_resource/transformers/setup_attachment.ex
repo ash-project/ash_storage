@@ -11,6 +11,12 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
   def before?(_), do: false
 
   alias AshStorage.AttachmentResource.Info
+  alias AshStorage.Transformers.InternalActions
+
+  import InternalActions, only: [error: 3]
+
+  # The actions this transformer generates
+  @generated_actions [:create_attachment, :read_attachments, :destroy_attachment]
 
   def transform(dsl_state) do
     blob_resource =
@@ -19,7 +25,9 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     belongs_to_resources = Info.parents(dsl_state)
     hosts = Info.hosts(dsl_state)
 
-    with :ok <- validate_hosts(dsl_state, hosts, belongs_to_resources) do
+    with :ok <- validate_hosts(dsl_state, hosts, belongs_to_resources),
+         :ok <-
+           InternalActions.check_names(dsl_state, @generated_actions, "an attachment") do
       dsl_state
       |> add_attributes(belongs_to_resources)
       |> add_relationships(blob_resource, belongs_to_resources)
@@ -79,10 +87,6 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
     |> Enum.find_value(fn {value, count} -> if count > 1, do: value end)
   end
 
-  defp error(module, path, message) do
-    {:error, Spark.Error.DslError.exception(module: module, path: path, message: message)}
-  end
-
   defp add_attributes(dsl_state, belongs_to_resources) do
     base_attrs = [
       {:name, :string, allow_nil?: false, public?: true, writable?: true}
@@ -113,7 +117,8 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
              blob_resource,
              allow_nil?: false,
              public?: true,
-             attribute_writable?: true
+             attribute_writable?: true,
+             read_action: :read_blobs
            ) do
       Enum.reduce(belongs_to_resources, {:ok, dsl_state}, fn %{
                                                                name: name,
@@ -174,13 +179,14 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
       end
 
     with {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :create, :create,
-             primary?: true,
-             accept: accept
-           ),
+           Ash.Resource.Builder.add_action(dsl_state, :create, :create_attachment, accept: accept),
          {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :read, :read, primary?: true) do
-      Ash.Resource.Builder.add_action(dsl_state, :destroy, :destroy, primary?: true)
+           Ash.Resource.Builder.add_action(dsl_state, :read, :read_attachments),
+         {:ok, dsl_state} <-
+           Ash.Resource.Builder.add_action(dsl_state, :destroy, :destroy_attachment,
+             atomic_upgrade_with: :read_attachments
+           ) do
+      InternalActions.add_fallback_read(dsl_state, "an attachment")
     end
   end
 

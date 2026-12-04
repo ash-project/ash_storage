@@ -2,6 +2,29 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   @moduledoc false
   use Spark.Dsl.Transformer
 
+  alias AshStorage.Transformers.InternalActions
+
+  # The actions this transformer generates
+  @generated_actions [
+    :create_blob,
+    :read_blobs,
+    :destroy_blob,
+    :update_blob,
+    :mark_for_purge,
+    :complete_analysis,
+    :create_variant,
+    :run_pending_analyzers,
+    :run_pending_variants,
+    :purge_blob
+  ]
+
+  # The generated actions AshOban triggers run
+  @trigger_actions [
+    :run_pending_analyzers,
+    :run_pending_variants,
+    :purge_blob
+  ]
+
   @before_transformers [
     Ash.Resource.Transformers.DefaultAccept,
     Ash.Resource.Transformers.SetTypes,
@@ -16,11 +39,16 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   def before?(_), do: false
 
   def transform(dsl_state) do
-    dsl_state
-    |> add_attributes()
-    |> add_relationships()
-    |> add_calculations()
-    |> add_actions()
+    with :ok <- InternalActions.check_names(dsl_state, @generated_actions, "a blob"),
+         :ok <- InternalActions.check_triggers(dsl_state, @trigger_actions, [:read_blobs]),
+         {:ok, dsl_state} <-
+           dsl_state
+           |> add_attributes()
+           |> add_relationships()
+           |> add_calculations()
+           |> add_actions() do
+      InternalActions.add_fallback_read(dsl_state, "a blob")
+    end
   end
 
   defp add_attributes(dsl_state) do
@@ -61,6 +89,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
              blob_resource,
              source_attribute: :variant_of_blob_id,
              define_attribute?: false,
+             read_action: :read_blobs,
              public?: true
            ) do
       Ash.Resource.Builder.add_relationship(
@@ -69,6 +98,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
         :variants,
         blob_resource,
         destination_attribute: :variant_of_blob_id,
+        read_action: :read_blobs,
         public?: true
       )
     end
@@ -92,8 +122,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
 
   defp add_actions({:ok, dsl_state}) do
     with {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :create, :create,
-             primary?: true,
+           Ash.Resource.Builder.add_action(dsl_state, :create, :create_blob,
              accept: [
                :key,
                :filename,
@@ -106,22 +135,24 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
                :analyzers
              ]
            ),
+         # keyset pagination for the AshOban triggers that read through it
          {:ok, pagination} <-
-           Ash.Resource.Builder.build_pagination(keyset?: true),
+           Ash.Resource.Builder.build_pagination(keyset?: true, required?: false),
          {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :read, :read,
-             primary?: true,
-             pagination: pagination
+           Ash.Resource.Builder.add_action(dsl_state, :read, :read_blobs, pagination: pagination),
+         {:ok, dsl_state} <-
+           Ash.Resource.Builder.add_action(dsl_state, :destroy, :destroy_blob,
+             atomic_upgrade_with: :read_blobs
            ),
          {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :destroy, :destroy, primary?: true),
-         {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_action(dsl_state, :update, :update_metadata,
-             accept: [:metadata, :analyzers, :pending_analyzers, :pending_variants]
+           Ash.Resource.Builder.add_action(dsl_state, :update, :update_blob,
+             accept: [:metadata, :analyzers, :pending_analyzers, :pending_variants],
+             atomic_upgrade_with: :read_blobs
            ),
          {:ok, dsl_state} <-
            Ash.Resource.Builder.add_action(dsl_state, :update, :mark_for_purge,
-             accept: [:pending_purge]
+             accept: [:pending_purge],
+             atomic_upgrade_with: :read_blobs
            ),
          {:ok, dsl_state} <- add_complete_analysis_action(dsl_state),
          {:ok, dsl_state} <- add_run_pending_analyzers_action(dsl_state),
@@ -132,7 +163,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
 
       Ash.Resource.Builder.add_action(dsl_state, :destroy, :purge_blob,
         changes: [purge_change],
-        require_atomic?: false
+        require_atomic?: false,
+        atomic_upgrade_with: :read_blobs
       )
     end
   end
@@ -161,7 +193,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     Ash.Resource.Builder.add_action(dsl_state, :update, :complete_analysis,
       accept: [],
       arguments: [analyzer_key_arg, status_arg, metadata_to_merge_arg, error_arg, write_error_arg],
-      changes: [complete_change]
+      changes: [complete_change],
+      atomic_upgrade_with: :read_blobs
     )
   end
 
@@ -190,7 +223,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     Ash.Resource.Builder.add_action(dsl_state, :update, :run_pending_variants,
       accept: [],
       require_atomic?: false,
-      changes: [change]
+      changes: [change],
+      atomic_upgrade_with: :read_blobs
     )
   end
 
@@ -203,7 +237,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     Ash.Resource.Builder.add_action(dsl_state, :update, :run_pending_analyzers,
       accept: [],
       require_atomic?: false,
-      changes: [change]
+      changes: [change],
+      atomic_upgrade_with: :read_blobs
     )
   end
 end

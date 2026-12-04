@@ -25,7 +25,7 @@ defmodule AshStorage.AttachmentResourceTest do
     end
 
     test "create action accepts FK attributes" do
-      action = Ash.Resource.Info.action(Attachment, :create)
+      action = Ash.Resource.Info.action(Attachment, :create_attachment)
       assert :post_id in action.accept
       assert :blob_id in action.accept
       assert :name in action.accept
@@ -61,7 +61,7 @@ defmodule AshStorage.AttachmentResourceTest do
     end
 
     test "create action accepts both FK attributes" do
-      action = Ash.Resource.Info.action(MultiAttachment, :create)
+      action = Ash.Resource.Info.action(MultiAttachment, :create_attachment)
       assert :post_id in action.accept
       assert :comment_id in action.accept
       assert :blob_id in action.accept
@@ -93,7 +93,7 @@ defmodule AshStorage.AttachmentResourceTest do
     end
 
     test "create action accepts polymorphic attributes" do
-      action = Ash.Resource.Info.action(PolymorphicAttachment, :create)
+      action = Ash.Resource.Info.action(PolymorphicAttachment, :create_attachment)
       assert :record_type in action.accept
       assert :record_id in action.accept
       assert :blob_id in action.accept
@@ -114,10 +114,15 @@ defmodule AshStorage.AttachmentResourceTest do
   end
 
   describe "common (all modes)" do
-    test "all have read and destroy actions" do
+    test "all have the generated actions, none of them primary, and the fallback read" do
       for resource <- [Attachment, MultiAttachment, PolymorphicAttachment] do
-        assert Ash.Resource.Info.action(resource, :read).type == :read
-        assert Ash.Resource.Info.action(resource, :destroy).type == :destroy
+        actions = resource |> Ash.Resource.Info.actions() |> Map.new(&{&1.name, &1})
+
+        assert Map.keys(actions) |> Enum.sort() ==
+                 [:create_attachment, :destroy_attachment, :read, :read_attachments]
+
+        assert Enum.filter(Map.values(actions), & &1.primary?) == [actions.read]
+        assert actions.destroy_attachment.atomic_upgrade_with == :read_attachments
       end
     end
 

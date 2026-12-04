@@ -30,18 +30,34 @@ defmodule AshStorage.BlobResource do
   - `metadata` (map, default `%{}`)
   - `pending_purge` (boolean, default `false`) - whether this blob is awaiting async deletion
 
-  The following actions are added:
-  - `:create` (create) - accepts all blob attributes
-  - `:read` (read)
-  - `:destroy` (destroy)
-  - `:update_metadata` (update) - accepts only `:metadata`
+  The following actions are added. AshStorage calls them itself; call
+  `AshStorage.Operations` and the host's actions instead. A resource that
+  declares an action under one of these names does not compile.
+
+  - `:create_blob` (create) - accepts the blob attributes
+  - `:read_blobs` (read) - with optional keyset pagination; the read
+    action the AshOban triggers below should name
+  - `:destroy_blob` (destroy)
+  - `:update_blob` (update) - the attributes the library updates
   - `:mark_for_purge` (update) - sets `pending_purge` to `true`
-  - `:complete_analysis` (update) - records one analyzer's outcome: its `status`,
-    the metadata it found (`metadata_to_merge`), when it failed, the reason
-    as text (`error`), and when writing its `write_attributes` to the host
-    record failed, that reason as text (`write_error`)
-  - `:purge_blob` (destroy) - destroys the blob's variants and then the record, and
-    deletes their files from storage
+  - `:complete_analysis` (update) - records one analyzer's outcome:
+    its `status`, the metadata it found (`metadata_to_merge`), when it failed,
+    the reason as text (`error`), and when writing its `write_attributes` to the
+    host record failed, that reason as text (`write_error`)
+  - `:create_variant` (create)
+  - `:run_pending_analyzers` (update) - runs the `analyze: :oban`
+    analyzers
+  - `:run_pending_variants` (update) - generates the
+    `generate: :oban` variants
+  - `:purge_blob` (destroy) - destroys the blob's variants and then the
+    record, and deletes their files from storage
+
+  None of them is primary. When the resource declares no primary read, a
+  primary `:read` with the pagination of `defaults [:read]` is added, so that
+  `Ash.read/2` and `Ash.get/3` work; a primary read you declare, or
+  `defaults [:read]`, replaces it. A non-primary read named `:read` on a
+  resource without a primary read does not compile. Declare create, update and
+  destroy actions as you need them.
 
   For policies on a blob resource, see
   [Authorization and multitenancy](authorization.md).
@@ -49,7 +65,7 @@ defmodule AshStorage.BlobResource do
   ## AshOban integration
 
   To enable async file purging, add `AshOban` to your blob resource's extensions
-  and define a trigger that targets the `:purge_blob` action:
+  and define a trigger that runs the `:purge_blob` action:
 
       defmodule MyApp.Storage.Blob do
         use Ash.Resource,
@@ -59,6 +75,7 @@ defmodule AshStorage.BlobResource do
           triggers do
             trigger :purge_blob do
               action :purge_blob
+              read_action :read_blobs
               where expr(pending_purge == true)
               scheduler_cron "* * * * *"
               max_attempts 3
@@ -67,10 +84,18 @@ defmodule AshStorage.BlobResource do
         end
       end
 
+  AshStorage enqueues the jobs by trigger name: `:purge_blob`,
+  `:run_pending_analyzers` and `:run_pending_variants`. `read_action
+  :read_blobs` is optional: without it a trigger reads through the primary
+  read, which works for the fallback `:read` and for `defaults [:read]`, but
+  fails to compile once you declare a primary read without keyset pagination,
+  and skips the blobs that read filters out. A `read_action` that names no read
+  action of the resource does not compile.
+
   When AshOban is detected on the blob resource, dependent attachment purging
   on record destroy will mark blobs as `pending_purge: true` instead of
   deleting files synchronously. The AshOban trigger then picks them up and
-  runs the `:purge_blob` action, which removes the blob's variants first and then
+  runs `:purge_blob`, which removes the blob's variants first and then
   the blob, with their files.
   """
 

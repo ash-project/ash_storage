@@ -40,7 +40,7 @@ defmodule AshStorage.Verifiers.ValidateObanVariants do
                  triggers do
                    trigger :run_pending_variants do
                      action :run_pending_variants
-                     read_action :read
+                     read_action :read_blobs
                      where expr(...)
                      scheduler_cron("* * * * *")
                    end

@@ -40,7 +40,7 @@ defmodule AshStorage.Verifiers.ValidateObanAnalyzers do
                  triggers do
                    trigger :run_pending_analyzers do
                      action :run_pending_analyzers
-                     read_action :read
+                     read_action :read_blobs
                      where expr(...)
                      scheduler_cron("* * * * *")
                    end

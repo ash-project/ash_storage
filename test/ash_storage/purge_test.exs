@@ -14,7 +14,7 @@ defmodule AshStorage.PurgeTest do
 
     [variant] = Ash.load!(source, :variants).variants
 
-    Ash.create!(AshStorage.Test.PolymorphicAttachment, %{
+    Ash.Seed.seed!(AshStorage.Test.PolymorphicAttachment, %{
       name: "plain",
       record_type: AshStorage.Info.record_type(AshStorage.Test.Matrix.Plain.Post),
       record_id: other.id,
@@ -33,8 +33,8 @@ defmodule AshStorage.PurgeTest do
     post = Ash.create!(Post, %{title: "orphans"})
     {:ok, %{blob: one}} = Operations.attach(post, :documents, "1", filename: "1.txt")
     {:ok, %{blob: two}} = Operations.attach(post, :documents, "2", filename: "2.txt")
-    Ash.destroy!(one)
-    Ash.destroy!(two)
+    Ash.destroy!(one, action: :destroy_blob)
+    Ash.destroy!(two, action: :destroy_blob)
 
     assert {:ok, [_]} = Operations.detach(post, :documents, blob_id: one.id)
     assert {:ok, [_]} = Operations.purge(post, :documents, blob_id: two.id)

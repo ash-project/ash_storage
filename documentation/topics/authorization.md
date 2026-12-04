@@ -53,7 +53,7 @@ defmodule MyApp.StorageBlob do
     triggers do
       trigger :run_pending_analyzers do
         action :run_pending_analyzers
-        read_action :read
+        read_action :read_blobs
         where expr(pending_analyzers == true)
         scheduler_cron "* * * * *"
         # the actor a job runs as when the call that enqueued it stored none
@@ -226,9 +226,17 @@ On the host resource, AshStorage generates update actions:
   input and sets only the attributes those analyzers name.
 
 On the blob and attachment resources, AshStorage generates the actions it calls
-itself, listed in `AshStorage.BlobResource` and `AshStorage.AttachmentResource`.
-The library is their only intended caller, which is what the bypass and the
-absence of other policies for them express.
+itself, listed in `AshStorage.BlobResource` and
+`AshStorage.AttachmentResource`. None of them is primary. The library is their
+only intended caller, which is what the bypass and the absence of other
+policies for them express. When a blob or attachment resource declares no
+primary read, AshStorage also adds a primary `:read` with the pagination of
+`defaults [:read]`, which the library does not call.
+
+A policy for `action_type(:read)` covers the library's reads (`:read_blobs`,
+`:read_attachments`) and the primary read alike. A policy for `action(:read)`,
+or for `action(:destroy)`, covers only the actions you declare under that name,
+not the library's.
 
 ## Direct uploads
 
@@ -287,8 +295,9 @@ that enqueued them.
 - The actor is stored only when the trigger, or `config :ash_oban,
   :actor_persister`, has an actor persister. Otherwise the job runs with no
   actor, or with the trigger's `default_actor` (AshOban 0.8.11 or later), as in
-  the blob resource above. Give `:run_pending_variants` and `:purge_blob`
-  triggers the same `default_actor` when you have them.
+  the blob resource above. Give the triggers on
+  `:run_pending_variants` and `:purge_blob` the same
+  `default_actor` when you have them.
 - AshOban marks its read of the blob a trigger runs on, and
   `AshOban.Checks.AshObanInteraction` matches that mark; the library's calls in
   the job carry AshStorage's marker.
@@ -325,7 +334,8 @@ makes, including the jobs it enqueues.
 - Field policies on the blob and attachment resources are not supported. The
   library reads and updates fields such as `key`, `metadata` and `analyzers`
   as the caller, and a field policy that refuses a caller breaks that caller's
-  attaches, for example inside an analyzer's `:complete_analysis` update, with
+  attaches, for example inside an analyzer's `:complete_analysis`
+  update, with
   or without the bypass. Field policies there work only if they admit every
   caller of a host action.
 - Who may download a file. That is decided by whoever holds its URL and by the

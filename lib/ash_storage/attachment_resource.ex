@@ -72,9 +72,20 @@ defmodule AshStorage.AttachmentResource do
 
   ## Actions
 
-  - `:create` (create)
-  - `:read` (read)
-  - `:destroy` (destroy)
+  AshStorage calls these itself; call `AshStorage.Operations` and the host's
+  actions instead. A resource that declares an action under one of these names
+  does not compile.
+
+  - `:create_attachment` (create)
+  - `:read_attachments` (read)
+  - `:destroy_attachment` (destroy)
+
+  None of them is primary. When the resource declares no primary read, a
+  primary `:read` with the pagination of `defaults [:read]` is added, so that
+  `Ash.read/2`, `Ash.get/3` and loads work;
+  a primary read you declare, or `defaults [:read]`, replaces it. A
+  non-primary read named `:read` on a resource without a primary read does not
+  compile.
 
   For policies on an attachment resource, and for what its `url` calculation
   and the host's URL calculations return to readers those policies refuse, see
