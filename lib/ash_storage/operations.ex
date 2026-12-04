@@ -129,8 +129,10 @@ defmodule AshStorage.Operations do
                  service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
                  metadata: metadata
                },
+               # until an attach confirms the upload
+               :pending,
                # No host action authorizes this, so the blob is created as one
-               # of the library's own calls; the caller authorizes beforehand
+               # of the library's calls; the caller authorizes beforehand
                Scope.to_opts(scope)
              ),
            {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do

@@ -89,13 +89,13 @@ defmodule AshStorage.Pipeline.Purge do
   defp referenced_with_target?(_variant, _scope, nil), do: {:ok, false}
   defp referenced_with_target?(variant, scope, target), do: referenced?(variant, target, scope)
 
-  @doc "Sets `pending_purge` on `blob`, for the `:purge_blob` job to remove it."
+  @doc "Moves `blob` to `:purging`, for the `:purge_blob` job to remove it."
   @spec mark(struct(), Scope.t()) :: {:ok, struct()} | {:error, term()}
   def mark(blob, %Scope{} = scope) do
     AshStorage.Pipeline.Rows.update_blob(
       blob,
       :mark_for_purge,
-      %{pending_purge: true},
+      %{state: :purging},
       Scope.to_opts(scope)
     )
   end

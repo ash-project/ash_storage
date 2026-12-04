@@ -45,6 +45,8 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert blob.filename == "plain.txt"
           assert attachment.blob_id == blob.id
+          # a direct upload's blob is confirmed by the attach
+          assert Ash.get!(m.blob, blob.id, m.rows).state == :stored
           assert {:ok, "hello"} = Store.download(blob.key, [])
           assert Ash.load!(record, [plain: :blob], m.inspect).plain.blob.id == blob.id
         end)
@@ -104,6 +106,7 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert [variant] = Ash.load!(blob, :variants, m.rows).variants
           assert variant.variant_name == "upper"
+          assert variant.state == :stored
           assert {:ok, "SHOUT"} = Store.download(variant.key, [])
 
           assert {:ok, %{blob: binary}} =
@@ -329,7 +332,7 @@ defmodule AshStorage.AttachMatrixTest do
         assert Exception.message(error) =~ "blob_not_found"
 
         marked = direct_upload!(m.post, :plain, "marked", m.caller)
-        marked = Ash.Seed.update!(marked, %{pending_purge: true})
+        marked = Ash.Seed.update!(marked, %{state: :purging})
         assert {:error, error} = update_with_blob(post, :plain, marked, m.caller)
         assert Exception.message(error) =~ "blob_not_found"
 

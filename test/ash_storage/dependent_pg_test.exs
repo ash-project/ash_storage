@@ -220,9 +220,9 @@ defmodule AshStorage.DependentPgTest do
         assert :ok = Ash.destroy(post)
 
         assert [] = rows(PgAttachment, [cover, document])
-        assert Ash.get!(PgBlob, cover.id).pending_purge
+        assert Ash.get!(PgBlob, cover.id).state == :purging
         assert Store.exists?(cover.key)
-        refute Ash.get!(PgBlob, document.id).pending_purge
+        assert Ash.get!(PgBlob, document.id).state == :stored
       end
     end
   end
@@ -331,7 +331,7 @@ defmodule AshStorage.DependentPgTest do
         trigger :purge_blob do
           action :purge_blob
           read_action :read_blobs
-          where expr(pending_purge == true)
+          where expr(state == :purging)
           queue(:dependent_pg_swept_purge_blob)
           scheduler_module_name(AshStorage.DependentPgTest.Swept.PurgeBlobScheduler)
           worker_module_name(AshStorage.DependentPgTest.Swept.PurgeBlobWorker)
@@ -404,7 +404,7 @@ defmodule AshStorage.DependentPgTest do
         trigger :sweep_huge do
           action :purge_blob
           read_action :read_blobs
-          where expr(pending_purge == true)
+          where expr(state == :purging)
           queue(:dependent_pg_renamed_sweep_huge)
           scheduler_module_name(AshStorage.DependentPgTest.Renamed.SweepHugeScheduler)
           worker_module_name(AshStorage.DependentPgTest.Renamed.SweepHugeWorker)
@@ -463,7 +463,7 @@ defmodule AshStorage.DependentPgTest do
 
       assert :ok = Ash.destroy(post)
 
-      assert Ash.get!(PgBlob, blob.id).pending_purge
+      assert Ash.get!(PgBlob, blob.id).state == :purging
       assert_enqueued(worker: worker(PgBlob, :purge_blob))
       assert Store.exists?(blob.key)
 
@@ -479,7 +479,7 @@ defmodule AshStorage.DependentPgTest do
 
       assert :ok = Ash.destroy(post)
 
-      assert Ash.get!(Swept, blob.id).pending_purge
+      assert Ash.get!(Swept, blob.id).state == :purging
       assert [job] = all_enqueued()
       assert job.worker == inspect(worker(Swept, :purge_blob))
 
@@ -495,7 +495,7 @@ defmodule AshStorage.DependentPgTest do
 
       assert {:error, _} = failing_destroy(post)
 
-      refute Ash.get!(PgBlob, blob.id).pending_purge
+      assert Ash.get!(PgBlob, blob.id).state == :stored
       refute_enqueued(worker: worker(PgBlob, :purge_blob))
       assert [_] = rows(PgAttachment, [blob])
     end

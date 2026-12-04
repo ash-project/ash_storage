@@ -332,7 +332,7 @@ defmodule AshStorage.InternalActionsTest do
       assert error.message == """
              The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
 
-                 where expr(pending_purge == true)
+                 where expr(state == :purging)
              """
     end
 
@@ -531,7 +531,7 @@ defmodule AshStorage.InternalActionsTest do
   defp trigger_blob(module, read_action, actions \\ "", trigger \\ {:purge, :purge_blob}) do
     {name, action, where} =
       case trigger do
-        {name, action} -> {name, action, "where expr(pending_purge == true)"}
+        {name, action} -> {name, action, "where expr(state == :purging)"}
         {name, action, where} -> {name, action, where}
       end
 

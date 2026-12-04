@@ -74,7 +74,16 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:service_opts, :map, [allow_nil?: true, default: %{}] ++ internal},
       {:metadata, :map, [allow_nil?: true, default: %{}] ++ public},
       {:analyzers, :map, [allow_nil?: true, default: %{}] ++ internal},
-      {:pending_purge, :boolean, [allow_nil?: false, default: false] ++ internal},
+      # Where the blob is in its life: `:pending` while a direct upload has not
+      # been confirmed, `:stored` once its file is in the service, `:purging`
+      # once a purge job is to remove it. The default makes existing rows
+      # `:stored` when the column is added.
+      {:state, :atom,
+       [
+         allow_nil?: false,
+         default: :stored,
+         constraints: [one_of: [:pending, :stored, :purging]]
+       ] ++ internal},
       {:pending_analyzers, :boolean, [allow_nil?: false, default: false] ++ internal},
       {:pending_variants, :boolean, [allow_nil?: false, default: false] ++ internal},
       {:variant_of_blob_id, :uuid, [allow_nil?: true] ++ internal},
@@ -82,9 +91,14 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:variant_digest, :string, [allow_nil?: true] ++ internal}
     ]
 
-    Enum.reduce(attrs, {:ok, dsl_state}, fn {name, type, opts}, {:ok, dsl_state} ->
-      Ash.Resource.Builder.add_new_attribute(dsl_state, name, type, opts)
-    end)
+    with {:ok, dsl_state} <-
+           Enum.reduce(attrs, {:ok, dsl_state}, fn {name, type, opts}, {:ok, dsl_state} ->
+             Ash.Resource.Builder.add_new_attribute(dsl_state, name, type, opts)
+           end),
+         {:ok, dsl_state} <-
+           Ash.Resource.Builder.add_new_create_timestamp(dsl_state, :inserted_at, internal) do
+      Ash.Resource.Builder.add_new_update_timestamp(dsl_state, :updated_at, internal)
+    end
   end
 
   defp add_relationships({:ok, dsl_state}) do

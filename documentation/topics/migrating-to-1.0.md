@@ -958,7 +958,7 @@ yours: AshStorage does not enqueue on them.
   ```text
   The AshOban trigger `:purge_blob` on MyApp.StorageBlob has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
 
-      where expr(pending_purge == true)
+      where expr(state == :purging)
   ```
 
 - A `dependent: :purge` destroy leaves the files to a job only when the blob
@@ -1046,8 +1046,8 @@ accept list could change them. Now:
 
 | Resource | Public, writable | Public, not writable | Private, not writable |
 |---|---|---|---|
-| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `analyzers`, `pending_purge`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest` |
-| Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys |
+| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `analyzers`, `state`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `inserted_at`, `updated_at` |
+| Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys, `inserted_at` |
 
 Relationships stay public. The generated actions accept no input; the library
 sets the attributes itself. `metadata` is public and writable, and still holds
@@ -1086,5 +1086,63 @@ for example the analyzers' status:
 ```elixir
 calculations do
   calculate :analysis, :map, expr(analyzers), public?: true
+end
+```
+
+## `pending_purge` becomes `state`; blobs and attachments get timestamps
+
+This affects every application with a blob or attachment table, and the
+`:purge_blob` trigger.
+
+What changed: blob rows record where a blob is in its life in `state`, which
+replaces the `pending_purge` flag, and blob and attachment rows get
+timestamps.
+
+- `state` is `:pending` for a blob that
+  `AshStorage.Operations.prepare_direct_upload/3` created, until the attach
+  that uses it confirms the upload; `:stored` once the file is in the service;
+  `:purging` once a `dependent: :purge` destroy has left the blob to the purge
+  job. It defaults to `:stored`.
+- Blob rows get `inserted_at` and `updated_at`, attachment rows `inserted_at`,
+  unless the resource declares attributes of those names, which it keeps. All
+  of these are private.
+- A blob that is `:purging` cannot be attached.
+
+Who this affects: everyone with existing blob and attachment tables; and
+the `:purge_blob` trigger, whose `where` read `pending_purge`.
+
+What to do: generate the migrations. The generator asks
+`Are you renaming storage_blobs.pending_purge? [Yn]`, and its default is yes.
+**Answer no**: `state` holds other values than `pending_purge`, so the column
+is not to be renamed. Answered no, the generator writes the `add` of `state` and the `remove` of `pending_purge` in one
+`alter`. Split that `alter`, and move blobs that await a purge to `:purging`
+between the two:
+
+```elixir
+def up do
+  alter table(:storage_blobs) do
+    add(:state, :text, null: false, default: "stored")
+    # ... the timestamps, as generated
+  end
+
+  execute("UPDATE storage_blobs SET state = 'purging' WHERE pending_purge")
+
+  alter table(:storage_blobs) do
+    remove(:pending_purge)
+  end
+end
+```
+
+Use your blob table's name. Without the `UPDATE`, blobs that awaited a purge
+become `:stored` blobs no attachment uses: their files stay in the service,
+and no job removes them. Existing rows get the time of the migration as their
+timestamps.
+
+Change the purge trigger's `where`:
+
+```elixir
+trigger :purge_blob do
+  action :purge_blob
+  where expr(state == :purging)
 end
 ```

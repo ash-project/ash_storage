@@ -57,6 +57,8 @@ defmodule AshStorage.AttachmentResource do
   Always added:
   - `name` (string, required) - attachment name (e.g. "avatar"); public, not
     writable
+  - `inserted_at` - private, unless the resource declares an attribute of that
+    name
 
   When no `belongs_to_resource` is declared (polymorphic mode), private and
   not writable:

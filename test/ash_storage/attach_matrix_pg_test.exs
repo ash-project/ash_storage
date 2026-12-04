@@ -302,7 +302,7 @@ defmodule AshStorage.AttachMatrixPgTest do
         Ash.destroy!(post, m.caller)
 
         marked = Ash.get!(m.blob, blob.id, m.rows)
-        assert marked.pending_purge
+        assert marked.state == :purging
         assert Store.exists?(blob.key)
 
         assert_enqueued(worker: worker(m.blob, :purge_blob))
@@ -324,7 +324,7 @@ defmodule AshStorage.AttachMatrixPgTest do
 
         Ash.destroy!(post, m.caller)
 
-        refute Ash.get!(m.blob, shared.id, m.rows).pending_purge
+        assert Ash.get!(m.blob, shared.id, m.rows).state == :stored
         assert Store.exists?(shared.key)
       end)
     end
@@ -338,7 +338,7 @@ defmodule AshStorage.AttachMatrixPgTest do
         blob =
           Ash.Seed.update!(blob, %{
             service_name: AshStorage.Test.FailingDeleteService,
-            pending_purge: true
+            state: :purging
           })
 
         AshOban.run_trigger(blob, :purge_blob)

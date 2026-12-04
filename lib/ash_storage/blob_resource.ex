@@ -37,8 +37,14 @@ defmodule AshStorage.BlobResource do
   - `service_name` (atom, required)
   - `service_opts` (map, default `%{}`) - persisted service options for async operations
   - `analyzers` (map, default `%{}`) - each analyzer's status
-  - `pending_purge`, `pending_analyzers`, `pending_variants` (booleans, default
-    `false`) - work a background job still has to do
+  - `state` (atom, default `:stored`) - `:pending` from
+    `AshStorage.Operations.prepare_direct_upload/3` until an attach confirms
+    the upload, `:stored` once the file is in the service, `:purging` once a
+    purge job is to remove the blob
+  - `pending_analyzers`, `pending_variants` (booleans, default `false`) - work
+    a background job still has to do
+  - `inserted_at`, `updated_at` - timestamps, unless the resource declares
+    attributes of those names
   - `variant_of_blob_id`, `variant_name`, `variant_digest` - set on a variant's
     blob
 
@@ -55,7 +61,7 @@ defmodule AshStorage.BlobResource do
     action the AshOban triggers below should name
   - `:destroy_blob` (destroy)
   - `:update_blob` (update)
-  - `:mark_for_purge` (update) - sets `pending_purge` to `true`
+  - `:mark_for_purge` (update) - moves the blob to `:purging`
   - `:complete_analysis` (update) - records one analyzer's outcome:
     its `status`, the metadata it found (`metadata_to_merge`), when it failed,
     the reason as text (`error`), and when writing its `write_attributes` to the
@@ -92,7 +98,7 @@ defmodule AshStorage.BlobResource do
             trigger :purge_blob do
               action :purge_blob
               read_action :read_blobs
-              where expr(pending_purge == true)
+              where expr(state == :purging)
               scheduler_cron "* * * * *"
               max_attempts 3
             end
@@ -104,7 +110,7 @@ defmodule AshStorage.BlobResource do
   `:run_pending_analyzers` and `:run_pending_variants`, and each must run the
   action of its name: a trigger with one of these names that runs another
   action does not compile. A trigger's `where` picks the blobs its job is for:
-  `pending_purge == true` for `:purge_blob`, `pending_analyzers == true` for
+  `state == :purging` for `:purge_blob`, `pending_analyzers == true` for
   `:run_pending_analyzers` and `pending_variants == true` for
   `:run_pending_variants`. The `:purge_blob` action purges any blob it is given,
   so the `where` of the `:purge_blob` trigger is required: without it the
@@ -119,7 +125,7 @@ defmodule AshStorage.BlobResource do
   `read_action` that names no read action of the resource does not compile.
 
   With the `:purge_blob` trigger, dependent attachment purging on record
-  destroy marks blobs as `pending_purge: true` instead of deleting files
+  destroy moves blobs to `state: :purging` instead of deleting files
   synchronously. The trigger then picks them up and runs `:purge_blob`, which
   removes the blob's variants first and then the blob, with their files.
   """
