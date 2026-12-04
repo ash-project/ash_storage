@@ -6,7 +6,12 @@ defmodule AshStorage.AttachMatrixPgTest do
   # resources whose primary read returns nothing.
   use AshStorage.RepoCase,
     async: false,
-    parameterize: [%{config: :plain}, %{config: :deny}, %{config: :empty_read}]
+    parameterize: [
+      %{config: :plain},
+      %{config: :deny},
+      %{config: :empty_read},
+      %{config: :polymorphic}
+    ]
 
   use Oban.Testing, repo: AshStorage.TestRepo
 
@@ -19,7 +24,15 @@ defmodule AshStorage.AttachMatrixPgTest do
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
-  alias AshStorage.Test.{KnownGap, PgAttachment, PgBlob, PgPost}
+
+  alias AshStorage.Test.{
+    KnownGap,
+    PgAttachment,
+    PgBlob,
+    PgPolymorphicAttachment,
+    PgPolymorphicPost,
+    PgPost
+  }
 
   # Blob and attachment rows that allow nothing but the library's and AshOban's
   # calls, and a host that requires an actor
@@ -99,6 +112,19 @@ defmodule AshStorage.AttachMatrixPgTest do
       inspect: [authorize?: false],
       rows: [authorize?: false, action: :read_blobs],
       attachment_rows: [authorize?: false, action: :read_attachments]
+    }
+  end
+
+  # `PgBlob` under a polymorphic attachment resource with a table of its own
+  defp configuration(:polymorphic) do
+    %{
+      post: PgPolymorphicPost,
+      blob: PgBlob,
+      attachment: PgPolymorphicAttachment,
+      caller: [],
+      inspect: [],
+      rows: [action: :read_blobs],
+      attachment_rows: [action: :read_attachments]
     }
   end
 
@@ -379,12 +405,18 @@ defmodule AshStorage.AttachMatrixPgTest do
   # has no variant rows for the foreign key to trip over.
   defp binary, do: [content_type: "application/octet-stream"]
 
+  # How an attachment row names `post`: its foreign key, or its record id
+  defp owner_filter(post) do
+    Ash.Resource.Info.relationship(post.__struct__, :cover_image).destination_attribute
+    |> then(&{&1, to_string(post.id)})
+  end
+
   defp fail(_changeset, _record), do: {:error, "a later hook failed"}
 
   defp assert_old_intact(m, post, name, old) do
     assert [%{blob_id: blob_id}] =
              m.attachment
-             |> Ash.Query.filter(post_id == ^post.id and name == ^to_string(name))
+             |> Ash.Query.filter(^[{:name, to_string(name)}, owner_filter(post)])
              |> Ash.read!(m.attachment_rows)
 
     assert blob_id == old.id

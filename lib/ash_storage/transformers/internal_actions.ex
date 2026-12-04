@@ -172,6 +172,39 @@ defmodule AshStorage.Transformers.InternalActions do
     %{names: Enum.uniq(names), primary: primary}
   end
 
+  @doc "The message of a blob resource's `:unique_key` identity."
+  def key_message, do: "is already used by another file on this service"
+
+  @doc """
+  The options of an identity the library adds. On a data layer without unique
+  constraints, which requires `pre_check_with` on every identity (ETS,
+  Mnesia), the identity is checked before the insert, through the resource's
+  primary read: a primary read that hides rows hides them from the check.
+  """
+  def identity_opts(dsl_state, opts) do
+    # `pre_check_with` alone turns the check on. It is set here rather than
+    # left to Ash's `SetPreCheckWith`, which may run before the transformer
+    # that adds the identity, and which refuses `pre_check?` next to it.
+    # Without a domain there is nothing to check with, and Ash says so.
+    domain = Spark.Dsl.Transformer.get_persisted(dsl_state, :domain)
+
+    if pre_check?(dsl_state) and domain,
+      do: Keyword.put(opts, :pre_check_with, domain),
+      else: opts
+  end
+
+  @doc """
+  Whether the resource's data layer checks identities only before an action
+  (ETS, Mnesia). That check is a `before_action` hook, so an update on such a
+  data layer cannot be atomic.
+  """
+  def pre_check?(dsl_state) do
+    data_layer = Ash.DataLayer.data_layer(dsl_state)
+
+    Code.ensure_loaded?(data_layer) and function_exported?(data_layer, :verifiers, 0) and
+      Ash.DataLayer.Verifiers.RequirePreCheckWith in data_layer.verifiers()
+  end
+
   @doc "A compile error on `module` at `path`, as a transformer returns it."
   def error(module, path, message) do
     {:error, Spark.Error.DslError.exception(module: module, path: path, message: message)}

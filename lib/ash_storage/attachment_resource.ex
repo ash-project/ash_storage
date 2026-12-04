@@ -59,6 +59,17 @@ defmodule AshStorage.AttachmentResource do
     writable
   - `inserted_at` - private, unless the resource declares an attribute of that
     name
+  - `single` (boolean) - `true` on the row of a `has_one_attached`, `nil` on
+    the rows of a `has_many_attached`; private, not writable
+
+  An identity per owner allows one row per record and name of a
+  `has_one_attached`: `:unique_single_<name>` on `<name>_id`, `name` and
+  `single` for each `belongs_to_resource`, or `:unique_single_record` on
+  `record_type`, `record_id`, `name` and `single`. Under multitenancy they are
+  per tenant. On a data layer without unique indexes (ETS, Mnesia), Ash checks
+  them in a `before_action` hook through the primary read, so a primary read
+  that hides rows hides them from the check, and an update action you declare
+  on the resource needs `require_atomic? false`.
 
   When no `belongs_to_resource` is declared (polymorphic mode), private and
   not writable:

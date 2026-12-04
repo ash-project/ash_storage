@@ -1146,3 +1146,116 @@ trigger :purge_blob do
   where expr(state == :purging)
 end
 ```
+
+## Uniqueness is enforced
+
+This affects every application with blob and attachment tables, and
+attachments whose `path` returns a fixed key.
+
+What changed: the blob and attachment resources get identities, and so unique
+indexes on Postgres:
+
+| Resource | Identity | Columns |
+|---|---|---|
+| Blob | `:unique_key` | `service_name`, `key` |
+| Blob | `:unique_variant` | `variant_of_blob_id`, `variant_name`, `variant_digest` |
+| Attachment | `:unique_single_<name>`, one per `belongs_to_resource` | `<name>_id`, `name`, `single` |
+| Attachment, polymorphic | `:unique_single_record` | `record_type`, `record_id`, `name`, `single` |
+
+- A new attachment column, `single`, is `true` on the row of a
+  `has_one_attached` and `NULL` on the rows of a `has_many_attached`. `NULL`s
+  are distinct, so a record has at most one row under a `has_one_attached`
+  name and any number under a `has_many_attached` one.
+- A key names one file on a service, within a tenant. Before it uploads under
+  a key from an attachment's `path`, AshStorage looks for a blob with that
+  service and key in the tenant and refuses the attach with
+  `{:invalid_storage_key, :taken, key}`, before anything is uploaded. So a
+  fixed key such as `"avatars/#{user_id}"` works for the first file only.
+  `prepare_direct_upload/3` returns the same error. Generated keys are not
+  looked up.
+- The lookup and the identity are per tenant, but the service's key space is
+  shared by every tenant: two tenants can each store a blob under one key,
+  and the second upload overwrites the first tenant's file. Under
+  multitenancy a `path` has to put the tenant in the key, as the default
+  key does.
+- Another upload under the same key can still come between the lookup and
+  the insert. Then the attach fails with the identity's error on `key`,
+  "is already used by another file on this service", not with `:taken`, and
+  the file it uploaded has already replaced the other blob's: that row keeps
+  its size and checksum while the file holds the other bytes, until uploads
+  happen outside the transaction
+  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- A variant is generated once per source, name and definition; a second call
+  returns the first one's row without generating anything. When two calls
+  generate one variant at once outside a transaction, the second deletes its
+  upload and returns the first's row; inside a transaction, such as an attach
+  with eager variants, the second fails and its upload stays.
+- Two attaches to one `has_one_attached` at the same moment: at least one
+  succeeds, and each of the others fails with "already has a file attached
+  under this name" (both inserted a row) or "Attempted to update stale
+  record" (it found the other's row and tried to replace it). One row is
+  left. The files the failed attaches uploaded stay in the service
+  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- On a data layer without unique indexes (ETS, Mnesia), Ash checks the
+  identities in a `before_action` hook of every create and update, through
+  the resource's primary read. A primary read of yours that hides rows, with
+  a filter or a preparation, hides them from that check too. Because of the
+  hook, an update action can no longer be atomic there: an update action of
+  yours on a blob or attachment resource on ETS or Mnesia needs
+  `require_atomic? false`, or it fails with `Ash.Error.Framework.MustBeAtomic`.
+
+Who this affects: everyone with existing tables. A unique index cannot be
+created over rows that break it, and existing attachment rows are not marked
+`single`. Also update actions of yours on blob and attachment resources on
+ETS or Mnesia, and `path` functions that do not put the tenant in the key.
+
+What to do: before you migrate, look for rows the indexes would refuse, and
+resolve them. Use your table names:
+
+```sql
+SELECT service_name, key, count(*) FROM storage_blobs
+GROUP BY 1, 2 HAVING count(*) > 1;
+
+SELECT variant_of_blob_id, variant_name, variant_digest, count(*) FROM storage_blobs
+WHERE variant_of_blob_id IS NOT NULL GROUP BY 1, 2, 3 HAVING count(*) > 1;
+
+-- per has_one_attached, here :cover_image on a host with belongs_to_resource :post
+SELECT post_id, name, count(*) FROM storage_attachments
+WHERE name = 'cover_image' AND post_id IS NOT NULL
+GROUP BY 1, 2 HAVING count(*) > 1;
+```
+
+Rows with a `NULL` owner are left out: the index treats them as distinct. For
+a polymorphic attachment resource, group the last query by `record_type,
+record_id, name`. Add the tenant column to each `GROUP BY` under attribute
+multitenancy.
+
+Then generate the migrations, and mark the rows of each `has_one_attached`
+between the `add` of `single` and the creation of its index, so that the index
+protects them:
+
+```elixir
+alter table(:storage_attachments) do
+  add(:single, :boolean)
+end
+
+execute("UPDATE storage_attachments SET single = true WHERE name = 'cover_image'")
+
+create unique_index(:storage_attachments, [:post_id, :name, :single], ...)
+```
+
+The migration succeeds without the `UPDATE`: rows not marked are still
+replaced correctly, only not protected. When a declaration changes later:
+
+- from `has_one_attached` to `has_many_attached`, the old row keeps
+  `single = true`; new rows do not conflict with it. Clear it with
+  `UPDATE storage_attachments SET single = NULL WHERE name = 'cover_image'`;
+- from `has_many_attached` to `has_one_attached`, the old rows have no
+  `single`; the next attach replaces them with one marked row. Run the
+  pre-flight query and the `UPDATE` above to protect a record's row before
+  that.
+
+Give every `path` that returns a fixed key a unique part, for example
+`"avatars/#{user_id}/#{AshStorage.generate_key()}"`, and under multitenancy
+the tenant. Add `require_atomic? false` to update actions of yours on blob and
+attachment resources on ETS or Mnesia.

@@ -62,9 +62,19 @@ end
 The function receives the service context (with `ctx.actor`, `ctx.tenant` and
 `ctx.resource`) and the changeset of the action, and returns the key.
 
-- **Make it unique.** Two files stored under one key overwrite each other. End
-  the key with `AshStorage.generate_key/0` unless the rest is already unique
-  for each file.
+- **Make it unique.** A key names one file on a service. A key another blob
+  of the tenant already uses is refused with
+  `{:invalid_storage_key, :taken, key}` before anything is uploaded, so a fixed
+  key such as `"avatars/#{user_id}"` works for the first file only: replacing
+  it would need the same key twice. End the key with
+  `AshStorage.generate_key/0` unless the rest is already unique for each file.
+  An upload that comes between that check and the insert fails with the blob
+  resource's identity error on `key` instead, and has already replaced the
+  file.
+- **Put the tenant in it.** The check is per tenant, but the service's key
+  space is shared by every tenant: the same key in a second tenant is
+  accepted, and its upload overwrites the first tenant's file. Under
+  multitenancy, build the key from `ctx.tenant`, as the default key does.
 - **Build it from values you control.** Ids, slugs and
   `AshStorage.generate_key/0` are in the allowed set. A value that comes from a
   user, such as a file name, usually is not, and it is not cleaned for you. See
