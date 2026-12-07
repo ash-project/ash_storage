@@ -78,6 +78,8 @@ variant :thumbnail, MyApp.Thumbnail, generate: :eager
 
 The variant is generated synchronously during the attach operation. The source file data is downloaded from storage, transformed, and the result is uploaded — all before the attach response is returned.
 
+Eager variants are generated before the action's transaction, after the eager analyzers, so their rows and files exist before the record is written. A variant that fails fails the attach: a file the attach uploaded is removed again with the variants made so far, and a blob from a direct upload keeps them, to be attached again. A blob the record already has under the attachment is not generated for again. Inside a transaction you opened, the variants are generated in it.
+
 ### Oban (background)
 
 ```elixir

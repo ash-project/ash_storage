@@ -20,21 +20,21 @@ defmodule AshStorage.Pipeline.Hooks do
 
   `input` is `{:upload, io, source_opts}`, bytes to upload, or
   `{:blob, blob_id}`, a blob uploaded directly to the service. Either is
-  stored or confirmed, and analyzed, before the action's transaction, so
-  that the analyzers' `write_attributes` are part of the record's write and
-  a bad blob id fails before anything is written. An upload creates its blob
-  row `:pending` first and makes it `:stored` once the file is in the
-  service. The blob is linked to the record, and its variants and background
-  jobs started, after the write. A blob the record already has under this
-  attachment is only linked again.
+  stored or confirmed, analyzed, and its eager variants generated, before
+  the action's transaction, so that the analyzers' `write_attributes` are
+  part of the record's write and a bad blob id or a failing variant fails
+  before anything is written. An upload creates its blob row `:pending`
+  first and makes it `:stored` once the file is in the service. The blob is
+  linked to the record, and its background jobs started, after the write. A
+  blob the record already has under this attachment is only linked again.
 
   When the action fails, a blob this attach created is purged after the
-  transaction, and a blob adopted from a direct upload stays `:stored`, to be
-  attached again. Inside a transaction someone else opened the action has no
-  "before" or "after" of its transaction: the first step runs before the
-  action instead, and an attach that fails in its own hooks deletes the
-  files it uploaded before it returns the error. A rollback of that
-  transaction leaves them.
+  transaction, with its variants, and a blob adopted from a direct upload
+  stays `:stored`, to be attached again. Inside a transaction someone else
+  opened the action has no "before" or "after" of its transaction: the first
+  step runs before the action instead, and an attach that fails in its own
+  hooks deletes the files it uploaded before it returns the error. A
+  rollback of that transaction leaves them.
 
   Options:
 
@@ -125,7 +125,7 @@ defmodule AshStorage.Pipeline.Hooks do
         scope = Scope.from_change(changeset, context)
 
         with {:ok, linked} <- Pipeline.link(record, blob, target, scope),
-             {:ok, blob} <- derive(origin, linked, target, scope) do
+             {:ok, blob} <- start_background(origin, linked, target, scope) do
           {:ok,
            record
            |> Ash.Resource.put_metadata(blob_key, blob)
@@ -142,8 +142,11 @@ defmodule AshStorage.Pipeline.Hooks do
     source = Source.new(io, source_opts)
 
     with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
-      case Pipeline.analyze(blob, source, target, scope, changeset.data) do
-        {:ok, blob, attributes} -> {:ok, blob, :stored, attributes}
+      with {:ok, blob, attributes} <-
+             Pipeline.analyze(blob, source, target, scope, changeset.data),
+           :ok <- Pipeline.generate_eager(blob, target, scope) do
+        {:ok, blob, :stored, attributes}
+      else
         {:error, reason} -> {:error, reason, blob}
       end
     end
@@ -158,7 +161,8 @@ defmodule AshStorage.Pipeline.Hooks do
 
       {:ok, blob, :adopted} ->
         with {:ok, blob, attributes} <-
-               Pipeline.analyze(blob, :remote, target, scope, changeset.data) do
+               Pipeline.analyze(blob, :remote, target, scope, changeset.data),
+             :ok <- Pipeline.generate_eager(blob, target, scope) do
           {:ok, blob, :adopted, attributes}
         end
 
@@ -207,12 +211,14 @@ defmodule AshStorage.Pipeline.Hooks do
     end
   end
 
-  # A blob this record already had was derived when it came. On a create the
-  # record is unknown before the write, as on an upsert, so only `link/4` can
-  # tell that the row was there already.
-  defp derive(:linked, %{blob: blob}, _target, _scope), do: {:ok, blob}
-  defp derive(_origin, %{kept?: true, blob: blob}, _target, _scope), do: {:ok, blob}
-  defp derive(_origin, %{blob: blob}, target, scope), do: Pipeline.derive(blob, target, scope)
+  # A blob this record already had started its background work when it
+  # came. On a create the record is unknown before the write, as on an
+  # upsert, so only `link/4` can tell that the row was there already.
+  defp start_background(:linked, %{blob: blob}, _target, _scope), do: {:ok, blob}
+  defp start_background(_origin, %{kept?: true, blob: blob}, _target, _scope), do: {:ok, blob}
+
+  defp start_background(_origin, %{blob: blob}, target, scope),
+    do: Pipeline.start_background(blob, target, scope)
 
   @doc """
   Whether the action runs inside a transaction someone else opened. Then

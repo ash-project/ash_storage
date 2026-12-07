@@ -219,6 +219,28 @@ defmodule AshStorage.AttachMatrixTest do
           assert Store.exists?(blob.key)
         end)
       end
+
+      test "31. a failing eager variant leaves no new blob, variant or file", %{m: m} do
+        KnownGap.check(gaps(m), {@entry, :failed_variant_removes_blob}, fn ->
+          post = post!(m)
+          {blobs, keys} = {blob_ids(m), Store.list_keys()}
+
+          assert {:error, _} = attach(m, @entry, post, :fragile, "FAIL")
+
+          assert attachments(m, post, :fragile) == []
+          new = Enum.reject(Ash.read!(m.blob, m.rows), &(&1.id in blobs))
+
+          if @entry == :direct_upload do
+            # a direct upload stays, to be attached again
+            assert [source] = Enum.filter(new, &is_nil(&1.variant_of_blob_id))
+            assert source.state == :stored
+            assert Store.exists?(source.key)
+          else
+            assert new == []
+            assert Store.list_keys() == keys
+          end
+        end)
+      end
     end
   end
 

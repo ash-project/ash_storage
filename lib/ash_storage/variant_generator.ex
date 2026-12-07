@@ -156,8 +156,10 @@ defmodule AshStorage.VariantGenerator do
 
   # Another call generated the same variant in the meantime, and the identity
   # refused this insert: the file just uploaded goes, and the other row is
-  # the variant. This runs only when no transaction is open; inside one, Ash
-  # rolls it back and the action fails, leaving this upload behind.
+  # the variant. This runs only when no transaction is open, which an attach
+  # makes sure of for its eager variants; inside a transaction the caller
+  # opened, Ash rolls it back and the action fails, leaving this upload
+  # behind.
   defp keep_winner({:ok, _} = created, _, _, _, _, _, _, _, _), do: created
 
   defp keep_winner(

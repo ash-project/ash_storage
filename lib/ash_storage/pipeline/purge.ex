@@ -295,18 +295,35 @@ defmodule AshStorage.Pipeline.Purge do
   end
 
   @doc """
-  Deletes the file of a blob that a failed attach created while a
-  transaction is open, which removes or keeps the rows. Never raises; a file
-  that cannot be deleted is logged.
+  Deletes the files of a blob that a failed attach created, and of its
+  variants, while a transaction is open, which removes or keeps the rows.
+  Never raises; a file that cannot be deleted is logged.
   """
   @spec discard_files(struct(), Scope.t(), Target.t()) :: :ok
   def discard_files(blob, %Scope{} = scope, %Target{} = target) do
-    case delete_file(deletion(blob, scope, target)) do
-      :ok -> :ok
-      {:error, reason} -> log_discard_error(blob, reason)
+    for discarded <- variants(blob, scope) ++ [blob] do
+      case delete_file(deletion(discarded, scope, target)) do
+        :ok -> :ok
+        {:error, reason} -> log_discard_error(blob, reason)
+      end
     end
+
+    :ok
   rescue
     exception -> log_discard_error(blob, exception)
+  end
+
+  # A transaction that a failed statement aborted reads nothing more; then
+  # only the file of the blob itself is known
+  defp variants(blob, scope) do
+    case Ash.load(
+           blob,
+           [variants: Scope.related(scope, blob.__struct__)],
+           Scope.to_opts(scope, action: :read_blobs, authorize?: false)
+         ) do
+      {:ok, %{variants: variants}} -> variants
+      _ -> []
+    end
   end
 
   defp log_discard_error(blob, reason) do

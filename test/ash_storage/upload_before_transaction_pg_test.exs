@@ -44,6 +44,23 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     def direct_upload(_key, _ctx), do: {:error, :not_signed}
   end
 
+  # A variant that tells the test process whether a transaction is open
+  defmodule ProbeVariant do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def transform(source, dest, _opts) do
+      blob = AshStorage.UploadBeforeTransactionPgTest.Probe.Blob
+      send(self(), {:variant, Ash.DataLayer.in_transaction?(blob)})
+      File.cp!(source, dest)
+      {:ok, %{}}
+    end
+  end
+
   defmodule Probe do
     @moduledoc false
     use AshStorage.Test.StorageResources,
@@ -122,8 +139,14 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
       has_one_attached(:cover_image)
       has_one_attached(:back_image)
 
+      # the first variant is made before the second fails
       has_one_attached :fragile do
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
         variant(:checked, AshStorage.Test.FailOnMarkerVariant, generate: :eager)
+      end
+
+      has_one_attached :probed do
+        variant(:probe, AshStorage.UploadBeforeTransactionPgTest.ProbeVariant, generate: :eager)
       end
     end
 
@@ -171,6 +194,11 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
   test "the service uploads with no transaction open, under a :pending row" do
     assert {:ok, _} = attach(post!(), :cover_image, "x")
     assert_received {:upload, false, :pending}
+  end
+
+  test "an eager variant is generated with no transaction open" do
+    assert {:ok, _} = attach(post!(), :probed, "x")
+    assert_received {:variant, false}
   end
 
   test "inside the caller's transaction the service uploads inside it" do
@@ -264,7 +292,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     assert Store.list_keys() == []
   end
 
-  test "nested, an attach that fails in its own hooks deletes the file it uploaded" do
+  test "nested, an attach that fails in its own hooks deletes the files it uploaded" do
     post = post!()
 
     assert {:error, _} = TestRepo.transaction(fn -> attach(post, :fragile, "FAIL") end)

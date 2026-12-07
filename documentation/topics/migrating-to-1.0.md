@@ -472,8 +472,8 @@ recorded and enqueued. Before, a directly uploaded file got none of them.
 
 The eager steps need the file's bytes, which the server never had, so the
 action downloads the object from the service: once for all eager analyzers,
-when one of them accepts the content type, before the action's transaction,
-and once more for each eager variant, inside it.
+when one of them accepts the content type, and once more for each eager
+variant, before the action's transaction.
 
 The blob is also confirmed before the record is written, not after: an unknown
 blob id or a checksum mismatch now fails the action before anything is saved.
@@ -1259,8 +1259,9 @@ indexes on Postgres:
 - A variant is generated once per source, name and definition; a second call
   returns the first one's row without generating anything. When two calls
   generate one variant at once outside a transaction, the second deletes its
-  upload and returns the first's row; inside a transaction, such as an attach
-  with eager variants, the second fails and its upload stays.
+  upload and returns the first's row, also for the eager variants of an
+  attach; inside a transaction you opened, the second fails and its upload
+  stays.
 - Two attaches to one `has_one_attached` at the same moment: at least one
   succeeds, and each of the others fails with "already has a file attached
   under this name" (both inserted a row) or "Attempted to update stale
@@ -1476,3 +1477,27 @@ transactions and roll them back.
 What to do: set what a `path` function or an analyzer needs in the body of a
 `change` of the action, which runs when the changeset is built, not in a
 `before_action` hook. Attach outside your own transactions where you can.
+
+## Eager variants are generated before the record is written
+
+This affects attachments with `generate: :eager` variants.
+
+What changed: an attach generates the eager variants after the eager
+analyzers, before the action's transaction, for an upload and for a direct
+upload. Before, they were generated after the record was written, inside the
+transaction.
+
+- Variant rows and files exist before the record is written. A failing
+  variant still fails the attach; an uploaded file is then removed with the
+  variants made so far, and a direct upload keeps them, to be attached
+  again.
+- A variant that another call generates at the same moment is found, and the
+  attach goes on with it, instead of failing.
+- Inside a transaction you opened, the variants are generated in it, as
+  before.
+
+Who this affects: code that reads blob rows while an attach runs and does
+not expect variant rows before the record exists.
+
+What to do: nothing, unless such code needs to skip the variants of a blob
+that is not attached yet.

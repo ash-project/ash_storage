@@ -163,8 +163,9 @@ record already has, as a form that re-submits its current value does, changes
 nothing and asks the service nothing.
 
 This happens before the action's transaction, as the upload of a file argument
-does. When the action fails after it, the blob keeps what was confirmed and
-analyzed and stays unattached: the client can send the same blob id again.
+does. When the action fails after it, the blob keeps what was confirmed,
+analyzed and generated and stays unattached: the client can send the same
+blob id again.
 
 ## Analyzers and variants
 
@@ -173,18 +174,18 @@ attached any other way does:
 
 - eager analyzers run before the action's transaction, and their
   `write_attributes` are part of the record's write;
-- eager variants are generated after the record is written;
+- eager variants are generated after the analyzers, also before the
+  transaction;
 - `analyze: :oban` analyzers and `generate: :oban` variants are recorded on the
   blob and their jobs enqueued.
 
 The server never had the bytes of a direct upload, so the eager steps download
 them: once for all eager analyzers, when at least one of them accepts the
-file's content type, before the action's database transaction, and once more
-for each eager variant, inside it. All of it happens while the action runs.
-Analyzers are eager unless declared
-otherwise. Files large enough to be worth uploading directly are usually too
-large for that, so for those attachments declare `analyze: :oban` and
-`generate: :oban`, or leave variants on demand:
+file's content type, and once more for each eager variant. That happens before
+the action's database transaction, but while the action runs. Analyzers are
+eager unless declared otherwise. Files large enough to be worth uploading
+directly are usually too large for that, so for those attachments declare
+`analyze: :oban` and `generate: :oban`, or leave variants on demand:
 
 ```elixir
 has_one_attached :video do

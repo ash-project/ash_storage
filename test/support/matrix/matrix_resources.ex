@@ -93,7 +93,9 @@ defmodule AshStorage.Test.MatrixResources do
             variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
           end
 
+          # the first variant is made before the second fails
           has_one_attached :fragile do
+            variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
             variant(:checked, AshStorage.Test.FailOnMarkerVariant, generate: :eager)
           end
 

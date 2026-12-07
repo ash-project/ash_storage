@@ -57,7 +57,9 @@ defmodule AshStorage.Test.PgPostResource do
           variant(:oban_upper, AshStorage.Test.UppercaseVariant, generate: :oban)
         end
 
+        # the first variant is made before the second fails
         has_one_attached :fragile do
+          variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
           variant(:checked, AshStorage.Test.FailOnMarkerVariant, generate: :eager)
         end
       end

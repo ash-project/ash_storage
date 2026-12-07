@@ -304,20 +304,14 @@ defmodule AshStorage.Pipeline do
     do: insert_attachment(record, blob, target, scope)
 
   @doc """
-  Starts what the attachment's variants and background analyzers need:
-  generates the eager variants, records the `generate: :oban` ones as
-  pending, and enqueues the jobs.
+  Generates the attachment's eager variants of `blob`, in the order they are
+  declared, and stops at the first that fails. A variant that does not accept
+  the blob's content type is skipped. Runs before the action's transaction,
+  so that a variant generated at the same moment by another call is found
+  instead of failing the attach.
   """
-  @spec derive(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
-  def derive(blob, %Target{} = target, %Scope{} = scope) do
-    with :ok <- generate_eager(blob, target, scope),
-         {:ok, blob} <- record_pending_variants(blob, target, scope) do
-      enqueue(blob, target, scope)
-      {:ok, blob}
-    end
-  end
-
-  defp generate_eager(blob, target, scope) do
+  @spec generate_eager(struct(), Target.t(), Scope.t()) :: :ok | {:error, term()}
+  def generate_eager(blob, %Target{} = target, %Scope{} = scope) do
     target
     |> variants(:eager)
     |> Enum.reduce_while(:ok, fn variant, :ok ->
@@ -327,6 +321,19 @@ defmodule AshStorage.Pipeline do
         {:error, _} = error -> {:halt, error}
       end
     end)
+  end
+
+  @doc """
+  Starts what the attachment's background work needs once the blob is
+  linked: records the `generate: :oban` variants as pending, and enqueues
+  the jobs of those variants and of the `analyze: :oban` analyzers.
+  """
+  @spec start_background(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
+  def start_background(blob, %Target{} = target, %Scope{} = scope) do
+    with {:ok, blob} <- record_pending_variants(blob, target, scope) do
+      enqueue(blob, target, scope)
+      {:ok, blob}
+    end
   end
 
   defp record_pending_variants(blob, target, scope) do
