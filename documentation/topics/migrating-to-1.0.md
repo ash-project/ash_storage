@@ -1268,11 +1268,20 @@ indexes on Postgres:
   upload and returns the first's row, also for the eager variants of an
   attach; inside a transaction you opened, the second fails and its upload
   stays.
-- Two attaches to one `has_one_attached` at the same moment: at least one
-  succeeds, and each of the others fails with "already has a file attached
-  under this name" (both inserted a row) or "Attempted to update stale
-  record" (it found the other's row and tried to replace it). One row is
-  left, and each failed attach removes the blob and the file it uploaded.
+- Two attaches to one `has_one_attached` of a record at the same moment: on
+  a data layer with row locks each attach takes the lock on the record's
+  row, so they replace one another in turn and all succeed; without row
+  locks (ETS) at least one succeeds and each of the others fails with
+  "already has a file attached under this name" (both inserted a row) or
+  "Attempted to update stale record" (it found the other's row and tried to
+  replace it), leaving one row. A failed attach removes the blob and the
+  file it uploaded. The lock is read through the record's primary read: a
+  host without one, or whose primary read needs an argument, gets no lock,
+  and its attaches race as they do without row locks. An attach and a
+  `dependent` destroy of the same record at the same moment take their locks
+  in opposite orders and can deadlock: Postgres aborts one of them, which
+  returns an `Ash.Error.Unknown` with "deadlock detected" and can be
+  retried.
 - On a data layer without unique indexes (ETS, Mnesia), Ash checks the
   identities in a `before_action` hook of every create and update, through
   the resource's primary read. A primary read of yours that hides rows, with

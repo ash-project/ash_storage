@@ -6,6 +6,8 @@ defmodule AshStorage.IdentitiesPgTest do
 
   require Ash.Query
 
+  import AshStorage.Test.Helpers, only: [drain: 2]
+
   alias AshStorage.Operations
   alias AshStorage.Pipeline.{Rows, Scope}
   alias AshStorage.Service.Test, as: Store
@@ -243,16 +245,105 @@ defmodule AshStorage.IdentitiesPgTest do
     assert {:error, _} = Rows.create_variant(PgBlob, Map.put(attrs, :key, "pg/v2"), [])
   end
 
+  # Hosts whose record the attach cannot read again to lock it: one without
+  # a primary read, one whose primary read needs an argument
+  for host <- [NoReadPost, ArgReadPost] do
+    defmodule Module.concat([__MODULE__, host, Storage]) do
+      @moduledoc false
+      use AshStorage.Test.StorageResources,
+        data_layer: :postgres,
+        host: Module.concat(AshStorage.IdentitiesPgTest, host)
+    end
+  end
+
+  defmodule NoReadPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage]
+
+    postgres do
+      table "posts"
+      repo(AshStorage.TestRepo)
+    end
+
+    storage do
+      service({AshStorage.Service.Test, []})
+      blob_resource(AshStorage.IdentitiesPgTest.NoReadPost.Storage.Blob)
+      attachment_resource(AshStorage.IdentitiesPgTest.NoReadPost.Storage.Attachment)
+
+      has_one_attached(:cover_image)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, allow_nil?: false, public?: true
+    end
+
+    actions do
+      defaults [:destroy, create: [:title]]
+    end
+  end
+
+  defmodule ArgReadPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: AshPostgres.DataLayer,
+      extensions: [AshStorage],
+      primary_read_warning?: false
+
+    postgres do
+      table "posts"
+      repo(AshStorage.TestRepo)
+    end
+
+    storage do
+      service({AshStorage.Service.Test, []})
+      blob_resource(AshStorage.IdentitiesPgTest.ArgReadPost.Storage.Blob)
+      attachment_resource(AshStorage.IdentitiesPgTest.ArgReadPost.Storage.Attachment)
+
+      has_one_attached(:cover_image)
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :title, :string, allow_nil?: false, public?: true
+    end
+
+    actions do
+      defaults [:destroy, create: [:title]]
+
+      read :by_title do
+        primary? true
+        argument :title, :string, allow_nil?: false
+        filter expr(title == ^arg(:title))
+      end
+    end
+  end
+
+  for host <- [NoReadPost, ArgReadPost] do
+    test "an attach to a has_one of #{inspect(host)} replaces the file without the lock" do
+      post = Ash.Seed.seed!(unquote(host), %{title: "t"})
+
+      assert {:ok, _} = attach(post, :cover_image, "one")
+      assert {:ok, _} = attach(post, :cover_image, "two")
+    end
+  end
+
   # #82: concurrent attaches to one has_one. The race needs real commits, so
   # each attach runs on a connection of its own, outside the sandbox, and the
   # rows are deleted afterwards.
-  # What always holds, whatever the timing: one row is left, at least one
-  # attach succeeds, and each of the others fails with one of the two errors
-  # a lost race gives. Starts together, and 5 and 20 ms apart.
-  for stagger <- [0, 5, 20] do
-    test "eight concurrent attaches to one has_one leave one row (starts #{stagger} ms apart)" do
+  # Each attach locks the post's row, so they replace one another in turn:
+  # all succeed, and once the purge jobs ran one row and its blob's files are
+  # left. Starts together, and 5 and 20 ms apart; and together, each inside
+  # a transaction of the caller's.
+  for {stagger, nested?} <- [{0, false}, {5, false}, {20, false}, {0, true}] do
+    test "eight concurrent attaches to one has_one all succeed and leave one row (starts #{stagger} ms apart#{if nested?, do: ", nested"})" do
       post = Sandbox.unboxed_run(TestRepo, fn -> post!(PgPost) end)
       stagger = unquote(stagger)
+      nested? = unquote(nested?)
 
       try do
         results =
@@ -262,37 +353,51 @@ defmodule AshStorage.IdentitiesPgTest do
               Process.sleep(i * stagger)
 
               Sandbox.unboxed_run(TestRepo, fn ->
-                Operations.attach(post, :cover_image, "data#{i}", filename: "f#{i}.bin")
+                attach = fn ->
+                  Operations.attach(post, :cover_image, "data#{i}", filename: "f#{i}.bin")
+                end
+
+                if nested?, do: unwrap(TestRepo.transaction(attach)), else: attach.()
               end)
             end)
           end)
           |> Task.await_many(30_000)
 
         Process.put(:race_blobs, for({:ok, %{blob: blob}} <- results, do: blob.id))
-        {oks, errors} = Enum.split_with(results, &match?({:ok, _}, &1))
 
-        rows =
+        assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
+
+        assert %{failure: 0} =
+                 Sandbox.unboxed_run(TestRepo, fn -> drain(PgBlob, :purge_blob) end)
+
+        {rows, blobs} =
           Sandbox.unboxed_run(TestRepo, fn ->
-            PgAttachment
-            |> Ash.Query.filter(post_id == ^post.id and name == "cover_image")
-            |> Ash.read!(action: :read_attachments)
+            rows =
+              PgAttachment
+              |> Ash.Query.filter(post_id == ^post.id and name == "cover_image")
+              |> Ash.read!(action: :read_attachments)
+
+            ids = Process.get(:race_blobs)
+
+            blobs =
+              PgBlob
+              |> Ash.Query.filter(id in ^ids or variant_of_blob_id in ^ids)
+              |> Ash.read!(action: :read_blobs)
+
+            {rows, blobs}
           end)
 
-        assert [_row] = rows
-        assert oks != []
-
-        for {:error, error} <- errors do
-          assert Exception.message(error) =~
-                   ~r/already has a file attached under this name|Attempted to update stale record/
-        end
-
-        # the attaches that failed removed their files (#72)
-        assert Store.list_keys() -- for({:ok, %{blob: blob}} <- results, do: blob.key) == []
+        assert [%{blob_id: blob_id}] = rows
+        assert [^blob_id] = for(%{variant_of_blob_id: nil, id: id} <- blobs, do: id)
+        assert Enum.sort(Store.list_keys()) == Enum.sort(Enum.map(blobs, & &1.key))
       after
         cleanup(post, Process.get(:race_blobs, []))
       end
     end
   end
+
+  defp unwrap({:ok, result}), do: result
+  defp unwrap({:error, _} = error), do: error
 
   defp attach(record, name, content) do
     Operations.attach(record, name, content, filename: "#{name}.txt", content_type: "text/plain")
