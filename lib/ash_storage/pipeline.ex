@@ -6,7 +6,7 @@ defmodule AshStorage.Pipeline do
   require Ash.Query
 
   alias AshStorage.Info
-  alias AshStorage.Pipeline.{Analysis, BlobKey, Owner, Purge, Rows, Scope, Source, Target}
+  alias AshStorage.Pipeline.{Analysis, BlobKey, Lock, Owner, Purge, Rows, Scope, Source, Target}
   alias AshStorage.Service.Context
 
   @doc "Resolves an attachment of `resource` by name."
@@ -231,13 +231,25 @@ defmodule AshStorage.Pipeline do
     # cannot find would not keep its blob
     AshStorage.Registry.ensure!(target.attachment_resource, target.blob_resource)
 
-    with {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
+    with :ok <- lock_stored(blob, scope),
+         {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
          blob_id = BlobKey.value(blob),
          {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
          {:ok, deletions} <- replace(others, target, scope),
          {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope),
          {:ok, blob} <- Analysis.bind_write_target(blob, target, record, scope) do
       {:ok, %{attachment: attachment, blob: blob, deletions: deletions, kept?: linked != []}}
+    end
+  end
+
+  # A blob whose last attachment a concurrent action is removing may be gone
+  # or marked for purge once that action commits. The lock waits for it, and
+  # only a blob still `:stored` is linked.
+  defp lock_stored(blob, scope) do
+    case Lock.blob(blob, scope) do
+      {:ok, %{state: :stored}} -> :ok
+      {:ok, _} -> {:error, :blob_not_found}
+      {:error, _} = error -> error
     end
   end
 
@@ -432,16 +444,16 @@ defmodule AshStorage.Pipeline do
   defp remove_blob(destroyed, nil, _mode, _target, _scope), do: {:ok, destroyed, [], []}
 
   defp remove_blob(destroyed, blob, mode, target, scope) do
-    case Purge.referenced?(blob, scope) do
-      {:ok, true} ->
+    case Purge.release(blob, scope) do
+      {:ok, :kept} ->
         {:ok, destroyed, [], []}
 
-      {:ok, false} when mode == :purge ->
+      {:ok, :unreferenced, blob} when mode == :purge ->
         with {:ok, deletions} <- Purge.destroy_blob(blob, scope, target) do
           {:ok, destroyed, deletions, []}
         end
 
-      {:ok, false} ->
+      {:ok, :unreferenced, blob} ->
         with {:ok, marked} <- Purge.mark(blob, scope) do
           {:ok, destroyed, [], [marked]}
         end

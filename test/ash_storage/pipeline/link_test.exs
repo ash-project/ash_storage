@@ -79,4 +79,23 @@ defmodule AshStorage.Pipeline.LinkTest do
       assert [_] = rows(post, target)
     end
   end
+
+  describe "the blob's row" do
+    test "a blob that is :purging by the time it is linked is refused", %{post: post} do
+      target = target!(:cover_image)
+      blob = blob!(target, "late")
+      {:ok, _} = AshStorage.Pipeline.Purge.mark(blob, %Scope{})
+
+      assert {:error, :blob_not_found} = Pipeline.link(post, blob, target, %Scope{})
+      assert rows(post, target) == []
+    end
+
+    test "is read again where rows cannot be locked" do
+      target = target!(:cover_image)
+      blob = blob!(target, "fresh")
+      {:ok, _} = AshStorage.Pipeline.Purge.mark(blob, %Scope{})
+
+      assert {:ok, %{state: :purging}} = AshStorage.Pipeline.Lock.blob(blob, %Scope{})
+    end
+  end
 end

@@ -7,7 +7,7 @@ defmodule AshStorage.Pipeline.Purge do
   require Ash.Query
   require Logger
 
-  alias AshStorage.Pipeline.{BlobKey, Scope, Target}
+  alias AshStorage.Pipeline.{BlobKey, Lock, Scope, Target}
 
   @type deletion :: {module(), AshStorage.Service.Context.t(), String.t()}
 
@@ -26,6 +26,25 @@ defmodule AshStorage.Pipeline.Purge do
         other -> {:halt, other}
       end
     end)
+  end
+
+  @doc """
+  For a blob that may have lost its last attachment row: takes the lock on
+  its row, then looks for rows that still reference it. The lock makes a
+  second remover wait for the first one's commit, so it sees that row gone.
+  Returns the locked blob when nothing references it.
+  """
+  @spec release(struct(), Scope.t()) ::
+          {:ok, :unreferenced, struct()} | {:ok, :kept} | {:error, term()}
+  def release(blob, %Scope{} = scope) do
+    with {:ok, blob} <- Lock.blob(blob, scope),
+         {:ok, false} <- referenced?(blob, scope) do
+      {:ok, :unreferenced, blob}
+    else
+      {:ok, true} -> {:ok, :kept}
+      {:error, :blob_not_found} -> {:ok, :kept}
+      {:error, _} = error -> error
+    end
   end
 
   defp referenced_in?(attachment_resource, blob, scope) do

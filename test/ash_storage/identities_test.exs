@@ -294,6 +294,29 @@ defmodule AshStorage.IdentitiesTest do
     TwoOwnerPost
   }
 
+  # The blob events received so far, up to the blob's create; the rest are
+  # dropped
+  defp blob_events_before_create(events \\ []) do
+    receive do
+      {:blob, :create, :create_blob} ->
+        flush_blob_events()
+        Enum.reverse(events)
+
+      {:blob, type, action} ->
+        blob_events_before_create([{type, action} | events])
+    after
+      0 -> flunk("the blob was not created")
+    end
+  end
+
+  defp flush_blob_events do
+    receive do
+      {:blob, _, _} -> flush_blob_events()
+    after
+      0 -> :ok
+    end
+  end
+
   defp attach!(record, name, content, opts \\ []) do
     {:ok, result} = Operations.attach(record, name, content, [filename: "f.txt"] ++ opts)
     result
@@ -406,26 +429,28 @@ defmodule AshStorage.IdentitiesTest do
                Operations.prepare_direct_upload(KeyedPost, :fixed, filename: "f")
     end
 
+    # The blob is read again after its create (the lock taken before it is
+    # linked), so the reads that count are the ones before the create
     test "that is generated is not looked up before the upload" do
       domain = Ash.Domain.Info.short_name(AshStorage.Test.OpenDomain)
       handler = "identities-test-#{System.unique_integer()}"
       parent = self()
 
-      :telemetry.attach(
+      :telemetry.attach_many(
         handler,
-        [:ash, domain, :read, :start],
-        fn _event, _measurements, metadata, _ ->
-          if metadata.resource == Keyed.Blob, do: send(parent, {:blob_read, metadata.action})
+        [[:ash, domain, :read, :start], [:ash, domain, :create, :start]],
+        fn [:ash, _domain, type, :start], _measurements, metadata, _ ->
+          if metadata.resource == Keyed.Blob, do: send(parent, {:blob, type, metadata.action})
         end,
         nil
       )
 
       try do
         attach!(Ash.create!(KeyedPost, %{}), :cover, "x")
-        refute_received {:blob_read, :read_blobs}
+        refute {:read, :read_blobs} in blob_events_before_create()
 
         attach!(Ash.create!(KeyedPost, %{}), :fixed, "x")
-        assert_received {:blob_read, :read_blobs}
+        assert {:read, :read_blobs} in blob_events_before_create()
       after
         :telemetry.detach(handler)
       end
