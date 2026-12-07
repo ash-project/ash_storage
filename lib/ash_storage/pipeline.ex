@@ -426,7 +426,8 @@ defmodule AshStorage.Pipeline do
   @doc """
   Removes attachment rows, and with them each blob no other row references.
 
-  - `:detach` removes the attachment rows only.
+  - `:detach` removes the attachment rows only, and stamps each blob's
+    `updated_at`, so that the blob's age counts from its detach.
   - `:purge` also marks each blob that no row references any more for purge
     (`:purging`). With an AshOban trigger named `:purge_blob` the trigger's
     job is enqueued for it; otherwise the caller runs the purge after its
@@ -465,11 +466,19 @@ defmodule AshStorage.Pipeline do
 
     with {:ok, destroyed} <- Ash.destroy(attachment, destroy_opts) do
       if mode == :detach do
-        {:ok, destroyed, []}
+        stamp(destroyed, attachment.blob, scope)
       else
         release(destroyed, attachment.blob, scope)
       end
     end
+  end
+
+  # A detached blob's age counts from its detach, however long ago it was
+  # created
+  defp stamp(destroyed, nil, _scope), do: {:ok, destroyed, []}
+
+  defp stamp(destroyed, blob, scope) do
+    with {:ok, _blob} <- Rows.touch_blob(blob, Scope.to_opts(scope)), do: {:ok, destroyed, []}
   end
 
   # The blob row can already be gone, for example after a manual delete; then

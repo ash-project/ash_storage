@@ -78,6 +78,17 @@ defmodule AshStorage.Pipeline.Rows do
   end
 
   @doc """
+  Stamps `updated_at` on `blob`, so that its age counts from now.
+  """
+  @spec touch_blob(struct(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def touch_blob(blob, opts) do
+    blob
+    |> Ash.Changeset.for_update(:update_blob, %{}, Keyword.take(opts, @changeset_opts))
+    |> Ash.Changeset.force_change_attribute(:updated_at, DateTime.utc_now())
+    |> Ash.update(opts)
+  end
+
+  @doc """
   Destroys a blob row whose file never reached the service: the `:pending`
   row of a direct upload the service refused to sign.
   """

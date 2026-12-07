@@ -133,6 +133,18 @@ defmodule AshStorage.OperationsTest do
 
       assert {:error, %Ash.Error.Unknown{}} = Operations.detach(post, :documents)
     end
+
+    test "stamps the blob's updated_at" do
+      post = create_post!()
+      {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "x", filename: "x.txt")
+      past = DateTime.add(DateTime.utc_now(), -3, :day)
+      Ash.Seed.update!(blob, %{updated_at: past})
+
+      assert {:ok, _} = Operations.detach(post, :cover_image)
+
+      {:ok, detached} = Ash.get(blob.__struct__, blob.id, action: :read_blobs, authorize?: false)
+      assert DateTime.diff(detached.updated_at, past) > 60
+    end
   end
 
   describe "purge/3" do
