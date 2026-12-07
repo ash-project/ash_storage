@@ -210,6 +210,10 @@ AshStorage.Operations.purge(post, :documents, all: true)
 Purging removes the blob's variants along with it. A blob that another attachment row
 still references is kept, with its file, until the last of them is purged.
 
+A detached blob is kept with its file for the blob resource's grace period (48 hours by
+default), and then `AshStorage.Operations.sweep/2` purges it if no attachment row references it
+again; see [Purging and cleanup](documentation/topics/purging-and-cleanup.md).
+
 ### Dependent destroy
 
 Control what happens to attachments when a record is destroyed:
@@ -465,7 +469,7 @@ from a separate origin.
 - **Checksum verification (partial)**~~ ✅ — Server-side uploads send `Content-MD5` so S3/Azure reject corrupted bodies at the edge; Azure also persists the MD5 via `x-ms-blob-content-md5`. Direct uploads are auto-confirmed by `AttachBlob` against `Service.head/2` before linking. Downloads verified via `Operations.download/2`. Multipart/block-based verification is documented in `documentation/topics/checksum-verification.md` and ships when multipart upload itself does.
 - ~~**Redirect handler**~~ ✅ — `AshStorage.Plug.Redirect` issues an HTTP redirect (default 302) to the underlying service's `url/2` instead of streaming bytes. Useful when you want app-level auth/signature checks but don't want to proxy bytes through the application. Supports the same signed-URL verification (`?token=`) as `AshStorage.Plug.Proxy`, and passes the resulting disposition and a cleaned filename to the service's `url/2`; whether they reach the final URL depends on the service.
 - ~~**Mirroring**~~ ✅ — `AshStorage.Service.Mirror` fans `upload`/`delete` out across an ordered list of child services for redundancy. Reads consult the primary first and fall through to secondaries on `:not_found`. `url/2` and `direct_upload/2` go through the primary. Strict, sequential, fail-fast.
-- **Orphan cleanup** — Periodic cleanup of blobs without files or files without blobs. With AshOban: scheduled job. Without: manual invocation via `AshStorage.Operations.cleanup_orphans/1`.
+- **Orphan cleanup (partial)** — Blobs that no attachment row references are purged once a grace period has passed: `AshStorage.Operations.sweep/2`, `mix ash_storage.sweep`, or an AshOban trigger named `:sweep_blob`. See [Purging and cleanup](documentation/topics/purging-and-cleanup.md). Blob rows whose file is missing and files without a blob row are not found yet.
 
 ### Azure Blob Storage follow-ups
 

@@ -11,6 +11,9 @@ defmodule AshStorage.Operations do
   - `:attach_<name>` — upload file, create blob + attachment, run analyzers
   - `:detach_<name>` — remove attachment record(s) without deleting files
   - `:purge_<name>` — remove attachment + blob records and delete files
+
+  `purge_marked/2` and `sweep/2` clean up what those actions leave; see
+  [Purging and cleanup](purging-and-cleanup.md).
   """
 
   require Ash.Query
@@ -176,7 +179,10 @@ defmodule AshStorage.Operations do
   @doc """
   Detach an attachment from a record without deleting the blob or file.
 
-  Calls the `:detach_<name>` action on the parent resource.
+  Calls the `:detach_<name>` action on the parent resource. The blob and its
+  file are kept, and the blob's `updated_at` is stamped: `sweep/2` purges the
+  blob once the blob resource's grace period has passed, unless an attachment
+  row references it again by then.
 
   ## Options
 
@@ -211,7 +217,8 @@ defmodule AshStorage.Operations do
   @doc """
   Detach all attachments for a given name from a record.
 
-  Calls the `:detach_<name>` action with `all: true`.
+  Calls the `:detach_<name>` action with `all: true`. The blobs are kept as
+  `detach/3` keeps them.
 
   ## Options
 
@@ -368,7 +375,8 @@ defmodule AshStorage.Operations do
 
   One call sweeps one tenant, the one in its options. A blob resource whose
   multitenancy differs from one of its attachment resources' is refused with
-  an error.
+  an error. `mix ash_storage.sweep` runs it from a shell; see
+  [Purging and cleanup](purging-and-cleanup.md).
 
   ## Options
 

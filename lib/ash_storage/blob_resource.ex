@@ -150,7 +150,8 @@ defmodule AshStorage.BlobResource do
   A blob that no attachment row references and that was never marked, such
   as a detached blob or a direct upload that was never attached, is kept
   until `AshStorage.Operations.sweep/2` purges it, once its `updated_at` is
-  older than the `grace_period`.
+  older than the `grace_period`. See
+  [Purging and cleanup](purging-and-cleanup.md).
   """
 
   @blob %Spark.Dsl.Section{

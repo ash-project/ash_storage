@@ -97,7 +97,8 @@ A `pending` or `stored` blob that no attachment row references, such as a
 detached blob or a direct upload that was never attached, stays until
 `AshStorage.Operations.sweep/2` marks and purges it, once its `updated_at` is
 older than the blob resource's `grace_period` (48 hours by default). A
-detach stamps `updated_at`, so the grace period starts again there.
+detach stamps `updated_at`, so the grace period starts again there. See
+[Purging and cleanup](purging-and-cleanup.md).
 
 ### Field policies
 

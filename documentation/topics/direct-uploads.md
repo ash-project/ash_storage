@@ -116,6 +116,12 @@ For S3 presigned POST (multipart form uploads), you also get `:fields` — a lis
 When the service refuses to sign the upload, `prepare_direct_upload/3` returns
 its error and removes the blob record again.
 
+A blob that is never attached, because the client gave up or its attach
+failed, stays until `AshStorage.Operations.sweep/2` purges it, once the blob
+resource's grace period (48 hours by default) has passed. The grace period
+has to outlast the signed URL and the attach that follows it; see
+[Purging and cleanup](purging-and-cleanup.md).
+
 ### Presigned PUT vs POST
 
 By default, S3 uses presigned PUT URLs. To use presigned POST forms instead:
