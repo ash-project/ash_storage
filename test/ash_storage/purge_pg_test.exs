@@ -131,7 +131,7 @@ defmodule AshStorage.PurgePgTest do
       {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
 
-      # The attachment still references the blob, so the foreign key rejects the delete
+      # The attachment still references the blob, so the purge refuses it
       assert {:error, _} = Ash.destroy(blob, action: :purge_blob)
 
       assert AshStorage.Service.Test.exists?(blob.key)

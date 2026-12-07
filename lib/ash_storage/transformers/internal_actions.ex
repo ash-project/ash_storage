@@ -126,8 +126,9 @@ defmodule AshStorage.Transformers.InternalActions do
 
   @doc """
   Refuses an AshOban trigger named `:purge_blob` without a `where`. The
-  `:purge_blob` action purges any blob it is given, so the trigger's `where` is
-  all that limits what its scheduler purges.
+  `:purge_blob` action purges any blob it is given that no attachment row
+  references, so the trigger's `where` is all that keeps its scheduler from
+  purging every unattached blob.
   """
   def check_purge_where(dsl_state) do
     module = Transformer.get_persisted(dsl_state, :module)
@@ -138,8 +139,9 @@ defmodule AshStorage.Transformers.InternalActions do
       if trigger.name == :purge_blob and is_nil(trigger.where) do
         error(module, [:oban, :triggers, :purge_blob], """
         The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The \
-        `:purge_blob` action purges any blob it is given, so without a `where` the trigger's \
-        scheduler would purge every blob, not only those awaiting a purge. Add this line to \
+        `:purge_blob` action purges any blob it is given that no attachment row references, \
+        so without a `where` the trigger's scheduler would purge every unattached blob, not \
+        only those awaiting a purge. Add this line to \
         the trigger:
 
             where expr(state == :purging)

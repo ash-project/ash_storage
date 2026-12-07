@@ -61,7 +61,9 @@ defmodule AshStorage.BlobResource do
   - `:run_pending_variants` (update) - generates the
     `generate: :oban` variants
   - `:purge_blob` (destroy) - destroys the blob's variants and then the
-    record, and deletes their files from storage
+    record, and deletes their files from storage. It refuses a blob that an
+    attachment row still references, and puts such a blob back to `:stored`
+    if it was `:purging`
 
   None of them is primary. Declare create, update and destroy actions as you
   need them.
@@ -99,10 +101,10 @@ defmodule AshStorage.BlobResource do
   action does not compile. A trigger's `where` picks the blobs its job is for:
   `state == :purging` for `:purge_blob`, `pending_analyzers == true` for
   `:run_pending_analyzers` and `pending_variants == true` for
-  `:run_pending_variants`. The `:purge_blob` action purges any blob it is given,
-  so the `where` of the `:purge_blob` trigger is required: without it the
-  trigger's scheduler would purge every blob, and the resource does not
-  compile. Other triggers on these actions, under other names, are the
+  `:run_pending_variants`. The `:purge_blob` action purges any blob it is given
+  that no attachment row references, so the `where` of the `:purge_blob`
+  trigger is required: without it the trigger's scheduler would purge every
+  unattached blob, and the resource does not compile. Other triggers on these actions, under other names, are the
   application's: AshStorage does not enqueue on them.
 
   `read_action :read_blobs` is optional: without it a trigger reads through
@@ -115,6 +117,9 @@ defmodule AshStorage.BlobResource do
   destroy moves blobs to `state: :purging` instead of deleting files
   synchronously. The trigger then picks them up and runs `:purge_blob`, which
   removes the blob's variants first and then the blob, with their files.
+
+  `AshStorage.Operations.purge_marked/2` purges the `:purging` blobs no job
+  took care of, with or without the trigger.
   """
 
   @blob %Spark.Dsl.Section{

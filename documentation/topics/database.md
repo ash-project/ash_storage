@@ -84,7 +84,11 @@ the action of its name; see `AshStorage.BlobResource`.
 | `purging` | left to the purge job, which deletes the file and the row |
 
 An attach that adopts a `pending` blob confirms the upload and makes it
-`stored`; a `purging` blob cannot be attached. `pending_analyzers` and
+`stored`; a `purging` blob cannot be attached. The one way back from
+`purging` is a purge that finds an attachment row still referencing the
+blob: it refuses the blob, puts it back to `stored` and logs a warning.
+`AshStorage.Operations.purge_marked/2` purges the `purging` blobs no job
+took care of. `pending_analyzers` and
 `pending_variants` say that a background job still has work on the blob.
 
 ### Field policies

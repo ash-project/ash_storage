@@ -13,6 +13,8 @@ defmodule AshStorage.Operations do
   - `:purge_<name>` — remove attachment + blob records and delete files
   """
 
+  require Ash.Query
+
   alias AshStorage.Pipeline
   alias AshStorage.Pipeline.{Scope, Target}
   alias AshStorage.Service.Context
@@ -269,6 +271,57 @@ defmodule AshStorage.Operations do
   # name. The action has run, so its change has made the key.
   defp metadata(record, attachment_name, suffix) do
     record.__metadata__[String.to_existing_atom("#{attachment_name}_#{suffix}")]
+  end
+
+  @doc """
+  Purge the blobs of `blob_resource` that are marked for purge (`:purging`),
+  their variants and their files, through the blob resource's `:purge_blob`
+  action, one blob at a time and in the order of their primary keys.
+
+  Blobs are marked when their last attachment is removed. With an AshOban
+  trigger named `:purge_blob` its jobs purge them; this function is for
+  blobs no job took care of, such as blobs marked inside a transaction the
+  caller opened, or whose jobs ran out of attempts. Call it from your
+  scheduler.
+
+  Returns `{:ok, %{purged: n, restored: n, errors: [{blob_id, reason}]}}`.
+  A blob still referenced by an attachment row is not purged but put back
+  to `:stored` and counted in `restored`. A blob that could not be purged,
+  for example because its file could not be deleted, stays `:purging`, is
+  logged, and is listed in `errors`; a later call tries it again.
+
+  ## Options
+
+  - `:limit` - how many blobs to purge in this call (default: 1000)
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+  """
+  @spec purge_marked(Ash.Resource.t(), keyword()) ::
+          {:ok,
+           %{
+             purged: non_neg_integer(),
+             restored: non_neg_integer(),
+             errors: [{term(), term()}]
+           }}
+          | {:error, term()}
+  def purge_marked(blob_resource, opts \\ []) do
+    {limit, opts} = Keyword.pop(opts, :limit, 1_000)
+    scope = Scope.from_opts(opts)
+    key = AshStorage.Pipeline.BlobKey.name(blob_resource)
+
+    blob_resource
+    |> Ash.Query.filter(state == :purging)
+    |> Ash.Query.sort([{key, :asc}])
+    |> Ash.Query.limit(limit)
+    |> Ash.read(Scope.to_opts(scope, action: :read_blobs))
+    |> case do
+      {:ok, blobs} -> {:ok, AshStorage.Pipeline.Purge.execute(blobs, scope)}
+      {:error, _} = error -> error
+    end
   end
 
   @doc """

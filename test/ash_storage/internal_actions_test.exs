@@ -330,7 +330,7 @@ defmodule AshStorage.InternalActionsTest do
       assert error.path == [:oban, :triggers, :purge_blob]
 
       assert error.message == """
-             The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
+             The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The `:purge_blob` action purges any blob it is given that no attachment row references, so without a `where` the trigger's scheduler would purge every unattached blob, not only those awaiting a purge. Add this line to the trigger:
 
                  where expr(state == :purging)
              """

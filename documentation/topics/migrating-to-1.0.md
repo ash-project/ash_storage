@@ -348,10 +348,18 @@ removes the old file the same way `purge_<name>` does.
   action remove a blob's variants before the blob. On Postgres a blob with a
   variant could not be purged or replaced at all; on data layers without
   foreign keys the variant rows and files were left behind.
-- `purge_<name>`, a replacement and the `dependent` option remove a blob only
-  when no other attachment row references it. The `:purge_blob` action does
-  not check: it removes the blob it is given. The check counts every row in
-  the caller's tenant, also rows the caller's read policies would hide.
+- `purge_<name>`, a replacement, the `dependent` option and the `:purge_blob`
+  action remove a blob only when no other attachment row references it. The
+  `:purge_blob` action refuses a blob in use with an error; before, it removed
+  the blob it was given, which only data layers without foreign keys allowed.
+  The check counts every row in the caller's tenant, also rows the caller's
+  read policies would hide. A blob found `:purging` while an attachment row
+  references it is put back to `:stored` and logged, so `:purging` is no
+  longer one-way.
+- `AshStorage.Operations.purge_marked/2` purges the blobs of a blob resource
+  that are `:purging`, such as those whose job ran out of attempts. It returns
+  three counts: `purged`, `restored` (blobs in use, put back to `:stored`)
+  and `errors`, one `{blob_id, reason}` per blob that stays `:purging`.
 - The check reads every attachment resource of the blob resource, on every
   data layer: a blob attached through two attachment resources is kept until
   its last attachment row goes. Before, only the purged record's attachment
@@ -962,12 +970,13 @@ yours: AshStorage does not enqueue on them.
   ```
 
 - The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
-  action purges any blob it is given, so without a `where` the trigger's
-  scheduler would purge every blob, including blobs kept after a detach and
-  direct uploads not yet attached. Such a trigger does not compile:
+  action purges any blob it is given that no attachment row references, so
+  without a `where` the trigger's scheduler would purge every unattached
+  blob, including blobs kept after a detach and direct uploads not yet
+  attached. Such a trigger does not compile:
 
   ```text
-  The AshOban trigger `:purge_blob` on MyApp.StorageBlob has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob has no `where`. The `:purge_blob` action purges any blob it is given that no attachment row references, so without a `where` the trigger's scheduler would purge every unattached blob, not only those awaiting a purge. Add this line to the trigger:
 
       where expr(state == :purging)
   ```
