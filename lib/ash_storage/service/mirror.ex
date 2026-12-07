@@ -47,9 +47,9 @@ defmodule AshStorage.Service.Mirror do
 
   - Synchronous attach/upload/url/download/delete work normally — the live
     config is in scope.
-  - Async paths that rebuild a context purely from `blob.parsed_service_opts`
-    (e.g. AshOban purge jobs) will get a clear error. Such jobs need to
-    re-resolve the Mirror config from app config before invoking the service.
+  - A purge that starts from the blob row has only the stored options and
+    fails with a clear error: with a `:purge_blob` trigger that is every
+    purge, and `AshStorage.Operations.purge_marked/2` always (#78).
 
   ## Limitations
 
@@ -204,8 +204,8 @@ defmodule AshStorage.Service.Mirror do
         raise ArgumentError,
               "AshStorage.Service.Mirror was invoked without a :services list in service_opts. " <>
                 "Mirror requires runtime configuration via the resource's `storage` DSL or app " <>
-                "config; it is not persisted on the blob row. If you are running an async/Oban " <>
-                "job, re-resolve the Mirror config from app config before invoking the service."
+                "config; it is not persisted on the blob row, so a purge that starts from the " <>
+                "row (the :purge_blob job, purge_marked/2) does not have it (#78)."
     end
   end
 

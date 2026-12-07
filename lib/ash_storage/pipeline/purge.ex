@@ -1,8 +1,10 @@
 defmodule AshStorage.Pipeline.Purge do
   @moduledoc false
-  # Removing blob rows and the files behind them. Rows go inside the action's
-  # transaction; files are deleted from the deletions those steps return, after
-  # the transaction has committed.
+  # Removing blobs. A blob that lost its last attachment row is marked for
+  # purge (`:purging`) in the action that removed the row. Only the blob
+  # resource's `:purge_blob` action destroys a blob's rows and deletes its
+  # files: in the trigger's job, after the marking action's transaction, or
+  # through `AshStorage.Operations.purge_marked/2`.
 
   require Ash.Query
   require Logger
@@ -30,16 +32,16 @@ defmodule AshStorage.Pipeline.Purge do
 
   @doc """
   For a blob that may have lost its last attachment row: takes the lock on
-  its row, then looks for rows that still reference it. The lock makes a
-  second remover wait for the first one's commit, so it sees that row gone.
-  Returns the locked blob when nothing references it.
+  its row, then looks for rows that still reference it, and marks the blob
+  for purge when there are none. The lock makes a second remover wait for
+  the first one's commit, so it sees that row gone.
   """
-  @spec release(struct(), Scope.t()) ::
-          {:ok, :unreferenced, struct()} | {:ok, :kept} | {:error, term()}
+  @spec release(struct(), Scope.t()) :: {:ok, :marked, struct()} | {:ok, :kept} | {:error, term()}
   def release(blob, %Scope{} = scope) do
     with {:ok, blob} <- Lock.blob(blob, scope),
-         {:ok, false} <- referenced?(blob, scope) do
-      {:ok, :unreferenced, blob}
+         {:ok, false} <- referenced?(blob, scope),
+         {:ok, blob} <- mark(blob, scope) do
+      {:ok, :marked, blob}
     else
       {:ok, true} -> {:ok, :kept}
       {:error, :blob_not_found} -> {:ok, :kept}
@@ -60,23 +62,6 @@ defmodule AshStorage.Pipeline.Purge do
     |> case do
       {:ok, rows} -> {:ok, rows != []}
       {:error, _} = error -> error
-    end
-  end
-
-  @doc """
-  Destroys the variant rows of `blob`, then `blob`'s own row, and returns one
-  deletion per destroyed row.
-  """
-  @spec destroy_blob(struct(), Scope.t(), Target.t() | nil) ::
-          {:ok, [deletion()]} | {:error, term()}
-  def destroy_blob(blob, %Scope{} = scope, target \\ nil) do
-    with {:ok, deletions} <- destroy_variants(blob, scope, target),
-         {:ok, _} <-
-           Ash.destroy(
-             blob,
-             Scope.to_opts(scope, action: :destroy_blob, return_destroyed?: true)
-           ) do
-      {:ok, deletions ++ [deletion(blob, scope, target)]}
     end
   end
 
@@ -220,14 +205,14 @@ defmodule AshStorage.Pipeline.Purge do
   back in `:stored`), and `errors`, one `{blob_id, reason}` per blob that is
   left, each also logged.
   """
-  @spec execute([struct()], Scope.t()) :: %{
+  @spec execute([struct()], Scope.t(), Target.t() | nil) :: %{
           purged: non_neg_integer(),
           restored: non_neg_integer(),
           errors: [{term(), term()}]
         }
-  def execute(blobs, %Scope{} = scope) do
+  def execute(blobs, %Scope{} = scope, target \\ nil) do
     Enum.reduce(blobs, %{purged: 0, restored: 0, errors: []}, fn blob, acc ->
-      case purge(blob, scope) do
+      case purge(blob, scope, target) do
         :purged -> %{acc | purged: acc.purged + 1}
         :restored -> %{acc | restored: acc.restored + 1}
         {:error, reason} -> %{acc | errors: acc.errors ++ [{BlobKey.value(blob), reason}]}
@@ -237,8 +222,8 @@ defmodule AshStorage.Pipeline.Purge do
 
   # A failure is told apart by the blob's state afterwards, not by the
   # error's text: a refused blob is `:stored` again
-  defp purge(blob, scope) do
-    case Ash.destroy(blob, Scope.to_opts(scope, action: :purge_blob)) do
+  defp purge(blob, scope, target) do
+    case Ash.destroy(blob, purge_opts(scope, target)) do
       :ok ->
         :purged
 
@@ -256,6 +241,16 @@ defmodule AshStorage.Pipeline.Purge do
     exception ->
       log_purge_error(blob, exception)
       {:error, exception}
+  end
+
+  # The host's target goes in the private context, which Ash does not pass on
+  # to nested calls, and where neither extensions nor logs read it
+  defp purge_opts(scope, nil), do: Scope.to_opts(scope, action: :purge_blob)
+
+  defp purge_opts(scope, target) do
+    scope
+    |> Scope.to_opts(action: :purge_blob)
+    |> Keyword.update!(:context, &put_in(&1, [:private, :ash_storage_target], target))
   end
 
   defp log_purge_error(blob, exception) do
@@ -287,26 +282,6 @@ defmodule AshStorage.Pipeline.Purge do
       %{state: :purging},
       Scope.to_opts(scope)
     )
-  end
-
-  @doc """
-  Deletes the files. The rows are gone by now, so a file that cannot be
-  deleted is logged and left in the store rather than failing anything.
-  """
-  @spec delete_files([deletion()]) :: :ok
-  def delete_files(deletions) do
-    Enum.each(deletions, fn {service_mod, ctx, key} ->
-      case service_mod.delete(key, ctx) do
-        :ok ->
-          :ok
-
-        {:error, reason} ->
-          Logger.warning(
-            "AshStorage could not delete #{inspect(key)} from #{inspect(service_mod)}: " <>
-              inspect(reason)
-          )
-      end
-    end)
   end
 
   defp deletion(blob, scope, target) do

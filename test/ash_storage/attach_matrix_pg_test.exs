@@ -74,12 +74,7 @@ defmodule AshStorage.AttachMatrixPgTest do
 
   # Cells that fail today, with the issue that explains them. A listed cell
   # fails the suite once it passes.
-  @gaps %{
-    {:action, :rollback_keeps_old_file} => "#66",
-    {:file_argument, :rollback_keeps_old_file} => "#66",
-    {:direct_upload, :rollback_keeps_old_file} => "#66",
-    {:purge, :rollback_keeps_file} => "#66"
-  }
+  @gaps %{}
 
   @entries [:action, :file_argument, :direct_upload]
   @analyzer to_string(AshStorage.Test.TestAnalyzer)
@@ -198,6 +193,12 @@ defmodule AshStorage.AttachMatrixPgTest do
 
           assert {:ok, _} = attach(m, @entry, post, :cover_image, "new")
 
+          # the trigger's job removes the marked blob
+          assert Ash.get!(m.blob, old.id, m.rows).state == :purging
+          assert Store.exists?(old.key)
+          assert_enqueued(worker: worker(m.blob, :purge_blob))
+          assert %{failure: 0} = drain(m.blob, :purge_blob)
+
           assert {:error, _} = Ash.get(m.blob, old.id, m.rows)
           assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
           refute Store.exists?(old.key)
@@ -260,6 +261,12 @@ defmodule AshStorage.AttachMatrixPgTest do
 
         assert {:ok, [_]} = Operations.purge(post, :cover_image, m.caller)
 
+        # the trigger's job removes the marked blob
+        assert Ash.get!(m.blob, blob.id, m.rows).state == :purging
+        assert Store.exists?(blob.key)
+        assert_enqueued(worker: worker(m.blob, :purge_blob))
+        assert %{failure: 0} = drain(m.blob, :purge_blob)
+
         assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
         assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
         refute Store.exists?(blob.key)
@@ -284,6 +291,9 @@ defmodule AshStorage.AttachMatrixPgTest do
                  shared.id
 
         assert {:ok, [_]} = Operations.purge(other, :cover_image, m.caller)
+        assert Ash.get!(m.blob, shared.id, m.rows).state == :purging
+        assert Store.exists?(shared.key)
+        assert %{failure: 0} = drain(m.blob, :purge_blob)
         assert {:error, _} = Ash.get(m.blob, shared.id, m.rows)
         refute Store.exists?(shared.key)
       end)

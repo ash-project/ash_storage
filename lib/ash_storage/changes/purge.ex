@@ -23,14 +23,14 @@ defmodule AshStorage.Changes.Purge do
       with {:ok, target} <- Pipeline.resolve(record.__struct__, attachment_name),
            {:ok, attachments} <- Pipeline.attachments(record, target, scope),
            {:ok, to_purge} <- Pipeline.select(attachments, target, blob_id, all?),
-           {:ok, %{attachments: purged, deletions: deletions}} <-
+           {:ok, %{attachments: purged, marked: marked}} <-
              Pipeline.unlink(to_purge, :purge, target, scope) do
         {:ok,
          record
          |> Ash.Resource.put_metadata(:"#{attachment_name}_purged", purged)
-         |> Hooks.defer_deletions(deletions, nested?)}
+         |> Hooks.keep_marked(Enum.map(marked, &{&1, target}), nested?)}
       end
     end)
-    |> Hooks.delete_after_transaction(nested?)
+    |> Hooks.purge_after_transaction(context)
   end
 end

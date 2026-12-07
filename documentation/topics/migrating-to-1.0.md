@@ -371,22 +371,74 @@ removes the old file the same way `purge_<name>` does.
   its `attachment_resource` names: a host with another one no longer
   compiles, and the error names the blob resource to use.
 - `purge_<name>` and a replacement delete the files after the transaction
-  commits, as the `dependent` option already did. A failure later in the same
-  action no longer leaves rows that point at deleted files. Inside a
-  transaction the caller opened, files are still deleted before it commits.
+  commits, as the `dependent` option already did, or leave them to the
+  trigger's job; see the next section. A failure later in the same action no
+  longer leaves rows that point at deleted files.
 - A file that cannot be deleted no longer fails `purge_<name>` or a
-  replacement: the rows are gone, and a warning names the service and the
-  key.
+  replacement: the attachment row is gone, the blob stays `:purging` with its
+  file, and a warning names the blob, the service and the key.
 
 Who this affects: code that relied on `purge_<name>` or a replacement failing
 when the service could not delete the file. It now succeeds and logs a
-warning, and the object stays in the store. Code that expects the file to be
-gone when the action returns inside its own transaction is not affected: there
-the file is still deleted before the action returns.
+warning, and the object stays in the store until a later purge deletes it.
 
 What to do: nothing, for most applications. Watch the logs for the warning if
 you need to know about objects left behind. An application that attaches one
 blob to several records should know that purging one of them keeps the file.
+
+## A purge marks the blob; the file goes after the commit or in the job
+
+What changed: a blob that loses its last attachment row, through
+`purge_<name>`, a replacement or a `dependent: :purge` host destroy, is
+marked `:purging` in that action. Only the blob resource's `:purge_blob`
+action destroys blob rows and deletes files.
+
+- With an AshOban trigger named `:purge_blob`, `purge_<name>` and a
+  replacement leave the file to the trigger's job, as `dependent: :purge`
+  already did. The job is enqueued in the transaction that marks the blob.
+- Without the trigger the action runs `:purge_blob` once its transaction has
+  ended. Inside a transaction the caller opened nothing is deleted before it
+  commits, and a rollback keeps the rows and the file; the blob stays
+  `:purging` after a commit. Call `AshStorage.Operations.purge_marked/2` for
+  those blobs, for example from a scheduled job.
+- A file that cannot be deleted keeps its blob row in `:purging`, and a
+  later purge tries again, instead of losing the row and leaving the object
+  in the store. On data layers without transactions each file is deleted
+  before its row for the same reason.
+- A fixed key stays taken until its blob is purged.
+- A purge that starts from the blob row, the trigger's job or
+  `purge_marked/2`, has only the service options stored on the row:
+  `AshStorage.Service.Mirror` (#78) and credentials passed as values are not
+  there. With the trigger this now covers `purge_<name>` and replacements
+  too, which used to delete with the host's options. A purge that the host's
+  action runs itself, without the trigger, still has them.
+
+Who this affects: code that expects the file to be gone when `purge_<name>`
+or a replacement returns, with the trigger or inside its own transaction;
+applications without the trigger that purge inside their own transactions;
+applications that store files through `Service.Mirror` or pass credentials as
+values and have the trigger; applications without the trigger that purge
+`Service.Mirror` blobs inside their own transactions.
+
+What to do: with the trigger, nothing, if every option your service's
+`delete/2` needs is stored on the blob row. Without it, call
+`AshStorage.Operations.purge_marked/2` from a scheduled job if you purge or
+replace attachments, or destroy records, inside your own transactions.
+
+- `AshStorage.Service.Mirror` stores none of its `:services`, however they
+  are configured
+  ([ash_storage#78](https://github.com/ash-project/ash_storage/issues/78)).
+  Leave the `:purge_blob` trigger off and do not purge inside your own
+  transactions; or configure a module of yours as the service that calls
+  `Mirror` with the `:services` from your configuration on every call, as
+  the `AshStorage.Service.S3` docs show for credentials.
+- S3 and Azure: pass `:access_key_id_env` and `:secret_access_key_env`, or
+  `:account_key_env` or `:sas_token_env`, instead of the values. The names
+  are stored, and the job reads the variables.
+- A service of your own: list every option `delete/2` needs in
+  `service_opts_fields/0`, or read it when the service is called. A
+  `delete/2` that does not fail without an option deletes in the wrong place
+  and reports success.
 
 ## File arguments run the whole attachment declaration
 

@@ -136,31 +136,6 @@ defmodule AshStorage.BlobLockPgTest do
     end
   end
 
-  # With the `:purge_blob` trigger a host destroy marks the blob instead of
-  # destroying its row, so the linker finds the row, in `:purging`
-  test "an attach by blob id that races a destroy marking the blob fails" do
-    {first, second, blob} = shared_blob!()
-
-    try do
-      unboxed(fn -> Ash.bulk_destroy!(attachment_of(second), :destroy_attachment, %{}) end)
-
-      {held, pid} = held(fn -> Ash.Changeset.for_destroy(first, :destroy) end, &Ash.destroy/1)
-
-      attach = racing(fn -> attach_blob(second, blob) end)
-      assert Task.yield(attach, 300) == nil
-
-      send(pid, :go)
-      assert :ok = Task.await(held)
-      assert {:error, error} = Task.await(attach)
-      assert Exception.message(error) =~ "blob_not_found"
-
-      assert {{:ok, %{state: :purging}}, []} = blob_rows(blob)
-    after
-      release_all()
-      cleanup([first, second], [blob])
-    end
-  end
-
   defp attachment_of(post) do
     Ash.Query.filter(PgAttachment, post_id == ^post.id)
   end

@@ -6,7 +6,20 @@ defmodule AshStorage.Pipeline do
   require Ash.Query
 
   alias AshStorage.Info
-  alias AshStorage.Pipeline.{Analysis, BlobKey, Lock, Owner, Purge, Rows, Scope, Source, Target}
+
+  alias AshStorage.Pipeline.{
+    Analysis,
+    BlobKey,
+    Lock,
+    Owner,
+    Purge,
+    Rows,
+    Scope,
+    Source,
+    Target,
+    Triggers
+  }
+
   alias AshStorage.Service.Context
 
   @doc "Resolves an attachment of `resource` by name."
@@ -214,15 +227,15 @@ defmodule AshStorage.Pipeline do
   @doc """
   Links `blob` to `record`. A row that already links them is kept, and
   `kept?` says so. For a `has_one` the other rows are removed through
-  `unlink/4`, and the files they leave behind are returned as deletions. When the action has just
-  created `record`, its analyzers learn the record's key here.
+  `unlink/4`, and the blobs that marks for purge are returned as `marked`. When the action has
+  just created `record`, its analyzers learn the record's key here.
   """
   @spec link(struct(), struct(), Target.t(), Scope.t()) ::
           {:ok,
            %{
              attachment: struct(),
              blob: struct(),
-             deletions: [Purge.deletion()],
+             marked: [struct()],
              kept?: boolean()
            }}
           | {:error, term()}
@@ -235,10 +248,10 @@ defmodule AshStorage.Pipeline do
          {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
          blob_id = BlobKey.value(blob),
          {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
-         {:ok, deletions} <- replace(others, target, scope),
+         {:ok, marked} <- replace(others, target, scope),
          {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope),
          {:ok, blob} <- Analysis.bind_write_target(blob, target, record, scope) do
-      {:ok, %{attachment: attachment, blob: blob, deletions: deletions, kept?: linked != []}}
+      {:ok, %{attachment: attachment, blob: blob, marked: marked, kept?: linked != []}}
     end
   end
 
@@ -260,8 +273,8 @@ defmodule AshStorage.Pipeline do
     do: [blob_id: BlobKey.value(blob)]
 
   defp replace(others, %Target{attachment: %{type: :one}} = target, scope) do
-    with {:ok, %{deletions: deletions}} <- unlink(others, :purge, target, scope) do
-      {:ok, deletions}
+    with {:ok, %{marked: marked}} <- unlink(others, :purge, target, scope) do
+      {:ok, marked}
     end
   end
 
@@ -389,29 +402,21 @@ defmodule AshStorage.Pipeline do
   Removes attachment rows, and with them each blob no other row references.
 
   - `:detach` removes the attachment rows only.
-  - `:purge` also destroys each blob's variant rows, then the blob row, and
-    returns a deletion per destroyed row. The files are not touched.
-  - `:mark` moves each blob to `:purging` instead and enqueues the
-    `:purge_blob` job for it.
+  - `:purge` also marks each blob that no row references any more for purge
+    (`:purging`). With an AshOban trigger named `:purge_blob` the trigger's
+    job is enqueued for it; otherwise the caller runs the purge after its
+    transaction (see `AshStorage.Pipeline.Hooks.purge_after_transaction/2`).
   """
-  @spec unlink([struct()], :detach | :purge | :mark, Target.t(), Scope.t()) ::
-          {:ok, %{attachments: [struct()], deletions: [Purge.deletion()], marked: [struct()]}}
-          | {:error, term()}
+  @spec unlink([struct()], :detach | :purge, Target.t(), Scope.t()) ::
+          {:ok, %{attachments: [struct()], marked: [struct()]}} | {:error, term()}
   def unlink(attachments, mode, %Target{} = target, %Scope{} = scope)
-      when mode in [:detach, :purge, :mark] do
-    result = %{attachments: [], deletions: [], marked: []}
-
+      when mode in [:detach, :purge] do
     attachments
-    |> Enum.reduce_while({:ok, result}, fn attachment, {:ok, acc} ->
-      case unlink_one(attachment, mode, target, scope) do
-        {:ok, destroyed, deletions, marked} ->
+    |> Enum.reduce_while({:ok, %{attachments: [], marked: []}}, fn attachment, {:ok, acc} ->
+      case unlink_one(attachment, mode, scope) do
+        {:ok, destroyed, marked} ->
           {:cont,
-           {:ok,
-            %{
-              attachments: [destroyed | acc.attachments],
-              deletions: acc.deletions ++ deletions,
-              marked: acc.marked ++ marked
-            }}}
+           {:ok, %{attachments: [destroyed | acc.attachments], marked: acc.marked ++ marked}}}
 
         {:error, _} = error ->
           {:halt, error}
@@ -419,7 +424,10 @@ defmodule AshStorage.Pipeline do
     end)
     |> case do
       {:ok, %{marked: [_ | _] = marked}} = ok ->
-        AshOban.run_triggers(marked, :purge_blob, Scope.job_opts(scope, target.blob_resource))
+        if Triggers.declared?(target.blob_resource, :purge_blob) do
+          AshOban.run_triggers(marked, :purge_blob, Scope.job_opts(scope, target.blob_resource))
+        end
+
         ok
 
       other ->
@@ -427,39 +435,27 @@ defmodule AshStorage.Pipeline do
     end
   end
 
-  defp unlink_one(attachment, mode, target, scope) do
+  defp unlink_one(attachment, mode, scope) do
     destroy_opts = Scope.to_opts(scope, action: :destroy_attachment, return_destroyed?: true)
 
     with {:ok, destroyed} <- Ash.destroy(attachment, destroy_opts) do
       if mode == :detach do
-        {:ok, destroyed, [], []}
+        {:ok, destroyed, []}
       else
-        remove_blob(destroyed, attachment.blob, mode, target, scope)
+        release(destroyed, attachment.blob, scope)
       end
     end
   end
 
   # The blob row can already be gone, for example after a manual delete; then
   # there is nothing left to remove.
-  defp remove_blob(destroyed, nil, _mode, _target, _scope), do: {:ok, destroyed, [], []}
+  defp release(destroyed, nil, _scope), do: {:ok, destroyed, []}
 
-  defp remove_blob(destroyed, blob, mode, target, scope) do
+  defp release(destroyed, blob, scope) do
     case Purge.release(blob, scope) do
-      {:ok, :kept} ->
-        {:ok, destroyed, [], []}
-
-      {:ok, :unreferenced, blob} when mode == :purge ->
-        with {:ok, deletions} <- Purge.destroy_blob(blob, scope, target) do
-          {:ok, destroyed, deletions, []}
-        end
-
-      {:ok, :unreferenced, blob} ->
-        with {:ok, marked} <- Purge.mark(blob, scope) do
-          {:ok, destroyed, [], [marked]}
-        end
-
-      {:error, _} = error ->
-        error
+      {:ok, :marked, blob} -> {:ok, destroyed, [blob]}
+      {:ok, :kept} -> {:ok, destroyed, []}
+      {:error, _} = error -> error
     end
   end
 

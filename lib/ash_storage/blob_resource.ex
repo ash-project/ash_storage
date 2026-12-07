@@ -113,13 +113,18 @@ defmodule AshStorage.BlobResource do
   without keyset pagination, and skips the blobs that read filters out. A
   `read_action` that names no read action of the resource does not compile.
 
-  With the `:purge_blob` trigger, dependent attachment purging on record
-  destroy moves blobs to `state: :purging` instead of deleting files
-  synchronously. The trigger then picks them up and runs `:purge_blob`, which
-  removes the blob's variants first and then the blob, with their files.
+  A blob that loses its last attachment row, through `purge_<name>`, a
+  replacement or a `dependent: :purge` host destroy, is marked for purge
+  (`state: :purging`) in that action. With the `:purge_blob` trigger its job
+  is enqueued there, and the job runs `:purge_blob`, which removes the blob's
+  variants first and then the blob, with their files. Without the trigger
+  the action runs `:purge_blob` itself once its transaction has ended, with
+  the host's service options; inside a transaction the caller opened it
+  leaves the blob `:purging`.
 
   `AshStorage.Operations.purge_marked/2` purges the `:purging` blobs no job
-  took care of, with or without the trigger.
+  took care of, with or without the trigger. It and the job have only the
+  service options stored on the blob row.
   """
 
   @blob %Spark.Dsl.Section{

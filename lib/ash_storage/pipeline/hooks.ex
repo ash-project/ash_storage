@@ -1,17 +1,17 @@
 defmodule AshStorage.Pipeline.Hooks do
   @moduledoc false
   # Which step runs in which changeset hook. What `before_action` found
-  # travels to `after_action` in the changeset's context. Files that a
-  # replacement or a removal makes obsolete travel from `after_action` to
+  # travels to `after_action` in the changeset's context. Blobs that a
+  # replacement or a removal marks for purge travel from `after_action` to
   # `after_transaction` on the record's metadata: an `after_action` hook
   # cannot change the changeset, and on failure `after_transaction` receives
   # the changeset from before the transaction.
 
   alias AshStorage.Pipeline
-  alias AshStorage.Pipeline.{Purge, Scope, Source}
+  alias AshStorage.Pipeline.{Purge, Scope, Source, Triggers}
 
   @state :__ash_storage__
-  @deletions :__ash_storage_deletions__
+  @marked :__ash_storage_marked__
 
   @doc """
   Attaches a file to the record written by the action.
@@ -74,7 +74,7 @@ defmodule AshStorage.Pipeline.Hooks do
              record
              |> Ash.Resource.put_metadata(blob_key, blob)
              |> Ash.Resource.put_metadata(attachment_key, linked.attachment)
-             |> defer_deletions(linked.deletions, nested?)}
+             |> keep_marked(Enum.map(linked.marked, &{&1, target}), nested?)}
           else
             {:error, reason} -> fail(:after_action, changeset, reason)
           end
@@ -83,7 +83,7 @@ defmodule AshStorage.Pipeline.Hooks do
           {:ok, record}
       end
     end)
-    |> delete_after_transaction(nested?)
+    |> purge_after_transaction(context)
   end
 
   defp prepare({:upload, io, source_opts}, target, scope, changeset) do
@@ -140,33 +140,56 @@ defmodule AshStorage.Pipeline.Hooks do
   @spec nested?(Ash.Changeset.t()) :: boolean()
   def nested?(changeset), do: Ash.DataLayer.in_transaction?(changeset.resource)
 
-  @doc "Hands `deletions` to the `after_transaction` hook, or deletes them now when nested."
-  @spec defer_deletions(struct(), [Purge.deletion()], boolean()) :: struct()
-  def defer_deletions(record, [], _nested?), do: record
+  @doc """
+  Hands the blobs `marked` for purge, each with the target it was attached
+  through, to `purge_after_transaction/2` on the record's metadata. When
+  nested there is no such hook: the blobs are left to the `:purge_blob` job
+  or to `AshStorage.Operations.purge_marked/2`.
+  """
+  @spec keep_marked(struct(), [{struct(), AshStorage.Pipeline.Target.t()}], boolean()) ::
+          struct()
+  def keep_marked(record, [], _nested?), do: record
+  def keep_marked(record, _marked, true), do: record
 
-  def defer_deletions(record, deletions, true) do
-    Purge.delete_files(deletions)
-    record
-  end
-
-  def defer_deletions(record, deletions, false) do
-    metadata = Map.update(record.__metadata__, @deletions, deletions, &(&1 ++ deletions))
+  def keep_marked(record, marked, false) do
+    metadata = Map.update(record.__metadata__, @marked, marked, &(&1 ++ marked))
     %{record | __metadata__: metadata}
   end
 
-  @doc "Registers the hook that deletes the deferred files once the transaction committed."
-  @spec delete_after_transaction(Ash.Changeset.t(), boolean()) :: Ash.Changeset.t()
-  def delete_after_transaction(changeset, true), do: changeset
+  @doc """
+  Registers the hook that purges the blobs `keep_marked/3` handed over, once
+  the action's transaction has ended, through the `:purge_blob` action, with
+  the target each was attached through, so that its files are deleted with
+  the host's live service options. A blob resource with an AshOban trigger
+  named `:purge_blob` leaves them to its job, and nothing is purged while a
+  transaction is open. A purge that fails is logged and leaves the blob
+  `:purging`. Not registered when nested.
+  """
+  @spec purge_after_transaction(Ash.Changeset.t(), map()) :: Ash.Changeset.t()
+  def purge_after_transaction(changeset, context) do
+    if nested?(changeset) do
+      changeset
+    else
+      Ash.Changeset.after_transaction(changeset, fn
+        changeset, {:ok, record} ->
+          {marked, metadata} = Map.pop(record.__metadata__, @marked, [])
 
-  def delete_after_transaction(changeset, false) do
-    Ash.Changeset.after_transaction(changeset, fn
-      _changeset, {:ok, record} ->
-        {deletions, metadata} = Map.pop(record.__metadata__, @deletions, [])
-        Purge.delete_files(deletions)
-        {:ok, %{record | __metadata__: metadata}}
+          unless Ash.DataLayer.in_transaction?(changeset.resource) do
+            purge(marked, Scope.from_change(changeset, context))
+          end
 
-      _changeset, result ->
-        result
-    end)
+          {:ok, %{record | __metadata__: metadata}}
+
+        _changeset, result ->
+          result
+      end)
+    end
+  end
+
+  defp purge(marked, scope) do
+    marked
+    |> Enum.reject(fn {blob, _target} -> Triggers.declared?(blob.__struct__, :purge_blob) end)
+    |> Enum.group_by(fn {_blob, target} -> target end, fn {blob, _target} -> blob end)
+    |> Enum.each(fn {target, blobs} -> Purge.execute(blobs, scope, target) end)
   end
 end

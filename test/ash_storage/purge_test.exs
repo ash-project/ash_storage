@@ -52,7 +52,7 @@ defmodule AshStorage.PurgeTest do
 
     assert [%{id: id}] = record.__metadata__[:cover_image_purged]
     assert id == attachment.id
-    refute Map.has_key?(record.__metadata__, :__ash_storage_deletions__)
+    refute Map.has_key?(record.__metadata__, :__ash_storage_marked__)
   end
 
   test "the returned record carries the detached attachments" do

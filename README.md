@@ -417,7 +417,7 @@ end
 
 The expansion happens once at service-resolution time, so the `:mirrors` form works the same way at the resource level, per-attachment (`has_one_attached :avatar, service: {…, mirrors: […]}`), per-attachment for `has_many_attached`, or via app config.
 
-Mirror is configured at runtime via the resource's `storage` DSL or app config; the child services are *not* persisted on the blob row. Synchronous attach/upload/url/download/delete work normally because the live config is in scope. Async paths that rebuild a context purely from `blob.parsed_service_opts` (e.g. AshOban purge jobs) need to re-resolve the Mirror config from app config before invoking the service — calling Mirror with no `:services` raises a clear error.
+Mirror is configured at runtime via the resource's `storage` DSL or app config; the child services are *not* persisted on the blob row. Attach, upload, url, download and delete from the host's actions work normally because the live config is in scope. A purge that starts from the blob row has only the stored options and fails with a clear error: with a `:purge_blob` trigger that is every purge, and `AshStorage.Operations.purge_marked/2` always ([#78](https://github.com/ash-project/ash_storage/issues/78)).
 
 ### Live service integration tests
 

@@ -7,7 +7,9 @@ defmodule AshStorage.BlobResource.Changes.PurgeFile do
   the blob resource's attachment resources still references. Otherwise it
   destroys the blob's variants, whose rows reference it, and once the rows
   are gone it deletes the variants' files and then the blob's file, each with
-  the service options stored on its row.
+  the service options stored on its row. A purge that a host's action runs
+  hands over the host's attachment target in the private context, and its
+  live service options are used under the stored ones.
 
   The files are deleted inside the action's transaction, so if a row can't be
   destroyed every file is kept, and if a file can't be deleted the destroy is
@@ -33,11 +35,12 @@ defmodule AshStorage.BlobResource.Changes.PurgeFile do
     changeset
     |> Ash.Changeset.before_action(fn changeset ->
       scope = Scope.from_change(changeset, context)
+      target = changeset.context[:private][:ash_storage_target]
 
       with {:ok, blob} <- Lock.blob(changeset.data, scope),
            {:ok, false} <- Purge.referenced?(blob, scope),
-           {:ok, variant_deletions} <- Purge.destroy_variants(blob, scope),
-           {:ok, deletions} <- Purge.delete_or_defer(blob, scope) do
+           {:ok, variant_deletions} <- Purge.destroy_variants(blob, scope, target),
+           {:ok, deletions} <- Purge.delete_or_defer(blob, scope, target) do
         Ash.Changeset.put_context(
           changeset,
           :__ash_storage_purge__,
