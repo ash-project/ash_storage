@@ -33,6 +33,9 @@ defmodule AshStorage.BlobResource do
     `variant_name` and `variant_digest`;
   - the identities `:unique_key` and `:unique_variant`;
   - the relationships `source_blob` and `variants`;
+  - the private calculation `sweepable`, true for a source blob that is not
+    `:purging`, whose `updated_at` is older than the `grace_period`, and that
+    no attachment row references;
   - the actions below, and a primary `:read` when the resource declares none.
 
   [Database](database.md) describes each attribute and identity, the primary
@@ -64,6 +67,9 @@ defmodule AshStorage.BlobResource do
     record, and deletes their files from storage. It refuses a blob that an
     attachment row still references, and puts such a blob back to `:stored`
     if it was `:purging`
+  - `:sweep_blob` (update) - marks the blob for purge if it is still
+    `sweepable` when the action runs, whoever chose it, and otherwise
+    leaves it as it is
 
   None of them is primary. Declare create, update and destroy actions as you
   need them.
@@ -125,12 +131,28 @@ defmodule AshStorage.BlobResource do
   `AshStorage.Operations.purge_marked/2` purges the `:purging` blobs no job
   took care of, with or without the trigger. It and the job have only the
   service options stored on the blob row.
+
+  A blob that no attachment row references and that was never marked, such
+  as a detached blob or a direct upload that was never attached, is kept
+  until `AshStorage.Operations.sweep/2` purges it, once its `updated_at` is
+  older than the `grace_period`.
   """
 
   @blob %Spark.Dsl.Section{
     name: :blob,
     describe: "Configuration for the blob resource.",
-    schema: []
+    schema: [
+      grace_period: [
+        type: {:tuple, [:pos_integer, {:one_of, [:second, :minute, :hour, :day, :week]}]},
+        default: {48, :hour},
+        doc: """
+        How long a blob that no attachment row references is kept, counted
+        from its `updated_at`, before `AshStorage.Operations.sweep/2` and the
+        `:sweep_blob` action purge it. It has to outlast the upload URLs a
+        direct upload hands out and the attach that follows them.
+        """
+      ]
+    ]
   }
 
   use Spark.Dsl.Extension,

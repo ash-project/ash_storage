@@ -334,6 +334,67 @@ defmodule AshStorage.Operations do
   end
 
   @doc """
+  Sweep the blobs of `blob_resource` that no attachment row references once
+  their grace period has passed, with their variants and their files.
+
+  A blob qualifies when it is a source blob (not a variant), is not marked
+  for purge, no row of any attachment resource of `blob_resource`
+  references it, and its `updated_at` is older than the blob resource's
+  `grace_period` (48 hours unless the `blob` section sets another). A
+  detach stamps `updated_at`, so a detached blob is kept for the whole grace
+  period; a direct upload that was prepared and never attached counts from
+  when it was prepared.
+
+  The call first purges the blobs already marked, as `purge_marked/2` does.
+  Then it reads up to `:limit` qualifying blobs, oldest first, and runs the
+  blob resource's `:sweep_blob` action on each, which checks the blob again
+  under the lock on its row and marks it for purge. With an AshOban trigger
+  named `:purge_blob` the marked blobs are left to its jobs; without it
+  they are purged in this call.
+
+  Returns `{:ok, counts}` with:
+
+  - `:purging` - blobs found marked for purge
+  - `:unattached` - blobs found that qualify
+  - `:marked` - blobs this call marked for purge
+  - `:purged` - blobs this call removed
+  - `:restored` - blobs this call found marked while an attachment row
+    references them, and put back to `:stored`
+  - `:errors` - `{blob_id, reason}` for each blob that could not be marked
+    or purged; a failed purge is also logged. A later call tries both again
+
+  With `dry_run?: true` only `:purging` and `:unattached` are counted, and
+  nothing is changed.
+
+  One call sweeps one tenant, the one in its options. A blob resource whose
+  multitenancy differs from one of its attachment resources' is refused with
+  an error.
+
+  ## Options
+
+  - `:limit` - how many blobs each of the two passes takes (default: 1000)
+  - `:dry_run?` - count without changing anything (default: `false`)
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+  """
+  @spec sweep(Ash.Resource.t(), keyword()) ::
+          {:ok,
+           %{
+             purging: non_neg_integer(),
+             unattached: non_neg_integer(),
+             marked: non_neg_integer(),
+             purged: non_neg_integer(),
+             restored: non_neg_integer(),
+             errors: [{term(), term()}]
+           }}
+          | {:error, term()}
+  def sweep(blob_resource, opts \\ []), do: AshStorage.Pipeline.Sweep.run(blob_resource, opts)
+
+  @doc """
   Delete a file from a storage service.
   """
   def delete_from_service(service_mod, %Context{} = ctx, key) do

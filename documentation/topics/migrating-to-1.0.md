@@ -1501,3 +1501,37 @@ not expect variant rows before the record exists.
 
 What to do: nothing, unless such code needs to skip the variants of a blob
 that is not attached yet.
+
+## Unattached blobs are swept after a grace period
+
+This affects every blob resource, and `AshStorage.Operations.detach/3`.
+
+What changed: `AshStorage.Operations.sweep/2` purges blobs that no
+attachment row references once their `updated_at` is older than the blob
+resource's new `grace_period` option, `{48, :hour}` by default. Before,
+nothing removed such blobs: a detached blob, a direct upload that was never
+attached, or the blob of a direct upload whose attach failed stayed in the
+table and its file in the service.
+
+- `detach` removes the attachment row and stamps the blob's `updated_at`.
+  The blob and its file are kept for the grace period, and then purged by
+  the sweep. The sweep runs only when the application schedules it; until
+  then, a detached blob stays as it did before.
+- The sweep first purges the blobs already marked `:purging`, then marks
+  the unattached ones and purges them, or leaves them to the `:purge_blob`
+  trigger's job where there is one. Variants go with their source blob.
+- Blob resources get an update action `:sweep_blob`, which marks one blob if
+  it still qualifies when it runs, and a private calculation `sweepable`,
+  which says whether a blob qualifies. Both names are generated: a blob
+  resource that declares an action or calculation of either name no longer
+  compiles.
+
+Who this affects: blob resources with an action or calculation named
+`:sweep_blob` or `sweepable`; applications that detach a blob and attach it
+again later than the grace period; applications that read old unattached
+blobs.
+
+What to do: rename an action or calculation of either name. Raise
+`grace_period` where a blob may stay unattached longer on purpose. Nothing
+needs to be added to a resource; to run the sweep, call
+`AshStorage.Operations.sweep/2` on a schedule.

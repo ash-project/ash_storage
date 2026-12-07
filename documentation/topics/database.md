@@ -81,7 +81,7 @@ the action of its name; see `AshStorage.BlobResource`.
 |---|---|
 | `pending` | created by `AshStorage.Operations.prepare_direct_upload/3`, or by an attach just before it uploads; the file may not be in the service yet |
 | `stored` | the file is in the service |
-| `purging` | marked when its last attachment row went; `:purge_blob` deletes the files and the rows, in the trigger's job, after the marking action, or through `AshStorage.Operations.purge_marked/2` |
+| `purging` | marked when its last attachment row went, or by the sweep; `:purge_blob` deletes the files and the rows, in the trigger's job, after the marking action, or through `AshStorage.Operations.purge_marked/2` |
 
 An attach that uploads a file creates its blob `pending`, uploads, and makes
 it `stored`, all before the action's transaction; if the action fails, the
@@ -92,6 +92,12 @@ referencing the blob: it refuses the blob, puts it back to `stored` and logs
 a warning. `AshStorage.Operations.purge_marked/2` purges the `purging` blobs
 no job took care of. `pending_analyzers` and `pending_variants` say that a
 background job still has work on the blob.
+
+A `pending` or `stored` blob that no attachment row references, such as a
+detached blob or a direct upload that was never attached, stays until
+`AshStorage.Operations.sweep/2` marks and purges it, once its `updated_at` is
+older than the blob resource's `grace_period` (48 hours by default). A
+detach stamps `updated_at`, so the grace period starts again there.
 
 ### Field policies
 
@@ -192,8 +198,6 @@ defmodule MyApp.StorageBlob do
       index [:id], name: "storage_blobs_pending_analyzers_index", where: "pending_analyzers"
       # the variant job's scheduler
       index [:id], name: "storage_blobs_pending_variants_index", where: "pending_variants"
-      # blobs by age, such as pending ones a direct upload never attached
-      index [:inserted_at]
     end
   end
 
@@ -241,6 +245,12 @@ end
 
 The three partial indexes keep the schedulers' reads cheap when few blobs
 await a job. Name them after your table.
+
+`AshStorage.Operations.sweep/2` reads the blobs to purge with the first of
+them, finds the unattached ones in one query over the blob and attachment
+tables, and checks each blob it marks through the attachment tables'
+`blob_id` indexes. An index on the blobs' age does not help that query once
+most blobs are older than the grace period, so none is suggested.
 
 ## Data layers without foreign keys or unique indexes
 

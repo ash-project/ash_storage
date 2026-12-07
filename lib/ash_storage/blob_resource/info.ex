@@ -9,4 +9,22 @@ defmodule AshStorage.BlobResource.Info do
   @spec attachment_resources(Ash.Resource.t()) :: [Ash.Resource.t()]
   def attachment_resources(blob_resource),
     do: AshStorage.Registry.attachment_resources(blob_resource)
+
+  @doc "The blob resource's `grace_period`, as `{amount, unit}`."
+  @spec grace_period(Ash.Resource.t()) :: {pos_integer(), atom()}
+  def grace_period(blob_resource),
+    do: Spark.Dsl.Extension.get_opt(blob_resource, [:blob], :grace_period, {48, :hour})
+
+  @doc "`grace_period` in seconds."
+  @spec seconds({pos_integer(), atom()}) :: pos_integer()
+  def seconds({amount, unit}) do
+    amount *
+      case unit do
+        :second -> 1
+        :minute -> 60
+        :hour -> 3_600
+        :day -> 86_400
+        :week -> 604_800
+      end
+  end
 end

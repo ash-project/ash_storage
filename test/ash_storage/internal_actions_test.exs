@@ -138,6 +138,7 @@ defmodule AshStorage.InternalActionsTest do
                {:read_blobs, :read, false},
                {:run_pending_analyzers, :update, false},
                {:run_pending_variants, :update, false},
+               {:sweep_blob, :update, false},
                {:update_blob, :update, false}
              ]
 

@@ -15,7 +15,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     :create_variant,
     :run_pending_analyzers,
     :run_pending_variants,
-    :purge_blob
+    :purge_blob,
+    :sweep_blob
   ]
 
   @doc false
@@ -53,7 +54,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
            |> add_attributes(key)
            |> add_identities()
            |> add_relationships(key)
-           |> add_calculations()
+           |> add_calculations(key)
            |> add_actions() do
       InternalActions.add_fallback_read(dsl_state, "a blob")
     end
@@ -161,19 +162,34 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
 
   defp add_relationships({:error, error}, _), do: {:error, error}
 
-  defp add_calculations({:ok, dsl_state}) do
-    Ash.Resource.Builder.add_calculation(
-      dsl_state,
-      :parsed_service_opts,
-      :term,
-      AshStorage.BlobResource.Calculations.ParsedServiceOpts,
-      public?: false,
-      filterable?: false,
-      sortable?: false
-    )
+  defp add_calculations({:ok, dsl_state}, key) do
+    with {:ok, dsl_state} <-
+           Ash.Resource.Builder.add_calculation(
+             dsl_state,
+             :parsed_service_opts,
+             :term,
+             AshStorage.BlobResource.Calculations.ParsedServiceOpts,
+             public?: false,
+             filterable?: false,
+             sortable?: false
+           ) do
+      # used in a filter the calculation's context has no resource, so its
+      # options carry what it needs
+      Ash.Resource.Builder.add_calculation(
+        dsl_state,
+        :sweepable,
+        :boolean,
+        {AshStorage.BlobResource.Calculations.Sweepable,
+         resource: Spark.Dsl.Transformer.get_persisted(dsl_state, :module),
+         key: key.name,
+         grace_period:
+           Spark.Dsl.Transformer.get_option(dsl_state, [:blob], :grace_period, {48, :hour})},
+        public?: false
+      )
+    end
   end
 
-  defp add_calculations({:error, error}), do: {:error, error}
+  defp add_calculations({:error, error}, _key), do: {:error, error}
 
   defp add_actions({:ok, dsl_state}) do
     with {:ok, dsl_state} <-
@@ -206,11 +222,22 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:ok, purge_change} =
         Ash.Resource.Builder.build_action_change(AshStorage.BlobResource.Changes.PurgeFile)
 
-      Ash.Resource.Builder.add_action(dsl_state, :destroy, :purge_blob,
-        changes: [purge_change],
-        require_atomic?: false,
-        atomic_upgrade_with: :read_blobs
-      )
+      {:ok, sweep_change} =
+        Ash.Resource.Builder.build_action_change(AshStorage.BlobResource.Changes.Sweep)
+
+      with {:ok, dsl_state} <-
+             Ash.Resource.Builder.add_action(dsl_state, :destroy, :purge_blob,
+               changes: [purge_change],
+               require_atomic?: false,
+               atomic_upgrade_with: :read_blobs
+             ) do
+        Ash.Resource.Builder.add_action(dsl_state, :update, :sweep_blob,
+          accept: [],
+          changes: [sweep_change],
+          require_atomic?: false,
+          atomic_upgrade_with: :read_blobs
+        )
+      end
     end
   end
 

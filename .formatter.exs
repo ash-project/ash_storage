@@ -10,6 +10,7 @@ spark_locals_without_parens = [
   blob_resource: 1,
   dependent: 1,
   generate: 1,
+  grace_period: 1,
   has_many_attached: 1,
   has_many_attached: 2,
   has_one_attached: 1,

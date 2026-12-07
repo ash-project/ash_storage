@@ -16,12 +16,13 @@ defmodule AshStorage.Pipeline.Purge do
   @doc """
   Whether a row of any attachment resource of `blob`'s resource, in the
   scope's tenant, still references `blob`, whether or not the caller may
-  read it.
+  read it. `attachment_resources` saves looking them up for each of many
+  blobs.
   """
-  @spec referenced?(struct(), Scope.t()) :: {:ok, boolean()} | {:error, term()}
-  def referenced?(blob, %Scope{} = scope) do
-    blob.__struct__
-    |> AshStorage.BlobResource.Info.attachment_resources()
+  @spec referenced?(struct(), Scope.t(), [Ash.Resource.t()] | nil) ::
+          {:ok, boolean()} | {:error, term()}
+  def referenced?(blob, %Scope{} = scope, attachment_resources \\ nil) do
+    (attachment_resources || AshStorage.BlobResource.Info.attachment_resources(blob.__struct__))
     |> Enum.reduce_while({:ok, false}, fn attachment_resource, {:ok, false} ->
       case referenced_in?(attachment_resource, blob, scope) do
         {:ok, false} -> {:cont, {:ok, false}}

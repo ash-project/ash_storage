@@ -68,8 +68,7 @@ defmodule AshStorage.DatabaseGuideTest do
     assert Enum.map(indexes, &{&1.fields, &1.where}) == [
              {[:id], "state = 'purging'"},
              {[:id], "pending_analyzers"},
-             {[:id], "pending_variants"},
-             {[:inserted_at], nil}
+             {[:id], "pending_variants"}
            ]
   end
 
