@@ -33,6 +33,14 @@ defmodule AshStorage.SweepPgTest do
       host: AshStorage.SweepPgTest.PlainPost
   end
 
+  defmodule SweepOnly do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      host: AshStorage.SweepPgTest.SweepOnlyPost,
+      oban: [triggers: [:sweep_blob]]
+  end
+
   defmodule Late do
     @moduledoc false
     use AshStorage.Test.StorageResources,
@@ -76,7 +84,12 @@ defmodule AshStorage.SweepPgTest do
     end
   end
 
-  for {post, storage} <- [TriggeredPost: Triggered, LatePost: Late, PlainPost: Plain] do
+  for {post, storage} <- [
+        TriggeredPost: Triggered,
+        LatePost: Late,
+        PlainPost: Plain,
+        SweepOnlyPost: SweepOnly
+      ] do
     defmodule Module.concat(__MODULE__, post) do
       @moduledoc false
       use Ash.Resource,
@@ -108,7 +121,18 @@ defmodule AshStorage.SweepPgTest do
     end
   end
 
-  alias __MODULE__.{Late, LatePost, Plain, PlainPost, Tenanted, TenantedPost, Triggered}
+  alias __MODULE__.{
+    Late,
+    LatePost,
+    Plain,
+    PlainPost,
+    SweepOnly,
+    Tenanted,
+    TenantedPost,
+    Triggered
+  }
+
+  alias AshStorage.Test.{PgBlob, PgPost}
 
   # A blob with its file and no attachment row, past the grace period
   defp aged!(resource, attrs \\ %{}) do
@@ -223,6 +247,42 @@ defmodule AshStorage.SweepPgTest do
     blob = aged!(Plain.Blob)
 
     assert {:ok, _} = Ash.update(blob, %{}, action: :sweep_blob, authorize?: false)
+    assert {:error, _} = reread(blob)
+    refute Store.exists?(blob.key)
+  end
+
+  test "the :sweep_blob trigger's scheduler enqueues an old unattached blob only; its job marks it for the purge job" do
+    post = Ash.create!(PgPost, %{title: "kept"})
+    {:ok, %{blob: attached}} = Operations.attach(post, :cover_image, "x", filename: "x.txt")
+    past = DateTime.add(DateTime.utc_now(), -3, :day)
+
+    for blob <- [attached | Ash.load!(attached, :variants).variants],
+        do: Ash.Seed.update!(blob, %{updated_at: past})
+
+    swept = aged!(PgBlob)
+    aged!(PgBlob, %{updated_at: DateTime.utc_now()})
+
+    perform_job(AshOban.Info.oban_trigger(PgBlob, :sweep_blob).scheduler, %{})
+
+    assert [job] = all_enqueued(worker: worker(PgBlob, :sweep_blob))
+    assert job.args["primary_key"] == %{"id" => swept.id}
+
+    assert %{success: 1, failure: 0} = drain(PgBlob, :sweep_blob)
+    assert {:ok, %{state: :purging}} = reread(swept)
+    assert_enqueued(worker: worker(PgBlob, :purge_blob), args: %{primary_key: %{id: swept.id}})
+
+    assert %{failure: 0} = drain(PgBlob, :purge_blob)
+    assert {:error, _} = reread(swept)
+    refute Store.exists?(swept.key)
+    assert {:ok, %{state: :stored}} = reread(attached)
+  end
+
+  test "a :sweep_blob job without a :purge_blob trigger purges the blob itself" do
+    blob = aged!(SweepOnly.Blob)
+
+    perform_job(AshOban.Info.oban_trigger(SweepOnly.Blob, :sweep_blob).scheduler, %{})
+
+    assert %{success: 1, failure: 0} = drain(SweepOnly.Blob, :sweep_blob)
     assert {:error, _} = reread(blob)
     refute Store.exists?(blob.key)
   end

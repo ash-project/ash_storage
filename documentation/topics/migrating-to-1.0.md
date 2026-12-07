@@ -1010,7 +1010,9 @@ analyzers or `generate: :oban` variants.
 
 What changed: AshStorage enqueues its jobs on the triggers named
 `:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, as
-before. The names are now documented, and each of these triggers must run the
+before, and on the new `:sweep_blob` (see
+[Unattached blobs are swept after a grace period](#unattached-blobs-are-swept-after-a-grace-period)).
+The names are now documented, and each of these triggers must run the
 action of its name. Other triggers on these actions, under other names, are
 yours: AshStorage does not enqueue on them.
 
@@ -1018,7 +1020,7 @@ yours: AshStorage does not enqueue on them.
   compile:
 
   ```text
-  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:purge_blob`, `:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
   ```
 
 - The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
@@ -1032,6 +1034,10 @@ yours: AshStorage does not enqueue on them.
 
       where expr(state == :purging)
   ```
+
+- The trigger named `:sweep_blob` must have a `where` too, `sweepable`;
+  without it its scheduler would enqueue a job for every blob. Such a trigger
+  does not compile, with a message of the same form.
 
 - A `dependent: :purge` destroy leaves the files to a job only when the blob
   resource has a trigger named `:purge_blob`; otherwise it purges at once.
@@ -1069,7 +1075,7 @@ yours: AshStorage does not enqueue on them.
 
 Who this affects: blob resources with AshOban but without a trigger named
 `:purge_blob`, blob resources with a trigger of one of these names on another
-action or a `:purge_blob` trigger without a `where`, and hosts with `:oban` analyzers or variants whose blob resource lacks
+action, a `:purge_blob` or `:sweep_blob` trigger without a `where`, and hosts with `:oban` analyzers or variants whose blob resource lacks
 the trigger for them.
 
 What to do: add the trigger or the `where` the error shows, or rename a
@@ -1534,4 +1540,14 @@ blobs.
 What to do: rename an action or calculation of either name. Raise
 `grace_period` where a blob may stay unattached longer on purpose. Nothing
 needs to be added to a resource; to run the sweep, call
-`AshStorage.Operations.sweep/2` on a schedule.
+`AshStorage.Operations.sweep/2` on a schedule, or add an AshOban trigger
+named `:sweep_blob` to the blob resource:
+
+```elixir
+trigger :sweep_blob do
+  action :sweep_blob
+  read_action :read_blobs
+  where expr(sweepable)
+  scheduler_cron "0 * * * *"
+end
+```

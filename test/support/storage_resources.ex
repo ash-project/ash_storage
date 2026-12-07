@@ -32,7 +32,7 @@ defmodule AshStorage.Test.StorageResources do
   #   * `:attachment` - `false` defines only `Blob`
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
   #     `:triggers` (from `:purge_blob`, `:run_pending_variants`,
-  #     `:run_pending_analyzers`, each the trigger's name, on the generated
+  #     `:run_pending_analyzers`, `:sweep_blob`, each the trigger's name, on the generated
   #     action it maps to), `:max_attempts` (default 3),
   #     `:actor_persister` and `:read_action` (default `:read_blobs`; `nil`
   #     leaves it out, so the triggers read through the primary read). Each
@@ -41,11 +41,12 @@ defmodule AshStorage.Test.StorageResources do
   #     are allowed.
 
   # Each trigger, named after its action, and the attribute and value its
-  # `where` matches
+  # `where` matches, or the calculation it is
   @triggers [
     purge_blob: {:state, :purging},
     run_pending_variants: {:pending_variants, true},
-    run_pending_analyzers: {:pending_analyzers, true}
+    run_pending_analyzers: {:pending_analyzers, true},
+    sweep_blob: :sweepable
   ]
 
   defmacro __using__(opts) do
@@ -228,7 +229,16 @@ defmodule AshStorage.Test.StorageResources do
 
     triggers =
       for name <- Keyword.fetch!(oban, :triggers) do
-        {attribute, value} = Keyword.fetch!(@triggers, name)
+        where =
+          case Keyword.fetch!(@triggers, name) do
+            {attribute, value} ->
+              quote do: where(expr(^ref(unquote(attribute)) == unquote(value)))
+
+            # a bare name, as `where expr(sweepable)` is written in a resource
+            calculation ->
+              quote do: where(expr(unquote(Macro.var(calculation, nil))))
+          end
+
         camelized = Macro.camelize(to_string(name))
 
         persister_option =
@@ -245,7 +255,7 @@ defmodule AshStorage.Test.StorageResources do
           trigger unquote(name) do
             action unquote(name)
             unquote(read_action_option)
-            where expr(^ref(unquote(attribute)) == unquote(value))
+            unquote(where)
             unquote(persister_option)
             scheduler_cron("* * * * *")
             max_attempts(unquote(max_attempts))

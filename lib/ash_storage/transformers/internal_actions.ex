@@ -125,29 +125,44 @@ defmodule AshStorage.Transformers.InternalActions do
   end
 
   @doc """
-  Refuses an AshOban trigger named `:purge_blob` without a `where`. The
-  `:purge_blob` action purges any blob it is given that no attachment row
-  references, so the trigger's `where` is all that keeps its scheduler from
-  purging every unattached blob.
+  Refuses an AshOban trigger named `:purge_blob` or `:sweep_blob` without a
+  `where`. The `:purge_blob` action purges any blob it is given that no
+  attachment row references, so that trigger's `where` is all that keeps its
+  scheduler from purging every unattached blob; without its `where`, the
+  scheduler of `:sweep_blob` would enqueue a job for every blob.
   """
-  def check_purge_where(dsl_state) do
+  def check_where(dsl_state) do
     module = Transformer.get_persisted(dsl_state, :module)
 
     dsl_state
     |> Transformer.get_entities([:oban, :triggers])
     |> Enum.find_value(:ok, fn trigger ->
-      if trigger.name == :purge_blob and is_nil(trigger.where) do
-        error(module, [:oban, :triggers, :purge_blob], """
-        The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The \
-        `:purge_blob` action purges any blob it is given that no attachment row references, \
-        so without a `where` the trigger's scheduler would purge every unattached blob, not \
-        only those awaiting a purge. Add this line to \
-        the trigger:
-
-            where expr(state == :purging)
-        """)
+      if trigger.name in [:purge_blob, :sweep_blob] and is_nil(trigger.where) do
+        error(module, [:oban, :triggers, trigger.name], where_message(trigger.name, module))
       end
     end)
+  end
+
+  defp where_message(:purge_blob, module) do
+    """
+    The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The \
+    `:purge_blob` action purges any blob it is given that no attachment row references, \
+    so without a `where` the trigger's scheduler would purge every unattached blob, not \
+    only those awaiting a purge. Add this line to the trigger:
+
+        where expr(state == :purging)
+    """
+  end
+
+  defp where_message(:sweep_blob, module) do
+    """
+    The AshOban trigger `:sweep_blob` on #{inspect(module)} has no `where`. The \
+    `:sweep_blob` action checks each blob it is given again, but without a `where` the \
+    trigger's scheduler would enqueue a job for every blob, not only those the sweep \
+    purges. Add this line to the trigger:
+
+        where expr(sweepable)
+    """
   end
 
   # The read actions the user declares, and which of them is primary

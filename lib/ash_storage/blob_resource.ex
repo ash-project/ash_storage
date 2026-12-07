@@ -102,16 +102,31 @@ defmodule AshStorage.BlobResource do
       end
 
   AshStorage enqueues its jobs on the triggers named `:purge_blob`,
-  `:run_pending_analyzers` and `:run_pending_variants`, and each must run the
-  action of its name: a trigger with one of these names that runs another
-  action does not compile. A trigger's `where` picks the blobs its job is for:
-  `state == :purging` for `:purge_blob`, `pending_analyzers == true` for
-  `:run_pending_analyzers` and `pending_variants == true` for
-  `:run_pending_variants`. The `:purge_blob` action purges any blob it is given
-  that no attachment row references, so the `where` of the `:purge_blob`
-  trigger is required: without it the trigger's scheduler would purge every
-  unattached blob, and the resource does not compile. Other triggers on these actions, under other names, are the
+  `:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and
+  each must run the action of its name: a trigger with one of these names
+  that runs another action does not compile. A trigger's `where` picks the
+  blobs its job is for: `state == :purging` for `:purge_blob`,
+  `pending_analyzers == true` for `:run_pending_analyzers`,
+  `pending_variants == true` for `:run_pending_variants` and `sweepable` for
+  `:sweep_blob`. The `:purge_blob` action purges any blob it is given that no
+  attachment row references, so the `where` of the `:purge_blob` trigger is
+  required: without it the trigger's scheduler would purge every unattached
+  blob, and the resource does not compile. The `where` of the `:sweep_blob`
+  trigger is required too, or its scheduler would enqueue a job for every
+  blob. Other triggers on these actions, under other names, are the
   application's: AshStorage does not enqueue on them.
+
+  To sweep unattached blobs on a schedule rather than through
+  `AshStorage.Operations.sweep/2`, add a trigger named `:sweep_blob`. Its job
+  marks the blob, and the `:purge_blob` trigger's job, or the action itself
+  without that trigger, purges it:
+
+      trigger :sweep_blob do
+        action :sweep_blob
+        read_action :read_blobs
+        where expr(sweepable)
+        scheduler_cron "0 * * * *"
+      end
 
   `read_action :read_blobs` is optional: without it a trigger reads through
   the primary read, which works for the fallback `:read` and for

@@ -26,7 +26,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   @trigger_actions [
     :run_pending_analyzers,
     :run_pending_variants,
-    :purge_blob
+    :purge_blob,
+    :sweep_blob
   ]
 
   @before_transformers [
@@ -46,7 +47,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     with :ok <- InternalActions.check_names(dsl_state, @generated_actions, "a blob"),
          :ok <- InternalActions.check_triggers(dsl_state, @trigger_actions, [:read_blobs]),
          :ok <- InternalActions.check_trigger_names(dsl_state, @trigger_actions),
-         :ok <- InternalActions.check_purge_where(dsl_state),
+         :ok <- InternalActions.check_where(dsl_state),
          :ok <- InternalActions.check_reference(dsl_state, :source_blob, "variants"),
          {:ok, key} <- InternalActions.blob_key(dsl_state),
          {:ok, dsl_state} <-
