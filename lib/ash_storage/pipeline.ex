@@ -227,6 +227,10 @@ defmodule AshStorage.Pipeline do
            }}
           | {:error, term()}
   def link(record, blob, %Target{} = target, %Scope{} = scope) do
+    # A row written through an attachment resource that its blob resource
+    # cannot find would not keep its blob
+    AshStorage.Registry.ensure!(target.attachment_resource, target.blob_resource)
+
     with {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
          blob_id = BlobKey.value(blob),
          {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
@@ -428,7 +432,7 @@ defmodule AshStorage.Pipeline do
   defp remove_blob(destroyed, nil, _mode, _target, _scope), do: {:ok, destroyed, [], []}
 
   defp remove_blob(destroyed, blob, mode, target, scope) do
-    case Purge.referenced?(blob, target, scope) do
+    case Purge.referenced?(blob, scope) do
       {:ok, true} ->
         {:ok, destroyed, [], []}
 

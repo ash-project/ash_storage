@@ -66,6 +66,11 @@ defmodule AshStorage.BlobResource do
   None of them is primary. Declare create, update and destroy actions as you
   need them.
 
+  A blob resource can have any number of attachment resources. It finds them
+  through a module each of them defines (see `AshStorage.AttachmentResource`),
+  so nothing about them is declared here, and a blob is kept while a row of
+  any of them still references it.
+
   ## AshOban integration
 
   To enable async file purging, add `AshOban` to your blob resource's extensions

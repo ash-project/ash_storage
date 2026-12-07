@@ -352,6 +352,16 @@ removes the old file the same way `purge_<name>` does.
   when no other attachment row references it. The `:purge_blob` action does
   not check: it removes the blob it is given. The check counts every row in
   the caller's tenant, also rows the caller's read policies would hide.
+- The check reads every attachment resource of the blob resource, on every
+  data layer: a blob attached through two attachment resources is kept until
+  its last attachment row goes. Before, only the purged record's attachment
+  resource was read; on Postgres the other row's foreign key then refused the
+  purge, and elsewhere the blob and its file were removed under that row.
+  Each attachment resource now defines a module
+  `AshStorage.Registry.Attachments.<YourResource>` in your application, which
+  tools that list modules will show. A host's `blob_resource` has to be the one
+  its `attachment_resource` names: a host with another one no longer
+  compiles, and the error names the blob resource to use.
 - `purge_<name>` and a replacement delete the files after the transaction
   commits, as the `dependent` option already did. A failure later in the same
   action no longer leaves rows that point at deleted files. Inside a

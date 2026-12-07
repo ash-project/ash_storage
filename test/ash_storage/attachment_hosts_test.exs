@@ -24,6 +24,14 @@ defmodule AshStorage.AttachmentHostsTest do
       host: AshStorage.Test.Post
   end
 
+  # A polymorphic attachment resource over a blob resource of its own, which
+  # lists a host compiled in a test over `AshStorage.Test.Blob`
+  defmodule OtherBlob do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      hosts: [{"mismatched_post", AshStorage.AttachmentHostsTest.MismatchedPost}]
+  end
+
   # A host listed with the value rows had before 1.0, the module name
   defmodule Legacy do
     @moduledoc false
@@ -136,6 +144,18 @@ defmodule AshStorage.AttachmentHostsTest do
              `belongs_to_resource` for other resources only. Add
              `belongs_to_resource :unkeyed_post, AshStorage.AttachmentHostsTest.UnkeyedPost` to it, or use another attachment
              resource.
+             """
+    end
+  end
+
+  describe "a host over another blob resource than its attachment resource's" do
+    test "does not compile, and names both blob resources" do
+      error = compile_host(:mismatched_post, __MODULE__.OtherBlob.Attachment)
+
+      assert error.path == [:storage, :attachment_resource]
+
+      assert error.message == """
+             AshStorage.AttachmentHostsTest.MismatchedPost uses the blob resource AshStorage.Test.Blob with the attachment resource AshStorage.AttachmentHostsTest.OtherBlob.Attachment, which is an attachment resource of AshStorage.AttachmentHostsTest.OtherBlob.Blob. A host's `blob_resource` has to be the one its `attachment_resource` names: set `blob_resource AshStorage.AttachmentHostsTest.OtherBlob.Blob`, or use an attachment resource of AshStorage.Test.Blob.
              """
     end
   end

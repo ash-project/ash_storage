@@ -28,43 +28,55 @@ defmodule AshStorage.ValidateMultitenancyTest do
            ~s(host "#{name}", #{inspect(Module.concat(__MODULE__, Macro.camelize("#{name}_host")))})
          end)
 
+  @tenancies [
+    Plain: "",
+    Context: "multitenancy do\n strategy :context\n end",
+    Attribute: "multitenancy do\n strategy :attribute\n attribute :org_id\n end",
+    Global: "multitenancy do\n strategy :attribute\n attribute :org_id\n global? true\n end"
+  ]
+
   # Storage resources with each kind of multitenancy, ETS, for the hosts
-  # compiled below
-  for {name, tenancy} <- [
-        Plain: "",
-        Context: "multitenancy do\n strategy :context\n end",
-        Attribute: "multitenancy do\n strategy :attribute\n attribute :org_id\n end",
-        Global: "multitenancy do\n strategy :attribute\n attribute :org_id\n global? true\n end"
-      ] do
-    for {kind, extension, section} <- [
-          {"Blob", "AshStorage.BlobResource", "blob do\n end"},
-          {"Attachment", "AshStorage.AttachmentResource",
-           "attachment do\n blob_resource(#{inspect(__MODULE__)}.PlainBlob)\n #{@hosts}\n end"}
-        ] do
-      Code.compile_string("""
-      defmodule #{inspect(__MODULE__)}.#{name}#{kind} do
-        @moduledoc false
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [#{extension}]
+  # compiled below: a blob resource of each kind, such as `PlainBlob`, and for
+  # each blob resource an attachment resource of each kind that names it, such
+  # as `PlainBlob.ContextAttachment`, since a host's `blob_resource` has to be
+  # the one its `attachment_resource` names. The blob resources come first.
+  @fixtures Enum.map(@tenancies, fn {name, tenancy} ->
+              {"#{name}Blob", "AshStorage.BlobResource", "blob do\n end", tenancy}
+            end) ++
+              for(
+                {blob, _} <- @tenancies,
+                {name, tenancy} <- @tenancies,
+                do:
+                  {"#{blob}Blob.#{name}Attachment", "AshStorage.AttachmentResource",
+                   "attachment do\n blob_resource(#{inspect(__MODULE__)}.#{blob}Blob)\n " <>
+                     "#{@hosts}\n end", tenancy}
+              )
 
-        #{section}
+  for {module, extension, section, tenancy} <- @fixtures do
+    Code.compile_string("""
+    defmodule #{inspect(__MODULE__)}.#{module} do
+      @moduledoc false
+      use Ash.Resource,
+        domain: AshStorage.Test.OpenDomain,
+        data_layer: Ash.DataLayer.Ets,
+        extensions: [#{extension}]
 
-        #{tenancy}
+      #{section}
 
-        attributes do
-          uuid_primary_key :id
-          attribute :org_id, :string, public?: true
-        end
+      #{tenancy}
+
+      attributes do
+        uuid_primary_key :id
+        attribute :org_id, :string, public?: true
       end
-      """)
     end
+    """)
   end
 
-  # Compiles a host over `blob` and `attachment`, with multitenancy when
-  # `tenancy` is given, and returns it with what the compile printed, which is
-  # captured to keep the warnings out of the test output
+  # Compiles a host over `blob` and its attachment resource of the kind
+  # `attachment`, with multitenancy when `tenancy` is given, and returns it
+  # with what the compile printed, which is captured to keep the warnings out
+  # of the test output
   defp compile_host(name, blob, attachment, tenancy \\ "") do
     module = Module.concat(__MODULE__, Macro.camelize("#{name}_host"))
 
@@ -82,7 +94,7 @@ defmodule AshStorage.ValidateMultitenancyTest do
           storage do
             service({AshStorage.Service.Test, []})
             blob_resource(#{inspect(Module.concat(__MODULE__, blob))})
-            attachment_resource(#{inspect(Module.concat(__MODULE__, attachment))})
+            attachment_resource(#{inspect(Module.concat([__MODULE__, blob, attachment]))})
 
             has_one_attached(:cover)
           end
@@ -140,7 +152,8 @@ defmodule AshStorage.ValidateMultitenancyTest do
     message = warning(module)
 
     assert message =~
-             "the attachment resource #{inspect(__MODULE__.ContextAttachment)}, with the :context"
+             "the attachment resource #{inspect(__MODULE__.PlainBlob.ContextAttachment)}, with the " <>
+               ":context"
 
     refute message =~ "the blob resource"
     assert message =~ "must pass a tenant, and fail\nwithout one"

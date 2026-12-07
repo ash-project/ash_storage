@@ -41,8 +41,26 @@ defmodule AshStorage.AttachmentResource.Transformers.SetupAttachment do
       |> add_relationships(blob_resource, blob_key, belongs_to_resources)
       |> add_calculations(belongs_to_resources, hosts)
       |> add_actions()
+      |> define_marker(blob_resource)
     end
   end
+
+  # The module through which the blob resource finds this resource's rows
+  # (`AshStorage.Registry`). It is defined in this resource's body, so it
+  # belongs to the resource's source file: the application lists it, and it
+  # goes when the resource does.
+  defp define_marker({:ok, dsl_state}, blob_resource) do
+    module = Spark.Dsl.Transformer.get_persisted(dsl_state, :module)
+
+    {:ok,
+     Spark.Dsl.Transformer.eval(
+       dsl_state,
+       [],
+       AshStorage.Registry.define(module, blob_resource)
+     )}
+  end
+
+  defp define_marker({:error, error}, _), do: {:error, error}
 
   # The hosts of a polymorphic attachment resource identify their rows by
   # record type, so the list has to map record types and resources one to

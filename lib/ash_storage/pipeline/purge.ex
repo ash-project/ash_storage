@@ -12,14 +12,26 @@ defmodule AshStorage.Pipeline.Purge do
   @type deletion :: {module(), AshStorage.Service.Context.t(), String.t()}
 
   @doc """
-  Whether any row of the target's attachment resource in the scope's tenant
-  still references `blob`, whether or not the caller may read it.
+  Whether a row of any attachment resource of `blob`'s resource, in the
+  scope's tenant, still references `blob`, whether or not the caller may
+  read it.
   """
-  @spec referenced?(struct(), Target.t(), Scope.t()) :: {:ok, boolean()} | {:error, term()}
-  def referenced?(blob, %Target{} = target, %Scope{} = scope) do
+  @spec referenced?(struct(), Scope.t()) :: {:ok, boolean()} | {:error, term()}
+  def referenced?(blob, %Scope{} = scope) do
+    blob.__struct__
+    |> AshStorage.BlobResource.Info.attachment_resources()
+    |> Enum.reduce_while({:ok, false}, fn attachment_resource, {:ok, false} ->
+      case referenced_in?(attachment_resource, blob, scope) do
+        {:ok, false} -> {:cont, {:ok, false}}
+        other -> {:halt, other}
+      end
+    end)
+  end
+
+  defp referenced_in?(attachment_resource, blob, scope) do
     blob_id = BlobKey.value(blob)
 
-    target.attachment_resource
+    attachment_resource
     |> Ash.Query.filter(blob_id == ^blob_id)
     |> Ash.Query.limit(1)
     # The answer decides whether the blob is deleted and never reaches the
@@ -51,8 +63,8 @@ defmodule AshStorage.Pipeline.Purge do
 
   @doc """
   Destroys the variant rows of `blob` and returns one deletion per row. A
-  variant's row references its source, so it has to go first. With a target,
-  a variant that one of its attachment rows references is kept.
+  variant's row references its source, so it has to go first. A variant that
+  an attachment row references is kept.
   """
   @spec destroy_variants(struct(), Scope.t(), Target.t() | nil) ::
           {:ok, [deletion()]} | {:error, term()}
@@ -73,7 +85,7 @@ defmodule AshStorage.Pipeline.Purge do
   end
 
   defp destroy_variant(variant, scope, target) do
-    with {:ok, false} <- referenced_with_target?(variant, scope, target),
+    with {:ok, false} <- referenced?(variant, scope),
          {:ok, _} <-
            Ash.destroy(
              variant,
@@ -85,11 +97,6 @@ defmodule AshStorage.Pipeline.Purge do
       {:error, _} = error -> error
     end
   end
-
-  # `:purge_blob` runs without a target, so it cannot know which attachment
-  # resource to look in
-  defp referenced_with_target?(_variant, _scope, nil), do: {:ok, false}
-  defp referenced_with_target?(variant, scope, target), do: referenced?(variant, target, scope)
 
   @doc "Moves `blob` to `:purging`, for the `:purge_blob` job to remove it."
   @spec mark(struct(), Scope.t()) :: {:ok, struct()} | {:error, term()}

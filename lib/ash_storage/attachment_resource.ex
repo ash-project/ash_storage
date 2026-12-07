@@ -61,7 +61,17 @@ defmodule AshStorage.AttachmentResource do
   - an identity per owner that allows one row per record and name of a
     `has_one_attached`;
   - the relationships `blob` and one `belongs_to` per `belongs_to_resource`;
-  - the actions below, and a primary `:read` when the resource declares none.
+  - the actions below, and a primary `:read` when the resource declares none;
+  - a module `AshStorage.Registry.Attachments.<YourResource>`, which names this
+    resource and its blob resource.
+
+  That module is how the blob resource finds the rows that reference its
+  blobs, so that a blob is kept while any attachment resource still has a row
+  for it. Nothing has to be listed on the blob resource or in a domain, and a
+  release needs nothing extra: the module is compiled with this resource and
+  goes when it does. A host's `blob_resource` has to be the one its
+  `attachment_resource` names; a host with a mismatched pair does not
+  compile.
 
   [Database](database.md) describes each attribute and identity, the primary
   `:read`, and what differs on a data layer without unique indexes (ETS,

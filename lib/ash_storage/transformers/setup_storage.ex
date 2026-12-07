@@ -27,6 +27,7 @@ defmodule AshStorage.Transformers.SetupStorage do
          :ok <- check_reserved_names(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource),
+         :ok <- check_blob_resource(dsl_state, attachments, attachment_resource),
          :ok <- check_key_type(dsl_state, key, owner, attachment_resource),
          {:ok, blob_key} <- blob_key(dsl_state, attachments) do
       dsl_state
@@ -284,6 +285,30 @@ defmodule AshStorage.Transformers.SetupStorage do
 
             host "#{resource}", #{inspect(resource)}
         """)
+    end
+  end
+
+  # A blob resource finds the rows that reference its blobs through the
+  # attachment resources that name it. A row written through an attachment
+  # resource of another blob resource would not keep its blob. `owner/3` has
+  # read the attachment resource already.
+  defp check_blob_resource(_dsl_state, [], _attachment_resource), do: :ok
+
+  defp check_blob_resource(dsl_state, _attachments, attachment_resource) do
+    resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+    blob_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :blob_resource)
+    named = Spark.Dsl.Extension.get_opt(attachment_resource, [:attachment], :blob_resource)
+
+    if named == blob_resource do
+      :ok
+    else
+      not_listed(resource, """
+      #{inspect(resource)} uses the blob resource #{inspect(blob_resource)} with the \
+      attachment resource #{inspect(attachment_resource)}, which is an attachment resource \
+      of #{inspect(named)}. A host's `blob_resource` has to be the one its \
+      `attachment_resource` names: set `blob_resource #{inspect(named)}`, or use an \
+      attachment resource of #{inspect(blob_resource)}.
+      """)
     end
   end
 
