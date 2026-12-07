@@ -33,10 +33,12 @@ defmodule AshStorage.Service.Mirror do
 
   ## Partial-failure cleanup
 
-  If `upload/3` fails on a non-first child, the bytes written to earlier
-  children are **not** cleaned up. The strict fail-fast model keeps the runtime
-  semantics simple; orphan cleanup (a separate roadmap item) is responsible for
-  reaping leftovers.
+  If `upload/3` fails on a non-first child, it does **not** delete the bytes
+  written to earlier children; the strict fail-fast model keeps the runtime
+  semantics simple. An attach whose upload fails removes its blob again with
+  the host's service options, and that delete goes to every child, so the
+  earlier children's copies go with it. A `delete/2` that fails on a child
+  leaves the blob marked for purge; see below for what a later purge has.
 
   ## Runtime-config requirement
 

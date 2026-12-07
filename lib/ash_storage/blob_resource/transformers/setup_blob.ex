@@ -77,8 +77,9 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:service_opts, :map, [allow_nil?: true, default: %{}] ++ internal},
       {:metadata, :map, [allow_nil?: true, default: %{}] ++ public},
       {:analyzers, :map, [allow_nil?: true, default: %{}] ++ internal},
-      # Where the blob is in its life: `:pending` while a direct upload has not
-      # been confirmed, `:stored` once its file is in the service, `:purging`
+      # Where the blob is in its life: `:pending` while an attach uploads its
+      # file or a direct upload has not been confirmed, `:stored` once its file
+      # is in the service, `:purging`
       # once a purge job is to remove it. The default makes existing rows
       # `:stored` when the column is added.
       {:state, :atom,

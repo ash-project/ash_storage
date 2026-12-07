@@ -28,6 +28,15 @@ defmodule AshStorage.Changes.Builtins do
   the record is written, so their `write_attributes` are part of the same
   write, and its variants and background jobs start after it.
 
+  The upload, the confirmation of a direct upload and the analyzers run before
+  the action's transaction, so that no transaction stays open while the
+  service works: they run before the action's `before_action` hooks, and a
+  `path` function or an analyzer does not see what those hooks change. When
+  the action fails, a blob the attach uploaded is purged again, and a blob
+  from a direct upload stays unattached, to be sent again. Inside a
+  transaction you opened there is no "before the transaction": the upload
+  runs in it, and if you roll it back, the file stays in the service.
+
   The result carries the blob and the attachment row in its metadata, under
   `:<attachment>_blob` and `:<attachment>_attachment`.
 

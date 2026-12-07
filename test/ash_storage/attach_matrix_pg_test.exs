@@ -249,6 +249,74 @@ defmodule AshStorage.AttachMatrixPgTest do
           assert_old_intact(m, post, :cover_image, old)
         end)
       end
+
+      test "28. an attach that fails in a later after_action hook removes the blob it uploaded",
+           %{m: m} do
+        KnownGap.check(@gaps, {@entry, :failed_hook_removes_new_blob}, fn ->
+          post = post!(m)
+
+          assert {:error, _} =
+                   attach(
+                     m,
+                     @entry,
+                     post,
+                     :cover_image,
+                     "new",
+                     binary() ++ [after_action: &fail/2]
+                   )
+
+          assert attachment_rows(m) == []
+
+          if @entry == :direct_upload do
+            # a direct upload stays, to be attached again
+            assert [blob] = Ash.read!(m.blob, m.rows)
+            assert blob.state == :stored
+            assert Store.exists?(blob.key)
+            assert {:ok, _} = update_with_blob(post, :cover_image, blob, m.caller)
+          else
+            assert Ash.read!(m.blob, m.rows) == []
+            assert Store.list_keys() == []
+          end
+        end)
+      end
+    end
+  end
+
+  for entry <- [:action, :file_argument] do
+    describe "through #{entry}, a failed attach" do
+      @entry entry
+
+      test "29. that fails in the link leaves no blob and no file", %{m: m} do
+        KnownGap.check(@gaps, {@entry, :failed_link_removes_blob}, fn ->
+          post = post!(m)
+
+          assert {:error, _} =
+                   attach(
+                     m,
+                     @entry,
+                     post,
+                     :cover_image,
+                     "new",
+                     binary() ++ [before_action: &mark_blobs(m, &1)]
+                   )
+
+          assert Ash.read!(m.blob, m.rows) == []
+          assert attachment_rows(m) == []
+          assert Store.list_keys() == []
+        end)
+      end
+
+      test "30. that fails in upload/3 leaves no blob and no file", %{m: m} do
+        KnownGap.check(@gaps, {@entry, :failed_upload_removes_blob}, fn ->
+          post = post!(m)
+
+          assert {:error, _} = attach(m, @entry, post, :cover_image, "REFUSE", binary())
+
+          assert Ash.read!(m.blob, m.rows) == []
+          assert attachment_rows(m) == []
+          assert Store.list_keys() == []
+        end)
+      end
     end
   end
 
@@ -423,6 +491,15 @@ defmodule AshStorage.AttachMatrixPgTest do
 
   defp fail(_changeset, _record), do: {:error, "a later hook failed"}
 
+  # Marks every blob for purge, as a concurrent purge would, so that the
+  # link refuses the new one
+  defp mark_blobs(m, changeset) do
+    for blob <- Ash.read!(m.blob, m.rows), do: Ash.Seed.update!(blob, %{state: :purging})
+    changeset
+  end
+
+  defp attachment_rows(m), do: Ash.read!(m.attachment, m.attachment_rows)
+
   defp assert_old_intact(m, post, name, old) do
     assert [%{blob_id: blob_id}] =
              m.attachment
@@ -434,8 +511,8 @@ defmodule AshStorage.AttachMatrixPgTest do
     assert Store.exists?(old.key)
   end
 
-  # Attaches `content` to `record` through `entry`; `:after_action` adds a hook
-  # that runs after the entry point's hooks.
+  # Attaches `content` to `record` through `entry`; `:before_action` and
+  # `:after_action` add a hook that runs after the entry point's hooks.
   defp attach(m, entry, record, name, content, opts \\ []) do
     content_type = Keyword.get(opts, :content_type, "text/plain")
     filename = "#{name}.txt"
@@ -473,6 +550,12 @@ defmodule AshStorage.AttachMatrixPgTest do
             %{:"#{name}_blob_id" => blob.id},
             m.caller
           )
+      end
+
+    changeset =
+      case opts[:before_action] do
+        nil -> changeset
+        hook -> Ash.Changeset.before_action(changeset, hook)
       end
 
     changeset =

@@ -392,7 +392,7 @@ storage do
 end
 ```
 
-Failures are strict and fail-fast: if any child fails to upload or delete, the operation halts immediately without rolling back work done on earlier children. Orphan cleanup (a separate roadmap item) is responsible for reaping leftovers.
+Failures are strict and fail-fast: if any child fails to upload or delete, the operation halts immediately without rolling back work done on earlier children. An attach whose upload fails then removes its blob, and that delete goes to every child, so what the earlier children stored goes with it; a delete that fails leaves the blob marked for purge.
 
 As a shorthand, you can decorate any service tuple with a `:mirrors` option and it expands into a Mirror automatically:
 

@@ -114,7 +114,8 @@ end
 
 When `ImageDimensions` returns `%{"width" => 1920, "height" => 1080}`, the values are written to `:image_width` and `:image_height` on the parent record as part of the same action — no extra update query.
 
-For eager analyzers, this happens in a `before_action` hook via `force_change_attributes`.
+For eager analyzers, this happens before the action's transaction, once the
+file is uploaded, via `force_change_attributes`.
 
 For oban analyzers, the job writes the values through an update action that
 AshStorage generates on the parent resource, `:write_analyzer_attributes`. It

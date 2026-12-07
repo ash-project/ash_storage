@@ -83,7 +83,9 @@ defmodule AshStorage.Operations do
 
   The blob's key follows the attachment's `path`, called with a `nil` changeset.
   When the key breaks the rules in `AshStorage.Key`, the result is
-  `{:error, {:invalid_storage_key, reason, key}}` and no blob is created.
+  `{:error, {:invalid_storage_key, reason, key}}` and no blob is created. When
+  the service refuses to sign the upload, its error is returned and the blob
+  row is removed again.
 
   There is no host record and no host action to authorize the upload, so the
   blob is created as one of the library's own calls, which
@@ -140,9 +142,16 @@ defmodule AshStorage.Operations do
                # No host action authorizes this, so the blob is created as one
                # of the library's calls; the caller authorizes beforehand
                Scope.to_opts(scope)
-             ),
-           {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do
-        {:ok, Map.put(upload_info, :blob, blob)}
+             ) do
+        case service_mod.direct_upload(key, ctx) do
+          {:ok, upload_info} ->
+            {:ok, Map.put(upload_info, :blob, blob)}
+
+          # nothing will be uploaded for the row
+          {:error, _} = error ->
+            AshStorage.Pipeline.Rows.destroy_pending(blob, Scope.to_opts(scope))
+            error
+        end
       end
     end
   end

@@ -52,28 +52,26 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
-  Uploads `source` under the target's attachment and creates its blob row.
-  The key comes from the attachment's `path`, called with `changeset`; an
-  invalid key fails before anything is uploaded.
+  Creates the blob row of `source` under the target's attachment, `:pending`,
+  uploads the file, and moves the row to `:stored`. The key comes from the
+  attachment's `path`, called with `changeset`. A key that breaks the rules
+  or that another file has fails before anything is uploaded.
+
+  A failure once the row exists, a failed upload included, returns the blob
+  as well, for the caller to remove with whatever the service stored: a
+  service can store the file, or part of it, and still return an error.
   """
   @spec store(Source.t(), Target.t(), Scope.t(), Ash.Changeset.t() | nil) ::
-          {:ok, struct(), :stored} | {:error, term()}
+          {:ok, struct(), :stored} | {:error, term()} | {:error, term(), struct()}
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
     with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
          {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
          :ok <- check_key_free(target, service_mod, key, scope),
-         # The service sees what the bytes are, so that it can record it on the
-         # object (the S3 service sends the content type as `Content-Type`)
-         ctx =
-           ctx
-           |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
-           |> Context.put_blob_metadata(
-             content_type: source.content_type,
-             filename: source.filename
-           ),
-         {:ok, extra_attrs} <- normalize_upload(service_mod.upload(key, source.data, ctx)),
-         attrs =
-           Map.merge(
+         # The row comes first, so that an object in the service always has
+         # one and a key the insert refuses has uploaded nothing
+         {:ok, blob} <-
+           Rows.create_blob(
+             target.blob_resource,
              %{
                key: key,
                filename: source.filename,
@@ -84,19 +82,39 @@ defmodule AshStorage.Pipeline do
                service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
                metadata: source.metadata
              },
-             extra_attrs
-           ),
-         # the file is in the service before the row exists
-         {:ok, blob} <-
-           Rows.create_blob(target.blob_resource, attrs, :stored, Scope.to_opts(scope)) do
-      {:ok, blob, :stored}
+             :pending,
+             Scope.to_opts(scope)
+           ) do
+      upload(blob, source, service_mod, ctx, scope)
+    end
+  end
+
+  defp upload(blob, source, service_mod, ctx, scope) do
+    # The service sees what the bytes are, so that it can record it on the
+    # object (the S3 service sends the content type as `Content-Type`)
+    ctx =
+      ctx
+      |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
+      |> Context.put_blob_metadata(content_type: source.content_type, filename: source.filename)
+
+    case normalize_upload(service_mod.upload(blob.key, source.data, ctx)) do
+      {:ok, extra_attrs} ->
+        case Rows.store_blob(blob, extra_attrs, Scope.to_opts(scope)) do
+          {:ok, blob} -> {:ok, blob, :stored}
+          {:error, reason} -> {:error, reason, blob}
+        end
+
+      {:error, reason} ->
+        {:error, reason, blob}
     end
   end
 
   # A key from the attachment's `path` can be one another file already has.
-  # Uploading under it would overwrite that file before the insert is refused,
-  # so it is refused first. Generated keys are random and skip the query. The
-  # read sees every row in the scope's tenant, whatever the caller may read.
+  # The insert would refuse it too, but inside a transaction the caller
+  # opened the refused insert aborts that transaction, and the action fails
+  # with the identity's error instead of `:taken`. So it is looked up first.
+  # Generated keys are random and skip the query. The read sees every row in
+  # the scope's tenant, whatever the caller may read.
   defp check_key_free(%Target{attachment: %{path: path}}, _service_mod, _key, _scope)
        when path in [nil, ""],
        do: :ok

@@ -39,7 +39,8 @@ defmodule AshStorage.Test.PgPostResource do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        # the test service, which refuses to upload the content "REFUSE"
+        service({AshStorage.Test.RefusingUploadService, []})
         blob_resource(unquote(blob))
         attachment_resource(unquote(attachment))
 

@@ -9,70 +9,10 @@ defmodule AshStorage.IdentitiesPgTest do
   alias AshStorage.Operations
   alias AshStorage.Pipeline.{Rows, Scope}
   alias AshStorage.Service.Test, as: Store
-  alias AshStorage.Test.{KnownGap, PgAttachment, PgBlob, PgPolymorphicPost, PgPost}
+  alias AshStorage.Test.{PgAttachment, PgBlob, PgPolymorphicPost, PgPost}
   alias Ecto.Adapters.SQL.Sandbox
 
-  @gaps %{race_leaves_files: "#72"}
-
   defp post!(resource), do: Ash.create!(resource, %{title: "unique"})
-
-  # A service that, while it uploads, has another blob row take the key: what
-  # happens when another attach under the same fixed key commits between this
-  # attach's lookup and its insert
-  defmodule RacingService do
-    @moduledoc false
-    use AshStorage.Test.DelegatingService
-
-    @impl true
-    def upload(key, data, ctx) do
-      Ash.Seed.seed!(AshStorage.IdentitiesPgTest.Racing.Blob, %{
-        key: key,
-        filename: "winner.txt",
-        service_name: __MODULE__
-      })
-
-      AshStorage.Service.Test.upload(key, data, ctx)
-    end
-  end
-
-  defmodule Racing do
-    @moduledoc false
-    use AshStorage.Test.StorageResources,
-      data_layer: :postgres,
-      host: AshStorage.IdentitiesPgTest.RacingPost
-  end
-
-  defmodule RacingPost do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service({AshStorage.IdentitiesPgTest.RacingService, []})
-      blob_resource(AshStorage.IdentitiesPgTest.Racing.Blob)
-      attachment_resource(AshStorage.IdentitiesPgTest.Racing.Attachment)
-
-      has_one_attached :cover_image do
-        path(fn _ctx, _changeset -> "fixed/raced" end)
-      end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
-  end
 
   # Blob resources that declare an identity on `key` alone, as in
   # `AshStorage.IdentitiesTest`, over the test tables. Each test puts the
@@ -157,20 +97,6 @@ defmodule AshStorage.IdentitiesPgTest do
     end
   end
 
-  # Inside the action's transaction the index's refusal rolls the
-  # transaction back, so the attach fails with the identity's error, not with
-  # `:taken`, and its upload has already replaced the file (#72)
-  test "a key taken between the lookup and the insert fails the attach with the identity's error" do
-    post = Ash.create!(RacingPost, %{title: "loser"})
-
-    assert {:error, %Ash.Error.Invalid{errors: errors}} =
-             Operations.attach(post, :cover_image, "loser's bytes", filename: "l.txt")
-
-    assert [%Ash.Error.Changes.InvalidAttribute{field: :key} = error] = errors
-    assert error.message == "is already used by another file on this service"
-    assert {:ok, "loser's bytes"} = Store.download("fixed/raced", [])
-  end
-
   for host <- [PgPost, PgPolymorphicPost] do
     @host host
 
@@ -202,8 +128,8 @@ defmodule AshStorage.IdentitiesPgTest do
     end
   end
 
-  # Inside an action's transaction the attach fails with the identity's
-  # error instead, as for a key taken between the lookup and the insert
+  # The lookup before the insert is on the new blob's service, so here the
+  # index refuses the insert, before anything is uploaded
   for {name, index} <- [
         {KeyOnly,
          "DROP INDEX storage_blobs_unique_key_index; " <>
@@ -215,10 +141,16 @@ defmodule AshStorage.IdentitiesPgTest do
     @post Module.concat([__MODULE__, name, Post])
     @index index
 
-    test "a key another service uses is taken for prepare_direct_upload/3 (#{inspect(name)})" do
+    test "a key another service uses is taken, with nothing uploaded (#{inspect(name)})" do
       for statement <- String.split(@index, "; "), do: TestRepo.query!(statement)
 
       Ash.Seed.seed!(@blob, %{key: "fixed/pg", filename: "f", service_name: Store})
+
+      assert {:error, error} =
+               Operations.attach(post!(@post), :fixed, "bytes", filename: "f")
+
+      assert Exception.message(error) =~ ~s({:invalid_storage_key, :taken, "fixed/pg"})
+      assert Store.list_keys() == []
 
       assert {:error, {:invalid_storage_key, :taken, "fixed/pg"}} =
                Operations.prepare_direct_upload(@post, :fixed, filename: "f")
@@ -346,7 +278,7 @@ defmodule AshStorage.IdentitiesPgTest do
             |> Ash.read!(action: :read_attachments)
           end)
 
-        assert [row] = rows
+        assert [_row] = rows
         assert oks != []
 
         for {:error, error} <- errors do
@@ -354,13 +286,8 @@ defmodule AshStorage.IdentitiesPgTest do
                    ~r/already has a file attached under this name|Attempted to update stale record/
         end
 
-        # the files of the attaches that failed stay in the service
-        if errors != [] do
-          KnownGap.check(@gaps, :race_leaves_files, fn ->
-            blob = Sandbox.unboxed_run(TestRepo, fn -> Ash.get!(PgBlob, row.blob_id) end)
-            assert Store.list_keys() == [blob.key]
-          end)
-        end
+        # the attaches that failed removed their files (#72)
+        assert Store.list_keys() -- for({:ok, %{blob: blob}} <- results, do: blob.key) == []
       after
         cleanup(post, Process.get(:race_blobs, []))
       end

@@ -472,8 +472,8 @@ recorded and enqueued. Before, a directly uploaded file got none of them.
 
 The eager steps need the file's bytes, which the server never had, so the
 action downloads the object from the service: once for all eager analyzers,
-when one of them accepts the content type, and once more for each eager
-variant, inside the action and its transaction.
+when one of them accepts the content type, before the action's transaction,
+and once more for each eager variant, inside it.
 
 The blob is also confirmed before the record is written, not after: an unknown
 blob id or a checksum mismatch now fails the action before anything is saved.
@@ -1250,13 +1250,12 @@ indexes on Postgres:
   and the second upload overwrites the first tenant's file. Under
   multitenancy a `path` has to put the tenant in the key, as the default
   key does.
-- Another upload under the same key can still come between the lookup and
-  the insert. Then the attach fails with the identity's error on `key`,
-  "is already used by another file on this service", not with `:taken`, and
-  the file it uploaded has already replaced the other blob's: that row keeps
-  its size and checksum while the file holds the other bytes, until uploads
-  happen outside the transaction
-  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- Another attach under the same key can still come between the lookup and
+  the insert. The blob row is inserted before the upload, so that attach is
+  refused with `:taken` too, before anything is uploaded. Inside a
+  transaction you opened, the refused insert rolls that transaction back
+  instead, with the identity's error on `key`, "is already used by another
+  file on this service".
 - A variant is generated once per source, name and definition; a second call
   returns the first one's row without generating anything. When two calls
   generate one variant at once outside a transaction, the second deletes its
@@ -1266,8 +1265,7 @@ indexes on Postgres:
   succeeds, and each of the others fails with "already has a file attached
   under this name" (both inserted a row) or "Attempted to update stale
   record" (it found the other's row and tried to replace it). One row is
-  left. The files the failed attaches uploaded stay in the service
-  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+  left, and each failed attach removes the blob and the file it uploaded.
 - On a data layer without unique indexes (ETS, Mnesia), Ash checks the
   identities in a `before_action` hook of every create and update, through
   the resource's primary read. A primary read of yours that hides rows, with
@@ -1437,3 +1435,44 @@ ALTER TABLE storage_blobs ADD CONSTRAINT storage_blobs_variant_of_blob_id_fkey
 
 See [Database](database.md#deletion-rules) for the deletion rules and the
 indexes to add.
+
+## Files are uploaded before the action's transaction
+
+This affects `attach_file/2`, `attach_blob/2` and `Operations.attach/4`.
+
+What changed: an attach creates its blob row `:pending`, uploads the file
+and makes the row `:stored`, or confirms a direct upload, and then runs the
+eager analyzers, all before the action's transaction, so that no
+transaction stays open while the service works. Before, all of it ran in a
+`before_action` hook, inside the transaction.
+
+- A `path` function and the analyzers run before the action's
+  `before_action` hooks, and no longer see what those hooks change on the
+  changeset.
+- A blob row exists before the record is written. When the action fails,
+  the upload included, the blob the attach created is purged again at once,
+  with whatever the service stored, also where a `:purge_blob` trigger would
+  leave other purges to the job. If that file cannot be deleted either, the
+  blob stays `:purging`, and a fixed key stays taken, until
+  `AshStorage.Operations.purge_marked/2` or the job purges it. A blob from a
+  direct upload stays `:stored` and unattached, and can be attached again.
+- A key that another file takes between the lookup and the insert is
+  refused with `{:invalid_storage_key, :taken, key}`, and nothing is
+  uploaded; before, the attach failed with the identity's error after it had
+  overwritten the other file
+  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- Inside a transaction you opened, the upload still happens inside it. If
+  the attach fails in its own hooks, it deletes the file before it returns
+  the error; if you roll the transaction back, the file stays in the
+  service.
+- `prepare_direct_upload/3` removes the blob row it created when the service
+  refuses to sign the upload.
+
+Who this affects: `path` functions and analyzers that read what a
+`before_action` hook of the action sets; code that counts or reads blob rows
+while an attach runs; applications that attach inside their own
+transactions and roll them back.
+
+What to do: set what a `path` function or an analyzer needs in the body of a
+`change` of the action, which runs when the changeset is built, not in a
+`before_action` hook. Attach outside your own transactions where you can.

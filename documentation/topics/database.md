@@ -79,17 +79,19 @@ the action of its name; see `AshStorage.BlobResource`.
 
 | State | Meaning |
 |---|---|
-| `pending` | created by `AshStorage.Operations.prepare_direct_upload/3`; the file may not be in the service yet |
+| `pending` | created by `AshStorage.Operations.prepare_direct_upload/3`, or by an attach just before it uploads; the file may not be in the service yet |
 | `stored` | the file is in the service |
 | `purging` | marked when its last attachment row went; `:purge_blob` deletes the files and the rows, in the trigger's job, after the marking action, or through `AshStorage.Operations.purge_marked/2` |
 
-An attach that adopts a `pending` blob confirms the upload and makes it
-`stored`; a `purging` blob cannot be attached. The one way back from
-`purging` is a purge that finds an attachment row still referencing the
-blob: it refuses the blob, puts it back to `stored` and logs a warning.
-`AshStorage.Operations.purge_marked/2` purges the `purging` blobs no job
-took care of. `pending_analyzers` and
-`pending_variants` say that a background job still has work on the blob.
+An attach that uploads a file creates its blob `pending`, uploads, and makes
+it `stored`, all before the action's transaction; if the action fails, the
+blob is purged again. An attach that adopts a `pending` blob confirms the
+upload and makes it `stored`; a `purging` blob cannot be attached. The one
+way back from `purging` is a purge that finds an attachment row still
+referencing the blob: it refuses the blob, puts it back to `stored` and logs
+a warning. `AshStorage.Operations.purge_marked/2` purges the `purging` blobs
+no job took care of. `pending_analyzers` and `pending_variants` say that a
+background job still has work on the blob.
 
 ### Field policies
 

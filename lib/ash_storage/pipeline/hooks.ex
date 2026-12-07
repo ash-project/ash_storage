@@ -1,8 +1,10 @@
 defmodule AshStorage.Pipeline.Hooks do
   @moduledoc false
-  # Which step runs in which changeset hook. What `before_action` found
-  # travels to `after_action` in the changeset's context. Blobs that a
-  # replacement or a removal marks for purge travel from `after_action` to
+  # Which step runs in which changeset hook. The file is uploaded, or a
+  # direct upload confirmed, before the action's transaction, so that no
+  # transaction is held open for the service; what that step found travels
+  # to the later hooks in the changeset's context. Blobs that a replacement
+  # or a removal marks for purge travel from `after_action` to
   # `after_transaction` on the record's metadata: an `after_action` hook
   # cannot change the changeset, and on failure `after_transaction` receives
   # the changeset from before the transaction.
@@ -18,11 +20,21 @@ defmodule AshStorage.Pipeline.Hooks do
 
   `input` is `{:upload, io, source_opts}`, bytes to upload, or
   `{:blob, blob_id}`, a blob uploaded directly to the service. Either is
-  stored or confirmed, and analyzed, before the action writes the record, so
-  that the analyzers' `write_attributes` are part of that write and a bad
-  blob id fails before anything is written. The blob is linked to the record,
-  and its variants and background jobs started, after the write. A blob the
-  record already has under this attachment is only linked again.
+  stored or confirmed, and analyzed, before the action's transaction, so
+  that the analyzers' `write_attributes` are part of the record's write and
+  a bad blob id fails before anything is written. An upload creates its blob
+  row `:pending` first and makes it `:stored` once the file is in the
+  service. The blob is linked to the record, and its variants and background
+  jobs started, after the write. A blob the record already has under this
+  attachment is only linked again.
+
+  When the action fails, a blob this attach created is purged after the
+  transaction, and a blob adopted from a direct upload stays `:stored`, to be
+  attached again. Inside a transaction someone else opened the action has no
+  "before" or "after" of its transaction: the first step runs before the
+  action instead, and an attach that fails in its own hooks deletes the
+  files it uploaded before it returns the error. A rollback of that
+  transaction leaves them.
 
   Options:
 
@@ -42,61 +54,102 @@ defmodule AshStorage.Pipeline.Hooks do
     key = {attachment_name, Keyword.fetch!(opts, :argument)}
     {blob_key, attachment_key} = Keyword.fetch!(opts, :metadata_keys)
     nested? = nested?(changeset)
+    prepare = &prepare(&1, context, key, attachment_name, input)
+    link = &link(&1, &2, context, key, {blob_key, attachment_key}, nested?)
 
-    changeset
-    |> Ash.Changeset.before_action(fn changeset ->
-      scope = Scope.from_change(changeset, context)
-
-      with {:ok, target} <- Pipeline.resolve(changeset.resource, attachment_name),
-           {:ok, blob, origin, attributes} <- prepare(input, target, scope, changeset) do
-        state =
-          Map.put(changeset.context[@state] || %{}, key, %{
-            blob: blob,
-            target: target,
-            origin: origin
-          })
-
-        changeset
-        |> Ash.Changeset.force_change_attributes(attributes)
-        |> Ash.Changeset.put_context(@state, state)
-      else
-        {:error, reason} -> fail(:before_action, changeset, reason)
-      end
-    end)
-    |> Ash.Changeset.after_action(fn changeset, record ->
-      case changeset.context[@state][key] do
-        %{blob: blob, target: target, origin: origin} ->
-          scope = Scope.from_change(changeset, context)
-
-          with {:ok, linked} <- Pipeline.link(record, blob, target, scope),
-               {:ok, blob} <- derive(origin, linked, target, scope) do
-            {:ok,
-             record
-             |> Ash.Resource.put_metadata(blob_key, blob)
-             |> Ash.Resource.put_metadata(attachment_key, linked.attachment)
-             |> keep_marked(Enum.map(linked.marked, &{&1, target}), nested?)}
-          else
-            {:error, reason} -> fail(:after_action, changeset, reason)
-          end
-
-        nil ->
-          {:ok, record}
-      end
-    end)
-    |> purge_after_transaction(context)
-  end
-
-  defp prepare({:upload, io, source_opts}, target, scope, changeset) do
-    source = Source.new(io, source_opts)
-
-    with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset),
-         {:ok, blob, attributes} <-
-           Pipeline.analyze(blob, source, target, scope, changeset.data) do
-      {:ok, blob, :stored, attributes}
+    if nested? do
+      changeset
+      |> Ash.Changeset.before_action(fn changeset ->
+        changeset |> prepare.() |> discard_files_unless_valid(context)
+      end)
+      |> Ash.Changeset.after_action(fn changeset, record ->
+        with {:error, _} = error <- link.(changeset, record) do
+          discard_files(changeset, context)
+          error
+        end
+      end)
+    else
+      changeset
+      |> Ash.Changeset.before_transaction(prepare)
+      |> Ash.Changeset.after_action(link)
+      |> compensate_after_transaction(context, key)
+      |> purge_after_transaction(context)
     end
   end
 
-  defp prepare({:blob, blob_id}, target, scope, changeset) do
+  # Refuses by adding an error to the changeset: a `before_transaction` hook
+  # has to return one. A blob created before the failure is kept in the
+  # context, for the compensation to find.
+  defp prepare(changeset, context, key, attachment_name, input) do
+    scope = Scope.from_change(changeset, context)
+
+    with true <- changeset.valid?,
+         {:ok, target} <- Pipeline.resolve(changeset.resource, attachment_name) do
+      case prepare_input(input, target, scope, changeset) do
+        {:ok, blob, origin, attributes} ->
+          changeset
+          |> Ash.Changeset.force_change_attributes(attributes)
+          |> put_state(key, %{blob: blob, target: target, origin: origin})
+
+        {:error, reason, blob} ->
+          changeset
+          |> put_state(key, %{blob: blob, target: target, origin: :stored})
+          |> Ash.Changeset.add_error(reason)
+
+        {:error, reason} ->
+          Ash.Changeset.add_error(changeset, reason)
+      end
+    else
+      false ->
+        changeset
+
+      {:error, {:unknown_attachment, name}} ->
+        Ash.Changeset.add_error(
+          changeset,
+          "#{inspect(changeset.resource)} has no attachment named #{inspect(name)}"
+        )
+    end
+  end
+
+  defp put_state(changeset, key, entry) do
+    Ash.Changeset.put_context(
+      changeset,
+      @state,
+      Map.put(changeset.context[@state] || %{}, key, entry)
+    )
+  end
+
+  defp link(changeset, record, context, key, {blob_key, attachment_key}, nested?) do
+    case changeset.context[@state][key] do
+      %{blob: blob, target: target, origin: origin} ->
+        scope = Scope.from_change(changeset, context)
+
+        with {:ok, linked} <- Pipeline.link(record, blob, target, scope),
+             {:ok, blob} <- derive(origin, linked, target, scope) do
+          {:ok,
+           record
+           |> Ash.Resource.put_metadata(blob_key, blob)
+           |> Ash.Resource.put_metadata(attachment_key, linked.attachment)
+           |> keep_marked(Enum.map(linked.marked, &{&1, target}), nested?)}
+        end
+
+      nil ->
+        {:ok, record}
+    end
+  end
+
+  defp prepare_input({:upload, io, source_opts}, target, scope, changeset) do
+    source = Source.new(io, source_opts)
+
+    with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
+      case Pipeline.analyze(blob, source, target, scope, changeset.data) do
+        {:ok, blob, attributes} -> {:ok, blob, :stored, attributes}
+        {:error, reason} -> {:error, reason, blob}
+      end
+    end
+  end
+
+  defp prepare_input({:blob, blob_id}, target, scope, changeset) do
     record = if changeset.action_type == :create, do: nil, else: changeset.data
 
     case Pipeline.adopt(blob_id, target, scope, record) do
@@ -114,21 +167,52 @@ defmodule AshStorage.Pipeline.Hooks do
     end
   end
 
+  # Once the action has failed: a blob this attach uploaded is purged, a blob
+  # adopted from a direct upload is left as it is. A transaction that is
+  # still open (the changeset was built outside it) decides about the rows,
+  # so only the files are deleted.
+  defp compensate_after_transaction(changeset, context, key) do
+    Ash.Changeset.after_transaction(changeset, fn
+      changeset, {:error, _} = error ->
+        with %{blob: blob, target: target, origin: :stored} <- changeset.context[@state][key] do
+          scope = Scope.from_change(changeset, context)
+
+          if Ash.DataLayer.in_transaction?(changeset.resource),
+            do: Purge.discard_files(blob, scope, target),
+            else: Purge.discard(blob, scope, target)
+        end
+
+        error
+
+      _changeset, result ->
+        result
+    end)
+  end
+
+  # Nested, the failure rolls the transaction back and no hook runs after
+  # it: the failing hook deletes the files of every blob the action's
+  # attaches uploaded
+  defp discard_files_unless_valid(%{valid?: true} = changeset, _context), do: changeset
+
+  defp discard_files_unless_valid(changeset, context) do
+    discard_files(changeset, context)
+    changeset
+  end
+
+  defp discard_files(changeset, context) do
+    scope = Scope.from_change(changeset, context)
+
+    for {_key, %{blob: blob, target: target, origin: :stored}} <- changeset.context[@state] || %{} do
+      Purge.discard_files(blob, scope, target)
+    end
+  end
+
   # A blob this record already had was derived when it came. On a create the
   # record is unknown before the write, as on an upsert, so only `link/4` can
   # tell that the row was there already.
   defp derive(:linked, %{blob: blob}, _target, _scope), do: {:ok, blob}
   defp derive(_origin, %{kept?: true, blob: blob}, _target, _scope), do: {:ok, blob}
   defp derive(_origin, %{blob: blob}, target, scope), do: Pipeline.derive(blob, target, scope)
-
-  @doc """
-  Turns a step's error into the failure of the hook it ran in: an error on
-  the changeset before the action, the hook's `{:error, reason}` after it.
-  """
-  @spec fail(:before_action | :after_action, Ash.Changeset.t(), term()) ::
-          Ash.Changeset.t() | {:error, term()}
-  def fail(:before_action, changeset, reason), do: Ash.Changeset.add_error(changeset, reason)
-  def fail(:after_action, _changeset, reason), do: {:error, reason}
 
   @doc """
   Whether the action runs inside a transaction someone else opened. Then

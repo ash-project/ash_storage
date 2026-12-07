@@ -68,9 +68,11 @@ The function receives the service context (with `ctx.actor`, `ctx.tenant` and
   key such as `"avatars/#{user_id}"` works for the first file only: replacing
   it would need the same key twice. End the key with
   `AshStorage.generate_key/0` unless the rest is already unique for each file.
-  An upload that comes between that check and the insert fails with the blob
-  resource's identity error on `key` instead, and has already replaced the
-  file.
+  The blob row is created before the upload, so another attach that takes
+  the key between that check and the insert is refused too, before anything
+  is uploaded. Inside a transaction you opened, the refused insert rolls that
+  transaction back instead, with the blob resource's identity error on
+  `key`.
 - **Put the tenant in it.** The check is per tenant, but the service's key
   space is shared by every tenant: the same key in a second tenant is
   accepted, and its upload overwrites the first tenant's file. Under

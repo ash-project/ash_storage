@@ -273,6 +273,56 @@ defmodule AshStorage.Pipeline.Purge do
     end
   end
 
+  @doc """
+  Removes a blob that a failed attach created, once the action's
+  transaction has ended: releases it, so that a blob the record has after
+  all (where the data layer could not roll the link back) is kept, and runs
+  `:purge_blob` on it at once, also where an AshOban trigger would. Never
+  raises; what fails is logged, and the blob is left to
+  `AshStorage.Operations.purge_marked/2` or the sweep.
+  """
+  @spec discard(struct(), Scope.t(), Target.t()) :: :ok
+  def discard(blob, %Scope{} = scope, %Target{} = target) do
+    case release(blob, scope) do
+      {:ok, :marked, blob} -> execute([blob], scope, target)
+      {:ok, :kept} -> :ok
+      {:error, reason} -> log_discard_error(blob, reason)
+    end
+
+    :ok
+  rescue
+    exception -> log_discard_error(blob, exception)
+  end
+
+  @doc """
+  Deletes the file of a blob that a failed attach created while a
+  transaction is open, which removes or keeps the rows. Never raises; a file
+  that cannot be deleted is logged.
+  """
+  @spec discard_files(struct(), Scope.t(), Target.t()) :: :ok
+  def discard_files(blob, %Scope{} = scope, %Target{} = target) do
+    case delete_file(deletion(blob, scope, target)) do
+      :ok -> :ok
+      {:error, reason} -> log_discard_error(blob, reason)
+    end
+  rescue
+    exception -> log_discard_error(blob, exception)
+  end
+
+  defp log_discard_error(blob, reason) do
+    message =
+      cond do
+        is_exception(reason) -> Exception.message(reason)
+        is_binary(reason) -> reason
+        true -> inspect(reason)
+      end
+
+    Logger.warning(
+      "AshStorage could not remove the blob #{inspect(BlobKey.value(blob))} of " <>
+        "#{inspect(blob.__struct__)} that a failed attach created: " <> message
+    )
+  end
+
   @doc "Moves `blob` to `:purging`, for the `:purge_blob` job to remove it."
   @spec mark(struct(), Scope.t()) :: {:ok, struct()} | {:error, term()}
   def mark(blob, %Scope{} = scope) do
