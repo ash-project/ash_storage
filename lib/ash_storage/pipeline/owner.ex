@@ -20,8 +20,7 @@ defmodule AshStorage.Pipeline.Owner do
     [key] = Ash.Resource.Info.primary_key(resource)
 
     attachment_resource
-    |> Spark.Dsl.Extension.get_entities([:attachment])
-    |> Enum.find(&(&1.resource == resource))
+    |> AshStorage.AttachmentResource.Info.parent(resource)
     |> case do
       nil -> %__MODULE__{key: key, record_type: AshStorage.Info.record_type(resource)}
       parent -> %__MODULE__{key: key, foreign_key: :"#{parent.name}_id"}

@@ -50,6 +50,17 @@ Analyzer results are stored across two blob fields:
 - `blob.analyzers` tracks the status of each analyzer
 - `blob.metadata` holds the merged result data from all analyzers
 
+`metadata` is public. `analyzers` is private: it is on the blob records your
+code loads, as below, but an API layer over the blob resource does not show it
+and no action accepts it. To expose the status on purpose, add a calculation to
+the blob resource:
+
+```elixir
+calculations do
+  calculate :analysis, :map, expr(analyzers), public?: true
+end
+```
+
 ```elixir
 post = Ash.load!(post, cover_image: :blob)
 
@@ -197,7 +208,7 @@ defmodule MyApp.StorageBlob do
     triggers do
       trigger :run_pending_analyzers do
         action :run_pending_analyzers
-        read_action :read
+        read_action :read_blobs
         where expr(pending_analyzers == true)
         scheduler_cron("* * * * *")
         max_attempts(3)
@@ -213,7 +224,7 @@ defmodule MyApp.StorageBlob do
 end
 ```
 
-The `where` clause ensures only blobs with pending analyzers are picked up. When the trigger fires, the `:run_pending_analyzers` action downloads the file from storage and runs each pending analyzer.
+The `where` clause ensures only blobs with pending analyzers are picked up. When the trigger fires, the `:run_pending_analyzers` action downloads the file from storage and runs each pending analyzer. The library enqueues the job on the trigger named `:run_pending_analyzers`, which must run the action of that name. `read_action :read_blobs` is optional: without it the trigger reads through the primary read, which works for the `:read` AshStorage adds and for `defaults [:read]`, but fails to compile once you declare a primary read without keyset pagination, and skips the blobs that read filters out.
 
 A job carries the actor of the call that enqueued it only when the trigger, or
 the `:ash_oban` application config, has an actor persister. Otherwise it runs
@@ -222,7 +233,7 @@ With policies on the blob resource, see
 [Authorization and multitenancy](authorization.md) for the bypasses the jobs
 need.
 
-If you use `analyze: :oban` without this trigger configured, a compile-time verifier will raise an error telling you what to add.
+If you use `analyze: :oban` without this trigger configured, the host resource does not compile, and the error shows the trigger to add.
 
 ## Mixing eager and oban analyzers
 

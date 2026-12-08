@@ -7,7 +7,7 @@ defmodule AshStorage.Pipeline.Purge do
   require Ash.Query
   require Logger
 
-  alias AshStorage.Pipeline.{Scope, Target}
+  alias AshStorage.Pipeline.{BlobKey, Scope, Target}
 
   @type deletion :: {module(), AshStorage.Service.Context.t(), String.t()}
 
@@ -17,13 +17,15 @@ defmodule AshStorage.Pipeline.Purge do
   """
   @spec referenced?(struct(), Target.t(), Scope.t()) :: {:ok, boolean()} | {:error, term()}
   def referenced?(blob, %Target{} = target, %Scope{} = scope) do
+    blob_id = BlobKey.value(blob)
+
     target.attachment_resource
-    |> Ash.Query.filter(blob_id == ^blob.id)
+    |> Ash.Query.filter(blob_id == ^blob_id)
     |> Ash.Query.limit(1)
     # The answer decides whether the blob is deleted and never reaches the
     # caller. A read policy that hid another record's row would make the
     # library delete a blob that row still points at.
-    |> Ash.read(Scope.to_opts(scope, authorize?: false))
+    |> Ash.read(Scope.to_opts(scope, action: :read_attachments, authorize?: false))
     |> case do
       {:ok, rows} -> {:ok, rows != []}
       {:error, _} = error -> error
@@ -39,7 +41,10 @@ defmodule AshStorage.Pipeline.Purge do
   def destroy_blob(blob, %Scope{} = scope, target \\ nil) do
     with {:ok, deletions} <- destroy_variants(blob, scope, target),
          {:ok, _} <-
-           Ash.destroy(blob, Scope.to_opts(scope, action: :destroy, return_destroyed?: true)) do
+           Ash.destroy(
+             blob,
+             Scope.to_opts(scope, action: :destroy_blob, return_destroyed?: true)
+           ) do
       {:ok, deletions ++ [deletion(blob, scope, target)]}
     end
   end
@@ -56,7 +61,7 @@ defmodule AshStorage.Pipeline.Purge do
            Ash.load(
              blob,
              [variants: Scope.related(scope, blob.__struct__)],
-             Scope.to_opts(scope)
+             Scope.to_opts(scope, action: :read_blobs)
            ) do
       Enum.reduce_while(blob.variants, {:ok, []}, fn variant, {:ok, acc} ->
         case destroy_variant(variant, scope, target) do
@@ -70,7 +75,10 @@ defmodule AshStorage.Pipeline.Purge do
   defp destroy_variant(variant, scope, target) do
     with {:ok, false} <- referenced_with_target?(variant, scope, target),
          {:ok, _} <-
-           Ash.destroy(variant, Scope.to_opts(scope, action: :destroy, return_destroyed?: true)) do
+           Ash.destroy(
+             variant,
+             Scope.to_opts(scope, action: :destroy_blob, return_destroyed?: true)
+           ) do
       {:ok, [deletion(variant, scope, target)]}
     else
       {:ok, true} -> {:ok, []}
@@ -83,13 +91,14 @@ defmodule AshStorage.Pipeline.Purge do
   defp referenced_with_target?(_variant, _scope, nil), do: {:ok, false}
   defp referenced_with_target?(variant, scope, target), do: referenced?(variant, target, scope)
 
-  @doc "Sets `pending_purge` on `blob`, for the `:purge_blob` job to remove it."
+  @doc "Moves `blob` to `:purging`, for the `:purge_blob` job to remove it."
   @spec mark(struct(), Scope.t()) :: {:ok, struct()} | {:error, term()}
   def mark(blob, %Scope{} = scope) do
-    Ash.update(
+    AshStorage.Pipeline.Rows.update_blob(
       blob,
-      %{pending_purge: true},
-      Scope.to_opts(scope, action: :mark_for_purge, return_record?: true)
+      :mark_for_purge,
+      %{state: :purging},
+      Scope.to_opts(scope)
     )
   end
 

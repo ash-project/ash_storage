@@ -1,7 +1,7 @@
 defmodule AshStorage.VariantGenerator do
   @moduledoc false
 
-  alias AshStorage.Pipeline.{Scope, Target}
+  alias AshStorage.Pipeline.{BlobKey, Scope, Target}
   alias AshStorage.Service.Context
   alias AshStorage.VariantDefinition
 
@@ -24,6 +24,35 @@ defmodule AshStorage.VariantGenerator do
   end
 
   defp do_generate(source_blob, module, opts, digest, variant_name, target, scope) do
+    case existing(source_blob, variant_name, digest, target, scope) do
+      {:ok, nil} -> generate_new(source_blob, module, opts, digest, variant_name, target, scope)
+      other -> other
+    end
+  end
+
+  # The variant by the blob resource's `:unique_variant` identity, whatever
+  # the caller may read: a row that exists would refuse the insert anyway
+  defp existing(source_blob, variant_name, digest, target, scope) do
+    require Ash.Query
+
+    name = to_string(variant_name)
+    source_id = BlobKey.value(source_blob)
+
+    target.blob_resource
+    |> Ash.Query.filter(
+      variant_of_blob_id == ^source_id and variant_name == ^name and
+        variant_digest == ^digest
+    )
+    |> Ash.Query.limit(1)
+    |> Ash.read(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
+    |> case do
+      {:ok, [variant]} -> {:ok, variant}
+      {:ok, []} -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp generate_new(source_blob, module, opts, digest, variant_name, target, scope) do
     with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
          {:ok, source_data} <- AshStorage.Operations.download(source_blob, Scope.to_opts(scope)),
          {:ok, transform_result, variant_data} <- run_transform(module, opts, source_data) do
@@ -78,7 +107,7 @@ defmodule AshStorage.VariantGenerator do
          service_mod,
          ctx
        ) do
-    checksum = :crypto.hash(:md5, variant_data) |> Base.encode64()
+    checksum = AshStorage.Checksum.compute(:md5, variant_data)
     byte_size = byte_size(variant_data)
 
     variant_content_type =
@@ -98,7 +127,7 @@ defmodule AshStorage.VariantGenerator do
     # header) silently lose them for variants specifically.
     ctx =
       ctx
-      |> Context.put_expected_md5(checksum)
+      |> Context.put_expected_md5(AshStorage.Checksum.md5(checksum))
       |> Context.put_blob_metadata(content_type: variant_content_type, filename: variant_filename)
 
     with {:ok, key} <- AshStorage.resolve_variant_key(source_blob.key),
@@ -113,13 +142,42 @@ defmodule AshStorage.VariantGenerator do
           service_name: service_mod,
           service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
           metadata: extra_metadata,
-          variant_of_blob_id: source_blob.id,
+          variant_of_blob_id: BlobKey.value(source_blob),
           variant_name: to_string(variant_name),
           variant_digest: digest
         }
         |> Map.merge(extra_blob_attrs)
 
-      Ash.create(target.blob_resource, blob_attrs, Scope.to_opts(scope, action: :create_variant))
+      target.blob_resource
+      |> AshStorage.Pipeline.Rows.create_variant(blob_attrs, Scope.to_opts(scope))
+      |> keep_winner(source_blob, variant_name, digest, key, service_mod, ctx, target, scope)
+    end
+  end
+
+  # Another call generated the same variant in the meantime, and the identity
+  # refused this insert: the file just uploaded goes, and the other row is
+  # the variant. This runs only when no transaction is open; inside one, Ash
+  # rolls it back and the action fails, leaving this upload behind.
+  defp keep_winner({:ok, _} = created, _, _, _, _, _, _, _, _), do: created
+
+  defp keep_winner(
+         {:error, _} = error,
+         source_blob,
+         variant_name,
+         digest,
+         key,
+         service_mod,
+         ctx,
+         target,
+         scope
+       ) do
+    case existing(source_blob, variant_name, digest, target, scope) do
+      {:ok, %{} = winner} ->
+        service_mod.delete(key, ctx)
+        {:ok, winner}
+
+      _ ->
+        error
     end
   end
 

@@ -14,24 +14,25 @@ defmodule AshStorage.Changes.HandleDependentAttachments do
 
       changeset =
         changeset
-        # Find attachments BEFORE the action runs, because ON DELETE SET NULL
-        # will nilify the FK after the SQL DELETE executes, making them unfindable.
+        # Unlink the attachments before the record's DELETE, in the same
+        # transaction: the owner foreign key acts at that DELETE, so with
+        # NO ACTION or RESTRICT it would refuse while the rows exist, and with
+        # CASCADE it would remove the rows this change is about to unlink. A
+        # failed destroy rolls the unlink back. The files are deleted only
+        # after the transaction, from the deletions kept in the context.
         |> Ash.Changeset.before_action(fn changeset ->
-          case prefetch(changeset.data, Scope.from_change(changeset, context)) do
-            {:ok, found} ->
-              Ash.Changeset.put_context(changeset, :__ash_storage_attachments__, found)
+          scope = Scope.from_change(changeset, context)
 
-            {:error, error} ->
-              Ash.Changeset.add_error(changeset, error)
+          with {:ok, found} <- prefetch(changeset.data, scope),
+               {:ok, deletions} <- unlink_all(found, async?, scope) do
+            Ash.Changeset.put_context(changeset, :__ash_storage_unlinked__, deletions)
+          else
+            {:error, error} -> Ash.Changeset.add_error(changeset, error)
           end
         end)
         |> Ash.Changeset.after_action(fn changeset, record ->
-          found = changeset.context[:__ash_storage_attachments__] || []
-          scope = Scope.from_change(changeset, context)
-
-          with {:ok, deletions} <- unlink_all(found, async?, scope) do
-            {:ok, Hooks.defer_deletions(record, deletions, false)}
-          end
+          deletions = changeset.context[:__ash_storage_unlinked__] || []
+          {:ok, Hooks.defer_deletions(record, deletions, false)}
         end)
 
       # The asynchronous purge leaves the files to the `:purge_blob` job. The
@@ -47,13 +48,12 @@ defmodule AshStorage.Changes.HandleDependentAttachments do
     {:ok, change(changeset, opts, context)}
   end
 
+  # The purge is left to a job when the blob resource has an AshOban trigger
+  # named `:purge_blob`
   defp async_purge?(resource) do
-    blob_resource = AshStorage.Info.storage_blob_resource!(resource)
-
-    Code.ensure_loaded?(AshOban) &&
-      Spark.Dsl.Extension.get_persisted(blob_resource, :extensions)
-      |> List.wrap()
-      |> Enum.member?(AshOban)
+    resource
+    |> AshStorage.Info.storage_blob_resource!()
+    |> AshStorage.Pipeline.Triggers.declared?(:purge_blob)
   end
 
   defp prefetch(record, scope) do

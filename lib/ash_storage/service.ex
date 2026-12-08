@@ -45,6 +45,9 @@ defmodule AshStorage.Service do
   May return `:ok` or `{:ok, extra_blob_attrs}`. When a map is returned, its entries
   are merged into the blob record on creation. This allows wrapping services (e.g.
   encryption) to store per-file metadata such as encryption keys on the blob.
+  They may name only the attributes a new blob takes; anything else fails the
+  attach. A `:checksum` is a base64 MD5, bare or as `"md5:<base64>"`, or
+  `"sha256:<base64>"`; it is stored tagged with its algorithm.
 
   The Context carries the upload's `:content_type` and `:filename` when set
   by the caller of `attach/4`, so services can record them on the underlying

@@ -4,6 +4,14 @@ AshStorage verifies file integrity using base64-encoded MD5 checksums. The
 strategy differs by upload path and storage service. This page is the
 single source of truth for what is verified, when, and what's still planned.
 
+A blob's `checksum` names its algorithm: `"md5:<base64>"`. A value without a
+tag, written before the tag existed, is read as an MD5. A `"sha256:<base64>"`
+value is read too, and checked after a download. The library computes MD5
+only; a service's `upload/3` may return a SHA-256, which is stored as
+`"sha256:<base64>"`. A value with any other tag cannot be read: a download of that
+blob fails with `{:error, {:invalid_checksum, :unknown_algorithm, value}}` rather than skip the
+check.
+
 ## Today's guarantees
 
 ### Server-side uploads (`Operations.attach`, file arguments, variants)
@@ -23,24 +31,30 @@ already persisted server-side.
 ### Direct uploads (client → S3/Azure)
 
 `AshStorage.Operations.prepare_direct_upload/3` creates a blob row with the
-caller-provided expected `:checksum` (or empty if none provided). The
+caller-provided expected `:checksum` (or none), stored tagged: a bare base64
+MD5 is taken as `"md5:<base64>"`. A declared `"sha256:<base64>"` is refused
+there with `{:error, :checksum_unverifiable}`, before the client uploads,
+since the attach could not confirm it. The
 client uploads to the signed URL, then includes the `blob_id` in a normal
 create/update action. `AshStorage.Changes.AttachBlob` performs an
 auto-confirm step before linking:
 
 1. Calls `Service.head(key, ctx)` to read integrity metadata without
    downloading the body.
-2. Compares the service-reported MD5 against `blob.checksum`.
-3. If `blob.checksum` was empty, populates it from the service value so
-   future downloads can verify.
+2. Compares the service-reported MD5 against `blob.checksum`. A SHA-256 on
+   a pending row, which `prepare_direct_upload/3` no longer writes, cannot be
+   compared with it and fails with `:checksum_unverifiable`.
+3. If `blob.checksum` was empty, populates it from the service value, as
+   `"md5:<base64>"`, so future downloads can verify.
 4. On mismatch, fails with `:checksum_mismatch`. No attachment is created.
 
 ### Downloads
 
-`AshStorage.Operations.download/2` populates `:expected_md5` from
+`AshStorage.Operations.download/2` populates `:expected_md5` from an MD5
 `blob.checksum` before invoking the service. The service hashes the
 downloaded bytes and returns `{:error, :checksum_mismatch}` if they
-disagree. Internal callers (analyzers, variant generation) use this
+disagree. A SHA-256 is checked by the library after the download, with the
+same error. Internal callers (analyzers, variant generation) use this
 helper. External callers can call `Service.download/2` directly to skip
 verification.
 

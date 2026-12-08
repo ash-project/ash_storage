@@ -16,22 +16,36 @@ defmodule AshStorage.Test.StorageResources do
   #     (needs `:attachments`)
   #   * `:attachment_policies` - the attachment resource's, when they differ
   #     from `:policies`
-  #   * `:host` - the host resource of `belongs_to_resource :post`; without
-  #     it the attachment resource is polymorphic (ETS only)
+  #   * `:host` - the host resource of `belongs_to_resource :post`
+  #   * `:hosts` - `[{record_type, resource}]` for a polymorphic attachment
+  #     resource (ETS only), one `host` entry each; used instead of `:host`
   #   * `:attachments` - the host's attachment names, for `:through_host`
+  #   * `:primary_read` - `nil` (default), where the library adds its fallback
+  #     primary read; or `:nothing`, a primary read on both resources that
+  #     returns no rows, for showing that the library does not read through it
   #   * `:blob` - an existing blob resource: only `Attachment` is defined
+  #   * `:blob_key` - `Blob`'s primary key: its type, `:uuid` (default),
+  #     `:string` or `:integer`, each generated on create, as the attribute
+  #     `:id`; or `{name, type}` for another name
+  #   * `:tables` - Postgres only: `{blob_table, attachment_table}`, default
+  #     `{"storage_blobs", "storage_attachments"}`
   #   * `:attachment` - `false` defines only `Blob`
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
   #     `:triggers` (from `:purge_blob`, `:run_pending_variants`,
-  #     `:run_pending_analyzers`), `:max_attempts` (default 3) and
-  #     `:actor_persister`. Each trigger has a queue and module names
+  #     `:run_pending_analyzers`, each the trigger's name, on the generated
+  #     action it maps to), `:max_attempts` (default 3),
+  #     `:actor_persister` and `:read_action` (default `:read_blobs`; `nil`
+  #     leaves it out, so the triggers read through the primary read). Each
+  #     trigger has a queue and module names
   #     derived from the blob resource's name. With policies, AshOban's calls
   #     are allowed.
 
-  @conditions [
-    purge_blob: :pending_purge,
-    run_pending_variants: :pending_variants,
-    run_pending_analyzers: :pending_analyzers
+  # Each trigger, named after its action, and the attribute and value its
+  # `where` matches
+  @triggers [
+    purge_blob: {:state, :purging},
+    run_pending_variants: {:pending_variants, true},
+    run_pending_analyzers: {:pending_analyzers, true}
   ]
 
   defmacro __using__(opts) do
@@ -50,9 +64,16 @@ defmodule AshStorage.Test.StorageResources do
     policies = Keyword.get(opts, :policies)
     attachment_policies = Keyword.get(opts, :attachment_policies, policies)
     host = opts |> Keyword.get(:host) |> Macro.expand(__CALLER__)
+    hosts = Keyword.get(opts, :hosts, [])
     define_attachment? = Keyword.get(opts, :attachment, true)
     attachments = Keyword.get(opts, :attachments, [])
     oban = Keyword.get(opts, :oban, false)
+    blob_key = blob_key(Keyword.get(opts, :blob_key, :uuid))
+
+    {blob_table, attachment_table} =
+      Keyword.get(opts, :tables, {"storage_blobs", "storage_attachments"})
+
+    primary_read = primary_read(Keyword.get(opts, :primary_read))
 
     blob_def =
       if define_blob? do
@@ -63,9 +84,10 @@ defmodule AshStorage.Test.StorageResources do
               domain: unquote(domain),
               data_layer: unquote(data_layer_module(data_layer)),
               authorizers: unquote(authorizers(policies)),
-              extensions: unquote(blob_extensions(oban))
+              extensions: unquote(blob_extensions(oban)),
+              primary_read_warning?: unquote(is_nil(primary_read))
 
-            unquote(storage(data_layer, "storage_blobs"))
+            unquote(storage(data_layer, blob_table))
             unquote(tenancy(multitenancy))
             unquote(blob_policies(policies, blob, attachment, oban))
 
@@ -73,18 +95,23 @@ defmodule AshStorage.Test.StorageResources do
             end
 
             unquote(triggers(oban, blob))
+            unquote(primary_read)
 
             attributes do
-              uuid_primary_key :id
+              unquote(blob_key)
               unquote(org_id(multitenancy, data_layer))
             end
           end
         end
       end
 
-    belongs_to =
+    owners =
       if host do
         quote do: belongs_to_resource(:post, unquote(host))
+      else
+        for {record_type, resource} <- hosts do
+          quote do: host(unquote(record_type), unquote(resource))
+        end
       end
 
     attachment_def =
@@ -96,16 +123,19 @@ defmodule AshStorage.Test.StorageResources do
               domain: unquote(domain),
               data_layer: unquote(data_layer_module(data_layer)),
               authorizers: unquote(authorizers(attachment_policies)),
-              extensions: [AshStorage.AttachmentResource]
+              extensions: [AshStorage.AttachmentResource],
+              primary_read_warning?: unquote(is_nil(primary_read))
 
-            unquote(storage(data_layer, "storage_attachments"))
+            unquote(storage(data_layer, attachment_table))
             unquote(tenancy(multitenancy))
             unquote(attachment_policies(attachment_policies, host, attachments))
 
             attachment do
               blob_resource(unquote(blob))
-              unquote(belongs_to)
+              unquote_splicing(List.wrap(owners))
             end
+
+            unquote(primary_read)
 
             attributes do
               uuid_primary_key :id
@@ -120,6 +150,47 @@ defmodule AshStorage.Test.StorageResources do
       unquote(attachment_def)
     end
   end
+
+  defp primary_read(nil), do: nil
+
+  defp primary_read(:nothing) do
+    quote do
+      actions do
+        read :read do
+          primary? true
+          filter expr(false)
+        end
+      end
+    end
+  end
+
+  defp blob_key(type) when is_atom(type), do: blob_key({:id, type})
+
+  defp blob_key({name, :uuid}), do: quote(do: uuid_primary_key(unquote(name)))
+
+  defp blob_key({name, :string}) do
+    quote do
+      attribute unquote(name), :string,
+        primary_key?: true,
+        allow_nil?: false,
+        default: &AshStorage.Test.StorageResources.string_id/0
+    end
+  end
+
+  defp blob_key({name, :integer}) do
+    quote do
+      attribute unquote(name), :integer,
+        primary_key?: true,
+        allow_nil?: false,
+        default: &AshStorage.Test.StorageResources.integer_id/0
+    end
+  end
+
+  @doc false
+  def string_id, do: "blob_" <> Ash.UUID.generate()
+
+  @doc false
+  def integer_id, do: System.unique_integer([:positive])
 
   defp data_layer_module(:ets), do: Ash.DataLayer.Ets
   defp data_layer_module(:postgres), do: AshPostgres.DataLayer
@@ -152,11 +223,12 @@ defmodule AshStorage.Test.StorageResources do
   defp triggers(oban, blob) do
     max_attempts = Keyword.get(oban, :max_attempts, 3)
     persister = Keyword.get(oban, :actor_persister)
+    read_action = Keyword.get(oban, :read_action, :read_blobs)
     queue_prefix = blob |> inspect() |> String.replace(".", "") |> Macro.underscore()
 
     triggers =
       for name <- Keyword.fetch!(oban, :triggers) do
-        condition = Keyword.fetch!(@conditions, name)
+        {attribute, value} = Keyword.fetch!(@triggers, name)
         camelized = Macro.camelize(to_string(name))
 
         persister_option =
@@ -164,11 +236,16 @@ defmodule AshStorage.Test.StorageResources do
             quote do: actor_persister(unquote(persister))
           end
 
+        read_action_option =
+          if read_action do
+            quote do: read_action(unquote(read_action))
+          end
+
         quote do
           trigger unquote(name) do
             action unquote(name)
-            read_action :read
-            where expr(^ref(unquote(condition)) == true)
+            unquote(read_action_option)
+            where expr(^ref(unquote(attribute)) == unquote(value))
             unquote(persister_option)
             scheduler_cron("* * * * *")
             max_attempts(unquote(max_attempts))

@@ -19,37 +19,57 @@ defmodule AshStorage.BlobResource do
         end
       end
 
-  The following attributes are added automatically:
-  - `key` (string, required) - unique storage key
-  - `filename` (string, required)
-  - `content_type` (string)
-  - `byte_size` (integer) - file size in bytes (nil for pending direct uploads)
-  - `checksum` (string) - base64-encoded MD5 (nil for pending direct uploads)
-  - `service_name` (atom, required)
-  - `service_opts` (keyword, default `[]`) - persisted service options for async operations
-  - `metadata` (map, default `%{}`)
-  - `pending_purge` (boolean, default `false`) - whether this blob is awaiting async deletion
+  The resource needs exactly one primary key attribute, of any name and type;
+  every reference to a blob (`variant_of_blob_id`, an attachment's `blob_id`,
+  the `blob_id` argument of `detach_<name>` and `purge_<name>`) takes its type.
 
-  The following actions are added:
-  - `:create` (create) - accepts all blob attributes
-  - `:read` (read)
-  - `:destroy` (destroy)
-  - `:update_metadata` (update) - accepts only `:metadata`
-  - `:mark_for_purge` (update) - sets `pending_purge` to `true`
-  - `:complete_analysis` (update) - records one analyzer's outcome: its `status`,
-    the metadata it found (`metadata_to_merge`), when it failed, the reason
-    as text (`error`), and when writing its `write_attributes` to the host
-    record failed, that reason as text (`write_error`)
-  - `:purge_blob` (destroy) - destroys the blob's variants and then the record, and
-    deletes their files from storage
+  The extension adds:
 
-  For policies on a blob resource, see
+  - the attributes `filename` and `metadata`, public and writable;
+    `content_type` and `byte_size`, public; and the library's bookkeeping,
+    private and not writable: `key`, `checksum`, `service_name`,
+    `service_opts`, `analyzers`, `state`, `pending_analyzers`,
+    `pending_variants`, `inserted_at`, `updated_at`, `variant_of_blob_id`,
+    `variant_name` and `variant_digest`;
+  - the identities `:unique_key` and `:unique_variant`;
+  - the relationships `source_blob` and `variants`;
+  - the actions below, and a primary `:read` when the resource declares none.
+
+  [Database](database.md) describes each attribute and identity, the primary
+  `:read`, and what differs on a data layer without unique indexes (ETS,
+  Mnesia). For policies on a blob resource, see
   [Authorization and multitenancy](authorization.md).
+
+  The following actions are added. AshStorage calls them itself; call
+  `AshStorage.Operations` and the host's actions instead. They accept no
+  input: the library sets the attributes itself. A resource that declares an
+  action under one of these names does not compile.
+
+  - `:create_blob` (create)
+  - `:read_blobs` (read) - with optional keyset pagination; the read
+    action the AshOban triggers below should name
+  - `:destroy_blob` (destroy)
+  - `:update_blob` (update)
+  - `:mark_for_purge` (update) - moves the blob to `:purging`
+  - `:complete_analysis` (update) - records one analyzer's outcome:
+    its `status`, the metadata it found (`metadata_to_merge`), when it failed,
+    the reason as text (`error`), and when writing its `write_attributes` to the
+    host record failed, that reason as text (`write_error`)
+  - `:create_variant` (create)
+  - `:run_pending_analyzers` (update) - runs the `analyze: :oban`
+    analyzers
+  - `:run_pending_variants` (update) - generates the
+    `generate: :oban` variants
+  - `:purge_blob` (destroy) - destroys the blob's variants and then the
+    record, and deletes their files from storage
+
+  None of them is primary. Declare create, update and destroy actions as you
+  need them.
 
   ## AshOban integration
 
   To enable async file purging, add `AshOban` to your blob resource's extensions
-  and define a trigger that targets the `:purge_blob` action:
+  and define a trigger named `:purge_blob` that runs the `:purge_blob` action:
 
       defmodule MyApp.Storage.Blob do
         use Ash.Resource,
@@ -59,7 +79,8 @@ defmodule AshStorage.BlobResource do
           triggers do
             trigger :purge_blob do
               action :purge_blob
-              where expr(pending_purge == true)
+              read_action :read_blobs
+              where expr(state == :purging)
               scheduler_cron "* * * * *"
               max_attempts 3
             end
@@ -67,11 +88,28 @@ defmodule AshStorage.BlobResource do
         end
       end
 
-  When AshOban is detected on the blob resource, dependent attachment purging
-  on record destroy will mark blobs as `pending_purge: true` instead of
-  deleting files synchronously. The AshOban trigger then picks them up and
-  runs the `:purge_blob` action, which removes the blob's variants first and then
-  the blob, with their files.
+  AshStorage enqueues its jobs on the triggers named `:purge_blob`,
+  `:run_pending_analyzers` and `:run_pending_variants`, and each must run the
+  action of its name: a trigger with one of these names that runs another
+  action does not compile. A trigger's `where` picks the blobs its job is for:
+  `state == :purging` for `:purge_blob`, `pending_analyzers == true` for
+  `:run_pending_analyzers` and `pending_variants == true` for
+  `:run_pending_variants`. The `:purge_blob` action purges any blob it is given,
+  so the `where` of the `:purge_blob` trigger is required: without it the
+  trigger's scheduler would purge every blob, and the resource does not
+  compile. Other triggers on these actions, under other names, are the
+  application's: AshStorage does not enqueue on them.
+
+  `read_action :read_blobs` is optional: without it a trigger reads through
+  the primary read, which works for the fallback `:read` and for
+  `defaults [:read]`, but fails to compile once you declare a primary read
+  without keyset pagination, and skips the blobs that read filters out. A
+  `read_action` that names no read action of the resource does not compile.
+
+  With the `:purge_blob` trigger, dependent attachment purging on record
+  destroy moves blobs to `state: :purging` instead of deleting files
+  synchronously. The trigger then picks them up and runs `:purge_blob`, which
+  removes the blob's variants first and then the blob, with their files.
   """
 
   @blob %Spark.Dsl.Section{

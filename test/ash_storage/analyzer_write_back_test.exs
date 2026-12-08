@@ -37,6 +37,21 @@ defmodule AshStorage.AnalyzerWriteBackTest do
     def change(_changeset, _opts, _context), do: raise("the host's change failed")
   end
 
+  # A polymorphic attachment resource for the hosts of this file
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"raising_host", AshStorage.AnalyzerWriteBackTest.RaisingHost},
+        {"host", AshStorage.AnalyzerWriteBackTest.Host},
+        {"edit_only_host", AshStorage.AnalyzerWriteBackTest.EditOnlyHost},
+        {"tenant_host", AshStorage.AnalyzerWriteBackTest.TenantHost},
+        {"no_writes_host", AshStorage.AnalyzerWriteBackTest.NoWritesHost},
+        {"colliding_host", AshStorage.AnalyzerWriteBackTest.CollidingHost}
+      ]
+  end
+
   # A host whose every update raises
   defmodule RaisingHost do
     @moduledoc false
@@ -52,7 +67,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.AnalyzerWriteBackTest.Storage.Attachment)
 
       has_one_attached :doc do
         analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])
@@ -89,7 +104,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.AnalyzerWriteBackTest.Storage.Attachment)
 
       has_one_attached :doc do
         analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])
@@ -137,7 +152,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.AnalyzerWriteBackTest.Storage.Attachment)
 
       has_one_attached :doc do
         analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])
@@ -175,7 +190,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.AnalyzerWriteBackTest.Storage.Attachment)
 
       has_one_attached :doc do
         analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])
@@ -208,7 +223,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.AnalyzerWriteBackTest.Storage.Attachment)
 
       has_one_attached :doc do
         analyzer(AshStorage.Test.TestAnalyzer)
@@ -368,14 +383,9 @@ defmodule AshStorage.AnalyzerWriteBackTest do
 
       # the analyzer returns a word count only when asked to
       blob =
-        Ash.update!(
-          blob,
-          %{
-            analyzers:
-              put_in(blob.analyzers, [@analyzer, "opts"], %{"include_word_count" => true})
-          },
-          action: :update_metadata
-        )
+        Ash.Seed.update!(blob, %{
+          analyzers: put_in(blob.analyzers, [@analyzer, "opts"], %{"include_word_count" => true})
+        })
 
       log =
         capture_log(fn ->
@@ -409,7 +419,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
   end
 
   test "an application action named :write_analyzer_attributes is refused at compile time" do
-    assert_raise Spark.Error.DslError, ~r/Multiple actions .* `write_analyzer_attributes`/s, fn ->
+    assert_raise Spark.Error.DslError, ~r/AshStorage adds an action of that name/, fn ->
       Code.compile_string("""
       defmodule AshStorage.AnalyzerWriteBackTest.CollidingHost do
         use Ash.Resource,
@@ -420,7 +430,7 @@ defmodule AshStorage.AnalyzerWriteBackTest do
         storage do
           service({AshStorage.Service.Test, []})
           blob_resource(AshStorage.Test.Blob)
-          attachment_resource(AshStorage.Test.PolymorphicAttachment)
+          attachment_resource(AshStorage.AnalyzerWriteBackTest.Storage.Attachment)
 
           has_one_attached :doc do
             analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])

@@ -80,6 +80,7 @@ defmodule AshStorage.MixProject do
         "documentation/topics/serving.md",
         "documentation/topics/checksum-verification.md",
         "documentation/topics/authorization.md",
+        "documentation/topics/database.md",
         "documentation/topics/migrating-to-1.0.md",
         "CHANGELOG.md"
       ],

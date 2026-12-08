@@ -7,7 +7,7 @@ defmodule AshStorage.Pipeline.Analysis do
 
   require Logger
 
-  alias AshStorage.Pipeline.{Owner, Scope, Source, Target}
+  alias AshStorage.Pipeline.{BlobKey, Owner, Rows, Scope, Source, Target}
 
   @max_error_length 500
 
@@ -30,7 +30,7 @@ defmodule AshStorage.Pipeline.Analysis do
             do: %{analyzers: entries, pending_analyzers: true},
             else: %{analyzers: entries}
 
-        Ash.update(blob, params, Scope.to_opts(scope, action: :update_metadata))
+        Rows.update_blob(blob, :update_blob, params, Scope.to_opts(scope))
     end
   end
 
@@ -61,18 +61,11 @@ defmodule AshStorage.Pipeline.Analysis do
   defp fetch(%Source{} = source, _blob, _target, _scope), do: {:ok, source}
 
   defp fetch(:remote, blob, target, scope) do
-    ctx =
-      blob
-      |> Target.blob_context(scope, target)
-      |> AshStorage.Service.Context.put_expected_md5(presence(blob.checksum))
-
-    with {:ok, data} <- blob.service_name.download(blob.key, ctx) do
+    with {:ok, data} <-
+           AshStorage.Checksum.download(blob, Target.blob_context(blob, scope, target)) do
       {:ok, Source.new(data)}
     end
   end
-
-  defp presence(value) when value in [nil, ""], do: nil
-  defp presence(value), do: value
 
   defp run_each(eager, blob, source, scope) do
     Source.with_local_path(source, fn path ->
@@ -123,7 +116,10 @@ defmodule AshStorage.Pipeline.Analysis do
           %{status: "complete", metadata_to_merge: result, write_error: write_error}
 
         {:error, reason} ->
-          Logger.warning("AshStorage analyzer #{analyzer_key} failed on blob #{blob.id}")
+          Logger.warning(
+            "AshStorage analyzer #{analyzer_key} failed on blob #{inspect(BlobKey.value(blob))}"
+          )
+
           %{status: "error", metadata_to_merge: %{}, error: error_text(reason)}
 
         :skipped ->
@@ -204,7 +200,7 @@ defmodule AshStorage.Pipeline.Analysis do
             else: {key, entry}
         end)
 
-      Ash.update(blob, %{analyzers: analyzers}, Scope.to_opts(scope, action: :update_metadata))
+      Rows.update_blob(blob, :update_blob, %{analyzers: analyzers}, Scope.to_opts(scope))
     else
       {:ok, blob}
     end
@@ -285,7 +281,7 @@ defmodule AshStorage.Pipeline.Analysis do
 
         :not_found ->
           Logger.warning(
-            "AshStorage analyzer #{analyzer_key} on blob #{blob.id} did not write its " <>
+            "AshStorage analyzer #{analyzer_key} on blob #{inspect(BlobKey.value(blob))} did not write its " <>
               "result: host record #{host} not found or not readable"
           )
 
@@ -293,7 +289,7 @@ defmodule AshStorage.Pipeline.Analysis do
 
         {:error, error} ->
           Logger.warning(
-            "AshStorage analyzer #{analyzer_key} on blob #{blob.id} could not write its " <>
+            "AshStorage analyzer #{analyzer_key} on blob #{inspect(BlobKey.value(blob))} could not write its " <>
               "result to host record #{host}: " <> log_text(error)
           )
 

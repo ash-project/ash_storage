@@ -26,7 +26,8 @@ defmodule AshStorage.AttachmentResource do
         end
       end
 
-  Without foreign keys (polymorphic, shared table):
+  Without foreign keys (polymorphic, shared table), listing every host
+  resource with the value stored in its rows' `record_type`:
 
       defmodule MyApp.Storage.Attachment do
         use Ash.Resource,
@@ -41,41 +42,80 @@ defmodule AshStorage.AttachmentResource do
 
         attachment do
           blob_resource MyApp.Storage.Blob
+          host "post", MyApp.Post
+          host "comment", MyApp.Comment
         end
       end
 
-  ## Attributes
+  A host that uses a polymorphic attachment resource without being listed there
+  does not compile. An attachment resource has `host` entries or
+  `belongs_to_resource` entries, not both; within one, every record type and
+  every resource appears once.
 
-  Always added:
-  - `name` (string, required) - attachment name (e.g. "avatar")
+  ## What it adds
 
-  When no `belongs_to_resource` is declared (polymorphic mode):
-  - `record_type` (string, required) - identifies the owning resource; see `AshStorage.Info.record_type/1`
-  - `record_id` (string, required) - the ID of the owning record
+  - the attributes `name`, public and not writable; and, private and not
+    writable, `blob_id`, `single`, `inserted_at`, the foreign key of each
+    `belongs_to_resource`, or `record_type` and `record_id` when there is none
+    (polymorphic);
+  - an identity per owner that allows one row per record and name of a
+    `has_one_attached`;
+  - the relationships `blob` and one `belongs_to` per `belongs_to_resource`;
+  - the actions below, and a primary `:read` when the resource declares none.
 
-  ## Relationships
-
-  Always added:
-  - `blob` (belongs_to) - reference to the blob resource
-
-  Per `belongs_to_resource` declaration:
-  - A `belongs_to` relationship to the specified resource
+  [Database](database.md) describes each attribute and identity, the primary
+  `:read`, and what differs on a data layer without unique indexes (ETS,
+  Mnesia).
 
   ## Actions
 
-  - `:create` (create)
-  - `:read` (read)
-  - `:destroy` (destroy)
+  AshStorage calls these itself; call `AshStorage.Operations` and the host's
+  actions instead. They accept no input. A resource that declares an action
+  under one of these names does not compile.
+
+  - `:create_attachment` (create)
+  - `:read_attachments` (read)
+  - `:destroy_attachment` (destroy)
+
+  None of them is primary.
 
   For policies on an attachment resource, and for what its `url` calculation
   and the host's URL calculations return to readers those policies refuse, see
   [Authorization and multitenancy](authorization.md).
   """
 
-  defmodule BelongsToResource do
-    @moduledoc "Represents a belongs_to_resource declaration on an attachment resource."
-    defstruct [:name, :resource, :attribute_type, :__spark_metadata__]
-  end
+  # The entity structs are in separate files, so that reading them does
+  # not depend on this module and its transformers
+  alias AshStorage.AttachmentResource.{BelongsToResource, Host}
+
+  @host %Spark.Dsl.Entity{
+    name: :host,
+    args: [:record_type, :resource],
+    describe: """
+    Declares a host resource of a polymorphic attachment resource, and the record
+    type stored in the `record_type` of its attachment rows.
+    """,
+    examples: [
+      ~s(host "post", MyApp.Post),
+      ~s(host "Elixir.MyApp.Post", MyApp.Post)
+    ],
+    schema: [
+      record_type: [
+        type: :string,
+        required: true,
+        doc: "The value stored in `record_type` for this host's attachment rows."
+      ],
+      resource: [
+        type: :module,
+        required: true,
+        doc: "The host resource."
+      ]
+    ],
+    # Listing a host does not make the attachment resource depend on it at
+    # compile time; the host depends on the attachment resource instead
+    no_depend_modules: [:resource],
+    target: Host
+  }
 
   @belongs_to_resource %Spark.Dsl.Entity{
     name: :belongs_to_resource,
@@ -104,6 +144,7 @@ defmodule AshStorage.AttachmentResource do
           "The type of the generated FK attribute. Defaults to `:uuid`. Set to `:integer` if the parent resource uses `integer_primary_key`."
       ]
     ],
+    no_depend_modules: [:resource],
     target: BelongsToResource
   }
 
@@ -117,7 +158,7 @@ defmodule AshStorage.AttachmentResource do
         doc: "The blob resource module to reference."
       ]
     ],
-    entities: [@belongs_to_resource]
+    entities: [@belongs_to_resource, @host]
   }
 
   use Spark.Dsl.Extension,

@@ -4,6 +4,18 @@ defmodule AshStorage.PrimaryKeyTest do
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
 
+  # A polymorphic attachment resource for the hosts of this file
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"slug_post", AshStorage.PrimaryKeyTest.SlugPost},
+        {"keyed_post", AshStorage.PrimaryKeyTest.KeyedPost},
+        {"composite_post", AshStorage.PrimaryKeyTest.CompositePost}
+      ]
+  end
+
   defmodule SlugPost do
     @moduledoc false
     use Ash.Resource,
@@ -18,7 +30,7 @@ defmodule AshStorage.PrimaryKeyTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.PrimaryKeyTest.Storage.Attachment)
 
       has_one_attached(:cover)
     end
@@ -47,7 +59,7 @@ defmodule AshStorage.PrimaryKeyTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.PrimaryKeyTest.Storage.Attachment)
     end
 
     attributes do
@@ -113,7 +125,7 @@ defmodule AshStorage.PrimaryKeyTest do
           storage do
             service({AshStorage.Service.Test, []})
             blob_resource(AshStorage.Test.Blob)
-            attachment_resource(AshStorage.Test.PolymorphicAttachment)
+            attachment_resource(AshStorage.PrimaryKeyTest.Storage.Attachment)
 
             has_one_attached(:cover)
           end

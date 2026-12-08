@@ -19,6 +19,10 @@ defmodule AshStorage.Key do
 
   A key is never rewritten: one that breaks a rule is rejected.
 
+  A key also names one file per service: one that another blob already uses
+  is refused with the reason `:taken`, which `validate/1` does not check. See
+  [Choosing keys with `path`](storage-keys.md#choosing-keys-with-path).
+
   Use `validate/1` in a test to check what an attachment's `path` function returns. See
   [Storage keys](storage-keys.md).
   """
@@ -37,6 +41,7 @@ defmodule AshStorage.Key do
           | :empty_segment
           | :dot_segment
           | :trailing_dot
+          | :taken
 
   @typedoc """
   The error term. The last element is the rejected value. When the tenant

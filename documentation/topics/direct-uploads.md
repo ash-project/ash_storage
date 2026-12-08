@@ -240,7 +240,7 @@ end
 | `:filename` | yes | | Original filename |
 | `:content_type` | no | `"application/octet-stream"` | MIME type |
 | `:byte_size` | no | `0` | Expected file size in bytes |
-| `:checksum` | no | `""` | Expected MD5 checksum |
+| `:checksum` | no | none | Expected checksum: a base64 MD5, bare or `"md5:<base64>"` |
 | `:metadata` | no | `%{}` | Custom metadata to store on the blob |
 | `:actor` | no | `nil` | The actor performing the operation |
 | `:tenant` | no | `nil` | The tenant |

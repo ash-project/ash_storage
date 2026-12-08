@@ -63,10 +63,11 @@ defmodule AshStorage.BlobResource.Changes.RunPendingVariants do
                 %{metadata: metadata, pending_variants: false}
               end
 
-            case Ash.update(
+            case AshStorage.Pipeline.Rows.update_blob(
                    blob,
+                   :update_blob,
                    update_params,
-                   Scope.to_opts(scope, action: :update_metadata)
+                   Scope.to_opts(scope)
                  ) do
               {:ok, blob} -> {:cont, {:ok, blob}}
               {:error, error} -> {:halt, {:error, error}}

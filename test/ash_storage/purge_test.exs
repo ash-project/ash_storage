@@ -14,7 +14,7 @@ defmodule AshStorage.PurgeTest do
 
     [variant] = Ash.load!(source, :variants).variants
 
-    Ash.create!(AshStorage.Test.PolymorphicAttachment, %{
+    Ash.Seed.seed!(AshStorage.Test.PolymorphicAttachment, %{
       name: "plain",
       record_type: AshStorage.Info.record_type(AshStorage.Test.Matrix.Plain.Post),
       record_id: other.id,
@@ -33,8 +33,8 @@ defmodule AshStorage.PurgeTest do
     post = Ash.create!(Post, %{title: "orphans"})
     {:ok, %{blob: one}} = Operations.attach(post, :documents, "1", filename: "1.txt")
     {:ok, %{blob: two}} = Operations.attach(post, :documents, "2", filename: "2.txt")
-    Ash.destroy!(one)
-    Ash.destroy!(two)
+    Ash.destroy!(one, action: :destroy_blob)
+    Ash.destroy!(two, action: :destroy_blob)
 
     assert {:ok, [_]} = Operations.detach(post, :documents, blob_id: one.id)
     assert {:ok, [_]} = Operations.purge(post, :documents, blob_id: two.id)
@@ -50,8 +50,23 @@ defmodule AshStorage.PurgeTest do
       |> Ash.Changeset.for_update(:purge_cover_image, %{})
       |> Ash.update!()
 
-    assert [%{id: id}] = record.__metadata__[:purged_attachments]
+    assert [%{id: id}] = record.__metadata__[:cover_image_purged]
     assert id == attachment.id
     refute Map.has_key?(record.__metadata__, :__ash_storage_deletions__)
+  end
+
+  test "the returned record carries the detached attachments" do
+    post = Ash.create!(Post, %{title: "meta"})
+
+    {:ok, %{attachment: attachment, blob: blob}} =
+      Operations.attach(post, :documents, "x", filename: "x")
+
+    record =
+      post
+      |> Ash.Changeset.for_update(:detach_documents, %{blob_id: blob.id})
+      |> Ash.update!()
+
+    assert [%{id: id}] = record.__metadata__[:documents_detached]
+    assert id == attachment.id
   end
 end

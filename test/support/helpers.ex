@@ -68,6 +68,6 @@ defmodule AshStorage.Test.Helpers do
 
   @doc "Replaces `blob`'s analyzer entries."
   def put_analyzers!(blob, analyzers) do
-    Ash.update!(blob, %{analyzers: analyzers}, action: :update_metadata)
+    Ash.Seed.update!(blob, %{analyzers: analyzers})
   end
 end

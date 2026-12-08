@@ -141,8 +141,6 @@ defmodule AshStorage do
     imports: [AshStorage.Changes.Builtins],
     transformers: [AshStorage.Transformers.SetupStorage],
     verifiers: [
-      AshStorage.Verifiers.ValidateObanAnalyzers,
-      AshStorage.Verifiers.ValidateObanVariants,
       AshStorage.Verifiers.ValidateAttachChanges,
       AshStorage.Verifiers.ValidateMultitenancy
     ]

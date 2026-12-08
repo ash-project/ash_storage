@@ -55,31 +55,91 @@ resources that shared an attachment resource could load each other's files when
 their records had equal ids. The `<name>_url`, `<name>_urls` and variant URL
 calculations load through that relationship and change with it.
 
-Who this affects: a row is now loaded only when its `record_type` is the value
-of `AshStorage.Info.record_type/1` for the host resource, which is the module
-name as a string, for example `"Elixir.MyApp.Post"`. Rows stored under another
-value no longer load:
-
-- rows written before the host resource's module was renamed or moved;
-- rows your own code created with a different `record_type`.
+Who this affects: a row is now loaded only when its `record_type` is the record
+type the attachment resource lists for the host resource (see the next
+section). Rows stored under another value no longer load, for example rows your
+code created with a different `record_type`.
 
 Attaching, detaching, purging and the `dependent` option already matched on
 `record_type`, so they were already skipping such rows.
 
-What to do: list the stored values, and rewrite the ones that are not the
-module name of a current host resource. Use your attachment table's name.
+What to do: list the hosts as the next section describes, and make the stored
+values match them.
 
-```sql
-SELECT record_type, count(*) FROM storage_attachments GROUP BY record_type;
+## Polymorphic attachment resources list their hosts
 
-UPDATE storage_attachments
-SET record_type = 'Elixir.MyApp.Blog.Post'
-WHERE record_type = 'Elixir.MyApp.Post';
+This affects attachment resources with no `belongs_to_resource`, and hosts of
+an attachment resource whose `belongs_to_resource` entries leave them out.
+
+What changed: such an attachment resource lists each resource that attaches
+files through it, with the value stored in `record_type` for its rows. Before,
+that value was the host's module name, for example `"Elixir.MyApp.Post"`, so
+renaming or moving a module cut it off from its files.
+
+```elixir
+attachment do
+  blob_resource MyApp.StorageBlob
+  host "post", MyApp.Post
+  host "comment", MyApp.Comment
+end
 ```
 
-A record that was given a new file after the rename has a row under each value.
-After the update both rows belong to it again, so for a `has_one_attached`
-remove the one you do not want first.
+An attachment resource has either `host` entries or `belongs_to_resource`
+entries, not both, and lists each record type and each resource once.
+
+Who this affects: every host of a polymorphic attachment resource. A host that
+is not listed does not compile:
+
+```text
+MyApp.Post attaches files through MyApp.StorageAttachment, which stores
+the owner of each row as a record type and does not list MyApp.Post.
+Add it to that resource's `attachment` section:
+
+    host "post", MyApp.Post
+
+The first argument is stored in each attachment row's `record_type`.
+To keep rows written before this was required, use the value they have:
+
+    host "Elixir.MyApp.Post", MyApp.Post
+```
+
+What to do: add a `host` line for each host, then make the stored values
+match. List them, and rewrite each one to the record type you chose. Use your
+attachment table's name; [Database](database.md) describes the blob and
+attachment tables.
+
+```sql
+SELECT record_type, count(*) FROM storage_attachments GROUP BY 1;
+
+UPDATE storage_attachments SET record_type = 'post' WHERE record_type = 'Elixir.MyApp.Post';
+```
+
+Rows under the name a module had before a rename need the same update; a
+record that was given a new file after the rename has a row under each value,
+so for a `has_one_attached` remove the one you do not want first.
+
+To change no data, list each host with the value its rows have, as the second
+form in the error shows: `host "Elixir.MyApp.Post", MyApp.Post`.
+
+`AshStorage.Info.record_type/1` returns the listed value, and `nil` for a host
+whose attachment resource has a `belongs_to_resource` for it, where the foreign
+key names the owner.
+
+A host whose attachment resource has `belongs_to_resource` entries, but none
+for it, no longer compiles either:
+
+```text
+MyApp.Comment attaches files through MyApp.StorageAttachment, which has
+`belongs_to_resource` for other resources only. Add
+`belongs_to_resource :comment, MyApp.Comment` to it, or use another attachment
+resource.
+```
+
+Such a host could not work before: attaching tried to write its rows with
+`record_type` and `record_id`, which that attachment resource does not have,
+so no row could be written. Add the entry
+the error shows and a migration for its foreign key, or point the host at a
+polymorphic attachment resource.
 
 ## `AshStorage.Transformer` and `Operations.attach_many/1` are removed
 
@@ -593,7 +653,7 @@ action as they were.
 
 Who this affects: applications whose blob resource has the
 `AshStorage.Checks.AshStorageInteraction` bypass. With it, the blob
-resource's `:create` policies no longer decide who may start a direct upload.
+resource's create policies no longer decide who may start a direct upload.
 Without the bypass nothing changes. Other Ash options, such as `load:` or
 `domain:`, are no longer passed to the blob's create action.
 
@@ -776,3 +836,533 @@ end
 Use filter policies rather than checks that cannot be turned into a filter
 where a reader should get `nil` instead of an error. See
 [Authorization and multitenancy](authorization.md#reads).
+
+## Destroying a record no longer depends on the attachment's foreign key rule
+
+What changed: a host record's `dependent: :purge` and `dependent: :detach`
+attachments are now removed before the record is deleted, in the same
+transaction. Before, they were removed after it. On Postgres that order made
+the destroy depend on the `ON DELETE` rule of the attachment's foreign key to
+its owner:
+
+| Owner foreign key | Before | Now |
+|---|---|---|
+| `NO ACTION` (what a generated migration has by default), `RESTRICT` | the destroy fails: "would leave records behind" | the destroy succeeds |
+| `CASCADE` | the destroy fails: "Attempted to update stale record" | the destroy succeeds |
+| `SET NULL` | the destroy succeeds | the destroy succeeds |
+
+A destroy that fails still removes nothing: the rows come back with the
+rollback, and files are deleted only after the transaction, when it
+succeeded. An asynchronous purge marks the blob and enqueues its job in the
+same transaction, so a rollback takes both with it.
+
+With `dependent: false` AshStorage removes nothing, and the foreign key rule
+decides, as before:
+
+| Owner foreign key | Destroying a record with a `dependent: false` attachment |
+|---|---|
+| `NO ACTION`, `RESTRICT` | fails while the attachment row exists |
+| `CASCADE` | removes the attachment row; the blob and its file stay |
+| `SET NULL` | keeps the attachment row without an owner; the blob and its file stay |
+
+On a data layer without transactions, such as ETS, a destroy that fails after
+the attachments were removed now leaves the record without them. With
+`dependent: :purge` the blob row is gone too, while its file stays in the
+service with no row pointing at it, since files are deleted only when the
+destroy succeeds. Before, the opposite could happen: the record gone and its
+attachments left.
+
+Who this affects: applications on Postgres whose attachment resource has
+`belongs_to_resource` and an owner foreign key other than `SET NULL`; their
+destroys failed before.
+
+What to do: nothing. A `references` block that sets `on_delete: :nilify` on
+the attachment's owner reference only to make destroys work is no longer
+needed. For `dependent: false` attachments, pick the rule that matches what
+should happen to their rows.
+
+## Blob and attachment resources no longer claim the primary actions
+
+This affects every blob and attachment resource, and the policies on them.
+
+What changed: the library no longer generates the primary create, read and
+destroy on blob and attachment resources, so you can declare your own. It
+calls only the actions it generates, and none of them is primary:
+
+| Resource | Before | Now |
+|---|---|---|
+| Blob | `:create` (primary) | `:create_blob` |
+| Blob | `:read` (primary, keyset pagination required) | `:read_blobs` (keyset pagination optional) |
+| Blob | `:destroy` (primary) | `:destroy_blob` |
+| Blob | `:update_metadata` | `:update_blob` |
+| Attachment | `:create` (primary) | `:create_attachment` |
+| Attachment | `:read` (primary) | `:read_attachments` |
+| Attachment | `:destroy` (primary) | `:destroy_attachment` |
+
+The other blob actions keep their names: `:mark_for_purge`,
+`:complete_analysis`, `:create_variant`, `:run_pending_analyzers`,
+`:run_pending_variants` and `:purge_blob`.
+
+- When a blob or attachment resource declares no primary read, AshStorage adds
+  a primary `:read` with the pagination of `defaults [:read]`.
+  `Ash.read!(MyApp.StorageBlob)` now returns a list; before, the blob read
+  required `page:` and returned a page. `page:` still works. A primary read you
+  declare, or `defaults [:read]`, replaces the added one, and the library does
+  not call either. A read named `:read` that is not primary, on a resource
+  without a primary read, does not compile.
+- No primary create or destroy is generated. Declare them if your code calls
+  them; to attach and remove files, use `AshStorage.Operations` or the host's
+  actions.
+- An action you declare under the name of a generated one does not compile:
+
+  ```text
+  MyApp.StorageBlob declares the action `:purge_blob`. AshStorage generates an action of that name on a blob resource. Rename yours; resource-level changes, validations, preparations and policies apply to the generated action too.
+  ```
+
+- AshOban triggers keep their names and actions. `read_action :read_blobs`
+  is recommended: it keeps a trigger working whatever primary read you declare
+  later.
+
+Who this affects: code that calls the blob or attachment actions by name, and
+policies written for `action(:read)`, `action(:create)` or `action(:destroy)`
+on a blob or attachment resource, which no longer match the library's calls.
+A policy for `action_type(:read)` covers `:read_blobs`, `:read_attachments`
+and the primary read alike.
+
+What to do: write policies on blob and attachment resources with
+`action_type/1`, or with the new action names. Replace calls of the old
+actions with `AshStorage.Operations`, or declare the primary actions you need.
+
+## AshOban trigger names are a contract, checked when you compile
+
+This affects blob resources with AshOban, and hosts with `analyze: :oban`
+analyzers or `generate: :oban` variants.
+
+What changed: AshStorage enqueues its jobs on the triggers named
+`:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, as
+before. The names are now documented, and each of these triggers must run the
+action of its name. Other triggers on these actions, under other names, are
+yours: AshStorage does not enqueue on them.
+
+- A trigger with one of these names that runs another action does not
+  compile:
+
+  ```text
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
+  ```
+
+- The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
+  action purges any blob it is given, so without a `where` the trigger's
+  scheduler would purge every blob, including blobs kept after a detach and
+  direct uploads not yet attached. Such a trigger does not compile:
+
+  ```text
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
+
+      where expr(state == :purging)
+  ```
+
+- A `dependent: :purge` destroy leaves the files to a job only when the blob
+  resource has a trigger named `:purge_blob`; otherwise it purges at once.
+  Before, any blob resource with the AshOban extension made it asynchronous,
+  and without a trigger named `:purge_blob` the destroy failed with an error
+  from AshOban and was rolled back.
+- A host with an `analyze: :oban` analyzer or a `generate: :oban` variant
+  whose blob resource has no trigger of the matching name does not compile.
+  Before, the host compiled, with a warning when no trigger ran the action,
+  and the attach failed with a `KeyError` from inside AshOban. The error shows
+  the trigger to add:
+
+  ```text
+  MyApp.Post's attachment :cover_image runs the analyzer MyApp.ImageDimensions with `analyze: :oban`, which needs a background job, but its blob resource MyApp.StorageBlob has no AshOban trigger named `:run_pending_analyzers`. Add one to MyApp.StorageBlob:
+
+      oban do
+        triggers do
+          trigger :run_pending_analyzers do
+            action :run_pending_analyzers
+            read_action :read_blobs
+            where expr(pending_analyzers == true)
+            scheduler_module_name MyApp.StorageBlob.RunPendingAnalyzersScheduler
+            worker_module_name MyApp.StorageBlob.RunPendingAnalyzersWorker
+          end
+        end
+      end
+  ```
+
+  When the blob resource has a trigger on that action under another name,
+  the error names it and asks you to rename it. The check reads the blob
+  resource's `oban` section when the host compiles. The `read_action` is
+  optional; see
+  [above](#blob-and-attachment-resources-no-longer-claim-the-primary-actions)
+  for why it is recommended.
+
+Who this affects: blob resources with AshOban but without a trigger named
+`:purge_blob`, blob resources with a trigger of one of these names on another
+action or a `:purge_blob` trigger without a `where`, and hosts with `:oban` analyzers or variants whose blob resource lacks
+the trigger for them.
+
+What to do: add the trigger or the `where` the error shows, or rename a
+trigger that runs one of these actions under another name. For the purge, keep a trigger named
+`:purge_blob` to purge in a job, or have none to purge at once.
+
+## Names generated on a host are reserved
+
+This affects host resources, and code that reads the metadata of the host
+actions.
+
+What changed:
+
+- The names AshStorage generates on a host for an attachment
+  (`attach_<name>`, `detach_<name>`, `purge_<name>`, the relationship
+  `<name>`, the URL calculations) and `:write_analyzer_attributes` are
+  reserved. A host that declares one of them gets an error that names the
+  attachment, instead of Ash's error about duplicate names:
+
+  ```text
+  MyApp.Post declares the action `:attach_cover_image`, which AshStorage generates for the attachment `:cover_image`. Rename the action or the attachment.
+  ```
+
+- The host actions put their results in the record's metadata under the
+  attachment's name, like `attach_file/2` and `attach_blob/2`:
+  `attach_<name>` sets `:<name>_blob` and `:<name>_attachment` (before
+  `:blob` and `:attachment`), `detach_<name>` sets `:<name>_detached` (before
+  `:detached_attachments`), and `purge_<name>` sets `:<name>_purged` (before
+  `:purged_attachments`). `AshStorage.Operations` returns what it returned
+  before.
+
+Who this affects: hosts that declare one of those names, and code that reads
+the metadata keys of the host actions directly.
+
+What to do: rename what the error names, and read the new metadata keys.
+
+## Blob and attachment attributes are private
+
+This affects API layers over blob or attachment resources, and actions of
+yours that accept their attributes.
+
+What changed: before, every attribute AshStorage generated was public and
+writable, including `key`, `service_name`, `service_opts` and the
+`pending_*` flags, so an API layer exposed them and any action with a default
+accept list could change them. Now:
+
+| Resource | Public, writable | Public, not writable | Private, not writable |
+|---|---|---|---|
+| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `analyzers`, `state`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `inserted_at`, `updated_at` |
+| Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys, `inserted_at` |
+
+Relationships stay public. The generated actions accept no input; the library
+sets the attributes itself. `metadata` is public and writable, and still holds
+the library's `"__pending_variants__"` entry while `generate: :oban` variants
+wait for their job, so an action of yours that accepts `metadata` should merge
+into it, not replace it.
+
+- A JSON:API or GraphQL layer over a blob resource shows only `id`,
+  `filename`, `metadata`, `content_type`, `byte_size`, the relationships and
+  any calculations of yours, and filters and sorts from its clients can use
+  only those. Over an attachment resource it shows `id`, `name` and the
+  relationships.
+- Private attributes are still on the records your code loads, and your code
+  can still filter on them with `Ash.Query.filter/2`. `blob.analyzers` holds
+  each analyzer's status as before.
+- An action of yours that accepts a now non-writable attribute, such as
+  `accept [:key]`, is reported when the resource compiles:
+
+  ```text
+  actions -> rekey -> accept:
+    Cannot accept `[:key]` because they are not writable
+  ```
+
+  It is a warning, which fails a build with `--warnings-as-errors`, and the
+  action refuses that input. With `default_accept :*`, an action of yours on
+  a blob resource accepts `filename` and `metadata`, and on an attachment
+  resource nothing.
+
+Who this affects: applications with an API layer over the blob or attachment
+resource, and applications whose actions accept or change those attributes.
+
+What to do: remove the internal attributes from your actions' `accept`
+lists. To show a private value through an API on purpose, add a calculation,
+for example the analyzers' status:
+
+```elixir
+calculations do
+  calculate :analysis, :map, expr(analyzers), public?: true
+end
+```
+
+## `pending_purge` becomes `state`; blobs and attachments get timestamps
+
+This affects every application with a blob or attachment table, and the
+`:purge_blob` trigger.
+
+What changed: blob rows record where a blob is in its life in `state`, which
+replaces the `pending_purge` flag, and blob and attachment rows get
+timestamps.
+
+- `state` is `:pending` for a blob that
+  `AshStorage.Operations.prepare_direct_upload/3` created, until the attach
+  that uses it confirms the upload; `:stored` once the file is in the service;
+  `:purging` once a `dependent: :purge` destroy has left the blob to the purge
+  job. It defaults to `:stored`.
+- Blob rows get `inserted_at` and `updated_at`, attachment rows `inserted_at`,
+  unless the resource declares attributes of those names, which it keeps. All
+  of these are private.
+- A blob that is `:purging` cannot be attached.
+
+Who this affects: everyone with existing blob and attachment tables; and
+the `:purge_blob` trigger, whose `where` read `pending_purge`.
+
+What to do: generate the migrations. The generator asks
+`Are you renaming storage_blobs.pending_purge? [Yn]`, and its default is yes.
+**Answer no**: `state` holds other values than `pending_purge`, so the column
+is not to be renamed. Answered no, the generator writes the `add` of `state` and the `remove` of `pending_purge` in one
+`alter`. Split that `alter`, and move blobs that await a purge to `:purging`
+between the two:
+
+```elixir
+def up do
+  alter table(:storage_blobs) do
+    add(:state, :text, null: false, default: "stored")
+    # ... the timestamps, as generated
+  end
+
+  execute("UPDATE storage_blobs SET state = 'purging' WHERE pending_purge")
+
+  alter table(:storage_blobs) do
+    remove(:pending_purge)
+  end
+end
+```
+
+Use your blob table's name. Without the `UPDATE`, blobs that awaited a purge
+become `:stored` blobs no attachment uses: their files stay in the service,
+and no job removes them. Existing rows get the time of the migration as their
+timestamps.
+
+Change the purge trigger's `where`:
+
+```elixir
+trigger :purge_blob do
+  action :purge_blob
+  where expr(state == :purging)
+end
+```
+
+## Uniqueness is enforced
+
+This affects every application with blob and attachment tables, and
+attachments whose `path` returns a fixed key.
+
+What changed: the blob and attachment resources get identities, and so unique
+indexes on Postgres:
+
+| Resource | Identity | Columns |
+|---|---|---|
+| Blob | `:unique_key` | `service_name`, `key` |
+| Blob | `:unique_variant` | `variant_of_blob_id`, `variant_name`, `variant_digest` |
+| Attachment | `:unique_single_<name>`, one per `belongs_to_resource` | `<name>_id`, `name`, `single` |
+| Attachment, polymorphic | `:unique_single_record` | `record_type`, `record_id`, `name`, `single` |
+
+- A new attachment column, `single`, is `true` on the row of a
+  `has_one_attached` and `NULL` on the rows of a `has_many_attached`. `NULL`s
+  are distinct, so a record has at most one row under a `has_one_attached`
+  name and any number under a `has_many_attached` one.
+- A key names one file on a service, within a tenant. Before it uploads under
+  a key from an attachment's `path`, AshStorage looks for a blob with that
+  service and key in the tenant and refuses the attach with
+  `{:invalid_storage_key, :taken, key}`, before anything is uploaded. So a
+  fixed key such as `"avatars/#{user_id}"` works for the first file only.
+  `prepare_direct_upload/3` returns the same error. Generated keys are not
+  looked up.
+- The lookup and the identity are per tenant, but the service's key space is
+  shared by every tenant: two tenants can each store a blob under one key,
+  and the second upload overwrites the first tenant's file. Under
+  multitenancy a `path` has to put the tenant in the key, as the default
+  key does.
+- Another upload under the same key can still come between the lookup and
+  the insert. Then the attach fails with the identity's error on `key`,
+  "is already used by another file on this service", not with `:taken`, and
+  the file it uploaded has already replaced the other blob's: that row keeps
+  its size and checksum while the file holds the other bytes, until uploads
+  happen outside the transaction
+  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- A variant is generated once per source, name and definition; a second call
+  returns the first one's row without generating anything. When two calls
+  generate one variant at once outside a transaction, the second deletes its
+  upload and returns the first's row; inside a transaction, such as an attach
+  with eager variants, the second fails and its upload stays.
+- Two attaches to one `has_one_attached` at the same moment: at least one
+  succeeds, and each of the others fails with "already has a file attached
+  under this name" (both inserted a row) or "Attempted to update stale
+  record" (it found the other's row and tried to replace it). One row is
+  left. The files the failed attaches uploaded stay in the service
+  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- On a data layer without unique indexes (ETS, Mnesia), Ash checks the
+  identities in a `before_action` hook of every create and update, through
+  the resource's primary read. A primary read of yours that hides rows, with
+  a filter or a preparation, hides them from that check too. Because of the
+  hook, an update action can no longer be atomic there: an update action of
+  yours on a blob or attachment resource on ETS or Mnesia needs
+  `require_atomic? false`, or it fails with `Ash.Error.Framework.MustBeAtomic`.
+
+Who this affects: everyone with existing tables. A unique index cannot be
+created over rows that break it, and existing attachment rows are not marked
+`single`. Also update actions of yours on blob and attachment resources on
+ETS or Mnesia, and `path` functions that do not put the tenant in the key.
+
+What to do: before you migrate, look for rows the indexes would refuse, and
+resolve them. Use your table names:
+
+```sql
+SELECT service_name, key, count(*) FROM storage_blobs
+GROUP BY 1, 2 HAVING count(*) > 1;
+
+SELECT variant_of_blob_id, variant_name, variant_digest, count(*) FROM storage_blobs
+WHERE variant_of_blob_id IS NOT NULL GROUP BY 1, 2, 3 HAVING count(*) > 1;
+
+-- per has_one_attached, here :cover_image on a host with belongs_to_resource :post
+SELECT post_id, name, count(*) FROM storage_attachments
+WHERE name = 'cover_image' AND post_id IS NOT NULL
+GROUP BY 1, 2 HAVING count(*) > 1;
+```
+
+Rows with a `NULL` owner are left out: the index treats them as distinct. For
+a polymorphic attachment resource, group the last query by `record_type,
+record_id, name`. Add the tenant column to each `GROUP BY` under attribute
+multitenancy.
+
+Then generate the migrations, and mark the rows of each `has_one_attached`
+between the `add` of `single` and the creation of its index, so that the index
+protects them:
+
+```elixir
+alter table(:storage_attachments) do
+  add(:single, :boolean)
+end
+
+execute("UPDATE storage_attachments SET single = true WHERE name = 'cover_image'")
+
+create unique_index(:storage_attachments, [:post_id, :name, :single], ...)
+```
+
+The migration succeeds without the `UPDATE`: rows not marked are still
+replaced correctly, only not protected. When a declaration changes later:
+
+- from `has_one_attached` to `has_many_attached`, the old row keeps
+  `single = true`; new rows do not conflict with it. Clear it with
+  `UPDATE storage_attachments SET single = NULL WHERE name = 'cover_image'`;
+- from `has_many_attached` to `has_one_attached`, the old rows have no
+  `single`; the next attach replaces them with one marked row. Run the
+  pre-flight query and the `UPDATE` above to protect a record's row before
+  that.
+
+Give every `path` that returns a fixed key a unique part, for example
+`"avatars/#{user_id}/#{AshStorage.generate_key()}"`, and under multitenancy
+the tenant. Add `require_atomic? false` to update actions of yours on blob and
+attachment resources on ETS or Mnesia.
+
+## Key types
+
+This affects blob resources whose primary key is not a UUID, polymorphic
+hosts whose key is not a string, and hosts over `belongs_to_resource`.
+
+What changed:
+
+- A blob resource needs exactly one primary key attribute, of any name and
+  type; the library reads a blob's key by that name. A variant's `variant_of_blob_id`, the attachment's `blob_id` and the
+  `blob_id` argument of `detach_<name>` and `purge_<name>` take its type and
+  constraints. Before, they were UUIDs, and a blob resource with another key
+  could not be attached to.
+- A polymorphic attachment resource still stores the host's key as text in
+  `record_id`. The relationship from the host now joins on no attribute and
+  compares `record_id` with the key cast to text, so on Postgres filters,
+  sorts and aggregates over it work for a `uuid` key (before:
+  `operator does not exist: uuid = text`), and on ETS an integer key finds
+  its files (before: never). A host key of a custom type whose stored text
+  differs from what `to_string/1` gives for it is not supported.
+- The `blob_id` argument is typed: `Operations.detach/3` and
+  `Operations.purge/3` cast a UUID given as a string, and refuse a value that
+  is not a valid id with an `Ash.Error.Invalid`.
+
+Who this affects: nobody with UUID keys everywhere, who has nothing to do.
+These now fail to compile, each with an error that says what to change:
+
+- a blob resource with no primary key or a composite one;
+- a host over a polymorphic attachment resource whose key is not a UUID, an
+  integer or a string, for example a decimal;
+- a host whose `belongs_to_resource` foreign key has another type than the
+  host's key (set `attribute_type:` on the entry), or whose key is not named
+  `:id` (use a polymorphic attachment resource for it):
+
+  ```text
+  MyApp.StorageAttachment refers to MyApp.Post through `belongs_to_resource :post`, whose foreign key :post_id is of type :uuid, but MyApp.Post's primary key :id is of type :integer. Set `attribute_type: :integer` on that `belongs_to_resource`.
+  ```
+
+What to do: for a blob resource keyed by something other than a UUID, generate
+the migrations: `blob_id` and `variant_of_blob_id` change type. Fix what a
+compile error names.
+
+## The checksum says which algorithm it is
+
+This affects code that reads a blob's `checksum`.
+
+What changed: a blob's `checksum` is stored as `"<algorithm>:<base64>"`:
+`"md5:<base64>"` for what the library computes, or `"sha256:<base64>"` when a
+service's upload returns one. The algorithm the library computes has not
+changed: it is still an MD5. The tag is there so that a stronger
+algorithm can be added later without guessing what an existing value is.
+
+- A value without a tag, as every row written before has, is read as an MD5
+  and verified as before. Existing rows need no migration.
+- `""` is stored as `NULL`.
+- `prepare_direct_upload/3`'s `:checksum` takes a bare base64 MD5, as before,
+  or `"md5:<base64>"`. A declared `"sha256:<base64>"` cannot be confirmed
+  against the service, which reports an MD5, so `prepare_direct_upload/3`
+  refuses it with `{:error, :checksum_unverifiable}` before the client
+  uploads.
+- A service's `upload/3` may return a `:checksum` bare or tagged; it is
+  stored tagged.
+- A value with an unknown tag fails a download with
+  `{:error, {:invalid_checksum, :unknown_algorithm, value}}`.
+
+Who this affects: code that reads `blob.checksum` as a bare base64 MD5, for
+example to compare it with a client's value.
+
+What to do: strip the `md5:` prefix where you compare. To make existing rows
+look like new ones, optionally run, with your table's name:
+
+```sql
+UPDATE storage_blobs SET checksum = NULL WHERE checksum = '';
+
+UPDATE storage_blobs SET checksum = 'md5:' || checksum
+WHERE checksum IS NOT NULL AND position(':' in checksum) = 0;
+```
+
+## Cascading blob references are refused
+
+This affects blob and attachment resources on AshPostgres with a
+`references` block.
+
+What changed: a blob resource that sets `on_delete: :delete` or `:nilify` on
+`reference :source_blob`, or an attachment resource that sets either on
+`reference :blob`, no longer compiles. Those rules would delete or orphan rows
+behind AshStorage, which removes a blob's attachment rows and variants itself
+before the blob, and would leave their files in the service.
+
+Who this affects: resources that set either option on either reference, and
+databases whose foreign keys from a variant to its source or from an
+attachment to its blob were written by hand with `ON DELETE CASCADE` or
+`SET NULL`, which no resource declares and no generator sees.
+
+What to do: remove the option. For a foreign key written by hand, put it back
+to the default rule, with your table's name:
+
+```sql
+ALTER TABLE storage_blobs DROP CONSTRAINT storage_blobs_variant_of_blob_id_fkey;
+
+ALTER TABLE storage_blobs ADD CONSTRAINT storage_blobs_variant_of_blob_id_fkey
+  FOREIGN KEY (variant_of_blob_id) REFERENCES storage_blobs (id);
+```
+
+See [Database](database.md#deletion-rules) for the deletion rules and the
+indexes to add.

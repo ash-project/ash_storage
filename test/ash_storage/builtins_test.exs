@@ -8,6 +8,21 @@ defmodule AshStorage.BuiltinsTest do
   alias AshStorage.Changes.Builtins
   alias AshStorage.Verifiers.ValidateAttachChanges
 
+  # A polymorphic attachment resource for the hosts of this file
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"builtin_post", AshStorage.BuiltinsTest.BuiltinPost},
+        {"unknown_attachment_post", AshStorage.BuiltinsTest.UnknownAttachmentPost},
+        {"removed_tuple_post", AshStorage.BuiltinsTest.RemovedTuplePost},
+        {"removed_module_post", AshStorage.BuiltinsTest.RemovedModulePost},
+        {"validated_post", AshStorage.BuiltinsTest.ValidatedPost},
+        {"missing_argument_post", AshStorage.BuiltinsTest.MissingArgumentPost}
+      ]
+  end
+
   defmodule BuiltinPost do
     @moduledoc false
     use Ash.Resource,
@@ -22,7 +37,7 @@ defmodule AshStorage.BuiltinsTest do
     storage do
       service({AshStorage.Service.Test, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.BuiltinsTest.Storage.Attachment)
 
       has_one_attached(:cover)
     end
@@ -203,7 +218,7 @@ defmodule AshStorage.BuiltinsTest do
         storage do
           service({AshStorage.Service.Test, []})
           blob_resource(AshStorage.Test.Blob)
-          attachment_resource(AshStorage.Test.PolymorphicAttachment)
+          attachment_resource(AshStorage.BuiltinsTest.Storage.Attachment)
 
           has_one_attached(:cover)
         end

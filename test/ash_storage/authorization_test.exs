@@ -332,6 +332,61 @@ defmodule AshStorage.AuthorizationTest do
     end
   end
 
+  describe "a policy written for action(:purge_blob)" do
+    defmodule PurgePolicyBlob do
+      @moduledoc false
+      use Ash.Resource,
+        domain: AshStorage.Test.OpenDomain,
+        data_layer: Ash.DataLayer.Ets,
+        authorizers: [Ash.Policy.Authorizer],
+        extensions: [AshStorage.BlobResource, AshOban]
+
+      ets do
+        private? true
+      end
+
+      blob do
+      end
+
+      oban do
+        triggers do
+          trigger :purge_blob do
+            action :purge_blob
+            read_action :read_blobs
+            where expr(pending_purge == true)
+            scheduler_module_name(AshStorage.AuthorizationTest.PurgePolicyBlob.Scheduler)
+            worker_module_name(AshStorage.AuthorizationTest.PurgePolicyBlob.Worker)
+          end
+        end
+      end
+
+      policies do
+        policy action(:purge_blob) do
+          authorize_if actor_attribute_equals(:role, :janitor)
+        end
+      end
+
+      attributes do
+        uuid_primary_key :id
+      end
+    end
+
+    test "matches the action the purge trigger runs" do
+      assert [%{action: action}] = AshOban.Info.oban_triggers(PurgePolicyBlob)
+      assert action == :purge_blob
+
+      blob =
+        Ash.Seed.seed!(PurgePolicyBlob, %{
+          key: "k",
+          filename: "f",
+          service_name: AshStorage.Service.Test
+        })
+
+      refute Ash.can?({blob, action}, %{role: :user})
+      assert Ash.can?({blob, action}, %{role: :janitor})
+    end
+  end
+
   describe "without the bypass, the caller's actor decides" do
     setup do
       m = MatrixConfig.build(:actor)
@@ -538,11 +593,7 @@ defmodule AshStorage.AuthorizationTest do
 
       [variant] = Ash.load!(source, :variants).variants
 
-      Ash.create!(
-        OwnedAttachment,
-        %{name: "cover", post_id: ctx.his.id, blob_id: variant.id},
-        authorize?: false
-      )
+      Ash.Seed.seed!(OwnedAttachment, %{name: "cover", post_id: ctx.his.id, blob_id: variant.id})
 
       assert {:ok, [_]} = Operations.purge(ctx.hers, :cover, actor: ctx.alice)
 

@@ -45,6 +45,11 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert blob.filename == "plain.txt"
           assert attachment.blob_id == blob.id
+          # a direct upload's blob is confirmed by the attach, and every
+          # checksum is stored with its algorithm
+          stored = Ash.get!(m.blob, blob.id, m.rows)
+          assert stored.state == :stored
+          assert stored.checksum == "md5:" <> (:erlang.md5("hello") |> Base.encode64())
           assert {:ok, "hello"} = Store.download(blob.key, [])
           assert Ash.load!(record, [plain: :blob], m.inspect).plain.blob.id == blob.id
         end)
@@ -54,7 +59,7 @@ defmodule AshStorage.AttachMatrixTest do
         KnownGap.check(gaps(m), {@entry, :eager_analyzer}, fn ->
           {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :doc, "one\ntwo")
 
-          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.analyzers[@analyzer]["status"] == "complete"
           assert blob.metadata["line_count"] == 2
         end)
@@ -74,7 +79,7 @@ defmodule AshStorage.AttachMatrixTest do
         KnownGap.check(gaps(m), {@entry, :failing_analyzer}, fn ->
           assert {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :doc, "data")
 
-          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.analyzers[@failing_analyzer]["status"] == "error"
         end)
       end
@@ -90,7 +95,7 @@ defmodule AshStorage.AttachMatrixTest do
             end)
 
           assert_received {:blob, blob}
-          blob = Ash.get!(m.blob, blob.id, m.inspect)
+          blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.analyzers[@failing_analyzer]["error"] == ":analysis_failed"
           assert log =~ "FailingAnalyzer"
         end)
@@ -102,8 +107,10 @@ defmodule AshStorage.AttachMatrixTest do
         KnownGap.check(gaps(m), {@entry, :eager_variant}, fn ->
           {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :doc, "shout")
 
-          assert [variant] = Ash.load!(blob, :variants, m.inspect).variants
+          assert [variant] = Ash.load!(blob, :variants, m.rows).variants
           assert variant.variant_name == "upper"
+          assert variant.state == :stored
+          assert "md5:" <> _ = variant.checksum
           assert {:ok, "SHOUT"} = Store.download(variant.key, [])
 
           assert {:ok, %{blob: binary}} =
@@ -111,7 +118,7 @@ defmodule AshStorage.AttachMatrixTest do
                      content_type: "application/octet-stream"
                    )
 
-          assert [] = Ash.load!(binary, :variants, m.inspect).variants
+          assert [] = Ash.load!(binary, :variants, m.rows).variants
         end)
       end
 
@@ -124,7 +131,7 @@ defmodule AshStorage.AttachMatrixTest do
           assert [attachment] = attachments(m, post, :plain)
           assert attachment.blob_id == new.id
           assert {:ok, "new"} = Store.download(new.key, [])
-          assert {:error, _} = Ash.get(m.blob, old.id, m.inspect)
+          assert {:error, _} = Ash.get(m.blob, old.id, m.rows)
           refute Store.exists?(old.key)
         end)
       end
@@ -160,12 +167,12 @@ defmodule AshStorage.AttachMatrixTest do
         KnownGap.check(gaps(m), {@entry, :replace_removes_variants}, fn ->
           post = post!(m)
           {:ok, %{blob: old}} = attach(m, :action, post, :doc, "old")
-          assert [variant] = Ash.load!(old, :variants, m.inspect).variants
+          assert [variant] = Ash.load!(old, :variants, m.rows).variants
 
           assert {:ok, _} = attach(m, @entry, post, :doc, "new")
 
-          assert {:error, _} = Ash.get(m.blob, old.id, m.inspect)
-          assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
+          assert {:error, _} = Ash.get(m.blob, old.id, m.rows)
+          assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
           refute Store.exists?(old.key)
           refute Store.exists?(variant.key)
         end)
@@ -192,7 +199,7 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert {:ok, _} = attach(m, @entry, post, :plain, "new")
 
-          assert {:ok, _} = Ash.get(m.blob, shared.id, m.inspect)
+          assert {:ok, _} = Ash.get(m.blob, shared.id, m.rows)
           assert Store.exists?(shared.key)
           assert Ash.load!(other, [plain: :blob], m.inspect).plain.blob.id == shared.id
         end)
@@ -315,21 +322,21 @@ defmodule AshStorage.AttachMatrixTest do
         assert {:ok, _} = update_with_blob(post, :plain, blob, m.caller)
         assert [attachment] = attachments(m, post, :plain)
         assert attachment.blob_id == blob.id
-        assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
+        assert {:ok, _} = Ash.get(m.blob, blob.id, m.rows)
       end)
     end
 
     test "26. the id of a variant blob, or of a blob marked for purge, is refused", %{m: m} do
       KnownGap.check(gaps(m), {:direct_upload, :refuses_unattachable_blob}, fn ->
         {:ok, %{blob: source}} = attach(m, :action, post!(m), :doc, "shout")
-        [variant] = Ash.load!(source, :variants, m.inspect).variants
+        [variant] = Ash.load!(source, :variants, m.rows).variants
 
         post = post!(m)
         assert {:error, error} = update_with_blob(post, :plain, variant, m.caller)
         assert Exception.message(error) =~ "blob_not_found"
 
         marked = direct_upload!(m.post, :plain, "marked", m.caller)
-        marked = Ash.Seed.update!(marked, %{pending_purge: true})
+        marked = Ash.Seed.update!(marked, %{state: :purging})
         assert {:error, error} = update_with_blob(post, :plain, marked, m.caller)
         assert Exception.message(error) =~ "blob_not_found"
 
@@ -371,12 +378,12 @@ defmodule AshStorage.AttachMatrixTest do
       KnownGap.check(gaps(m), {:purge, :removes_variants}, fn ->
         post = post!(m)
         {:ok, %{blob: blob}} = attach(m, :action, post, :doc, "shout")
-        [variant] = Ash.load!(blob, :variants, m.inspect).variants
+        [variant] = Ash.load!(blob, :variants, m.rows).variants
 
         assert {:ok, [_]} = Operations.purge(post, :doc, m.caller)
 
-        assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
-        assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
+        assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
         refute Store.exists?(blob.key)
         refute Store.exists?(variant.key)
         assert Store.list_keys() == []
@@ -393,12 +400,12 @@ defmodule AshStorage.AttachMatrixTest do
         {:ok, _} = update_with_blob(other, :plain, shared, m.caller)
 
         assert {:ok, [_]} = Operations.purge(post, :plain, m.caller)
-        assert {:ok, _} = Ash.get(m.blob, shared.id, m.inspect)
+        assert {:ok, _} = Ash.get(m.blob, shared.id, m.rows)
         assert Store.exists?(shared.key)
         assert Ash.load!(other, [plain: :blob], m.inspect).plain.blob.id == shared.id
 
         assert {:ok, [_]} = Operations.purge(other, :plain, m.caller)
-        assert {:error, _} = Ash.get(m.blob, shared.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, shared.id, m.rows)
         refute Store.exists?(shared.key)
       end)
     end
@@ -416,7 +423,7 @@ defmodule AshStorage.AttachMatrixTest do
         assert line =~ "FailingDeleteService"
         assert Store.exists?(blob.key)
         assert attachments(m, post, :plain) == []
-        assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
       end)
     end
 
@@ -424,12 +431,12 @@ defmodule AshStorage.AttachMatrixTest do
       KnownGap.check(gaps(m), {:host_destroy, :removes_variants}, fn ->
         post = post!(m)
         {:ok, %{blob: blob}} = attach(m, :action, post, :doc, "shout")
-        [variant] = Ash.load!(blob, :variants, m.inspect).variants
+        [variant] = Ash.load!(blob, :variants, m.rows).variants
 
         Ash.destroy!(post, m.caller)
 
-        assert {:error, _} = Ash.get(m.blob, blob.id, m.inspect)
-        assert {:error, _} = Ash.get(m.blob, variant.id, m.inspect)
+        assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
+        assert {:error, _} = Ash.get(m.blob, variant.id, m.rows)
         refute Store.exists?(blob.key)
         refute Store.exists?(variant.key)
       end)
@@ -444,7 +451,7 @@ defmodule AshStorage.AttachMatrixTest do
 
         Ash.destroy!(post, m.caller)
 
-        assert {:ok, _} = Ash.get(m.blob, shared.id, m.inspect)
+        assert {:ok, _} = Ash.get(m.blob, shared.id, m.rows)
         assert Store.exists?(shared.key)
       end)
     end
@@ -457,7 +464,7 @@ defmodule AshStorage.AttachMatrixTest do
         assert {:ok, [_]} = Operations.detach(post, :plain, m.caller)
 
         assert attachments(m, post, :plain) == []
-        assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
+        assert {:ok, _} = Ash.get(m.blob, blob.id, m.rows)
         assert Store.exists?(blob.key)
       end)
     end
@@ -563,13 +570,12 @@ defmodule AshStorage.AttachMatrixTest do
   defp reports_prepared(error, _prepared), do: error
 
   # Reads the rows directly: loading a has_one relationship hides duplicates.
+  # The filter is the one the library writes and matches rows with.
   defp attachments(m, post, name) do
-    relationship = Ash.Resource.Info.relationship(post.__struct__, name)
+    {:ok, target} = AshStorage.Pipeline.resolve(post.__struct__, name)
 
-    relationship.destination
-    |> Ash.Query.filter(
-      ^[{:name, to_string(name)}, {relationship.destination_attribute, post.id}]
-    )
-    |> Ash.read!(m.inspect)
+    target.attachment_resource
+    |> Ash.Query.filter(^AshStorage.Pipeline.Owner.keys(target, post))
+    |> Ash.read!(m.attachment_rows)
   end
 end

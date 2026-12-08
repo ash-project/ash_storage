@@ -6,7 +6,7 @@ defmodule AshStorage.Pipeline do
   require Ash.Query
 
   alias AshStorage.Info
-  alias AshStorage.Pipeline.{Analysis, Owner, Purge, Scope, Source, Target}
+  alias AshStorage.Pipeline.{Analysis, BlobKey, Owner, Purge, Rows, Scope, Source, Target}
   alias AshStorage.Service.Context
 
   @doc "Resolves an attachment of `resource` by name."
@@ -48,11 +48,12 @@ defmodule AshStorage.Pipeline do
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
     with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
          {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
+         :ok <- check_key_free(target, service_mod, key, scope),
          # The service sees what the bytes are, so that it can record it on the
          # object (the S3 service sends the content type as `Content-Type`)
          ctx =
            ctx
-           |> Context.put_expected_md5(source.checksum)
+           |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
            |> Context.put_blob_metadata(
              content_type: source.content_type,
              filename: source.filename
@@ -72,9 +73,30 @@ defmodule AshStorage.Pipeline do
              },
              extra_attrs
            ),
+         # the file is in the service before the row exists
          {:ok, blob} <-
-           Ash.create(target.blob_resource, attrs, Scope.to_opts(scope, action: :create)) do
+           Rows.create_blob(target.blob_resource, attrs, :stored, Scope.to_opts(scope)) do
       {:ok, blob, :stored}
+    end
+  end
+
+  # A key from the attachment's `path` can be one another file already has.
+  # Uploading under it would overwrite that file before the insert is refused,
+  # so it is refused first. Generated keys are random and skip the query. The
+  # read sees every row in the scope's tenant, whatever the caller may read.
+  defp check_key_free(%Target{attachment: %{path: path}}, _service_mod, _key, _scope)
+       when path in [nil, ""],
+       do: :ok
+
+  defp check_key_free(target, service_mod, key, scope) do
+    target.blob_resource
+    |> Ash.Query.filter(service_name == ^service_mod and key == ^key)
+    |> Ash.Query.limit(1)
+    |> Ash.read(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
+    |> case do
+      {:ok, []} -> :ok
+      {:ok, [_ | _]} -> {:error, {:invalid_storage_key, :taken, key}}
+      {:error, _} = error -> error
     end
   end
 
@@ -97,10 +119,11 @@ defmodule AshStorage.Pipeline do
   Takes a blob that was uploaded directly to the service.
 
   The blob must be readable with `scope`, and must be neither a variant nor
-  marked for purge. When `record` already links this blob under the target's
+  `:purging`. When `record` already links this blob under the target's
   attachment it is `:linked`, and nothing else is asked. Otherwise the
   service confirms the upload with `head/2`, when it has one: the blob's
-  checksum must match the service's, an empty one is filled in from it.
+  checksum must match the service's, an empty one is filled in from it. A
+  `:pending` blob becomes `:stored` in the same update.
   """
   @spec adopt(term(), Target.t(), Scope.t(), struct() | nil) ::
           {:ok, struct(), :adopted | :linked} | {:error, term()}
@@ -120,8 +143,8 @@ defmodule AshStorage.Pipeline do
   end
 
   defp fetch_adoptable(blob_ref, target, scope) do
-    case Ash.get(target.blob_resource, blob_ref, Scope.to_opts(scope)) do
-      {:ok, %{variant_of_blob_id: nil, pending_purge: false} = blob} -> {:ok, blob}
+    case Ash.get(target.blob_resource, blob_ref, Scope.to_opts(scope, action: :read_blobs)) do
+      {:ok, %{variant_of_blob_id: nil, state: state} = blob} when state != :purging -> {:ok, blob}
       _ -> {:error, :blob_not_found}
     end
   end
@@ -129,39 +152,47 @@ defmodule AshStorage.Pipeline do
   defp linked?(_blob, nil, _target, _scope), do: {:ok, false}
 
   defp linked?(blob, record, target, scope) do
-    with {:ok, rows} <- attachments(record, target, scope, blob_id: blob.id) do
+    with {:ok, rows} <- attachments(record, target, scope, blob_id: BlobKey.value(blob)) do
       {:ok, rows != []}
     end
   end
 
+  # What the service says about the upload, written in one update together
+  # with the move from `:pending` to `:stored`. A blob that is `:stored`
+  # already, adopted by a second record, is not written to.
   defp confirm(blob, target, scope) do
     service_mod = blob.service_name
 
-    if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
-      with {:ok, info} <- service_mod.head(blob.key, Target.blob_context(blob, scope, target)) do
-        compare_checksum(blob, service_md5(info), scope)
+    checked =
+      if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
+        with {:ok, info} <- service_mod.head(blob.key, Target.blob_context(blob, scope, target)) do
+          compare_checksum(blob, service_md5(info))
+        end
+      else
+        {:ok, %{}}
       end
-    else
-      {:ok, blob}
+
+    with {:ok, changes} <- checked do
+      changes = if blob.state == :stored, do: changes, else: Map.put(changes, :state, :stored)
+
+      if changes == %{},
+        do: {:ok, blob},
+        else: Rows.update_blob(blob, :update_blob, changes, Scope.to_opts(scope))
     end
   end
 
-  defp compare_checksum(blob, service_md5, scope) do
-    case if(blob.checksum in [nil, ""], do: nil, else: blob.checksum) do
-      ^service_md5 ->
-        {:ok, blob}
-
-      nil ->
-        blob
-        |> Ash.Changeset.for_update(:update_metadata, %{}, Scope.to_opts(scope))
-        |> Ash.Changeset.force_change_attribute(:checksum, service_md5)
-        |> Ash.update(Scope.to_opts(scope))
-
-      _ when is_nil(service_md5) ->
-        {:error, :checksum_unverifiable}
-
-      _ ->
-        {:error, :checksum_mismatch}
+  # The service reports an MD5. A declared MD5 must match it; a declared
+  # SHA-256 cannot be compared with it, so it is unverifiable; none is filled
+  # in from the service.
+  defp compare_checksum(blob, service_md5) do
+    case AshStorage.Checksum.parse(blob.checksum) do
+      {:ok, nil} when is_nil(service_md5) -> {:ok, %{}}
+      {:ok, nil} -> {:ok, %{checksum: AshStorage.Checksum.tag(:md5, service_md5)}}
+      {:ok, {:md5, ^service_md5}} -> {:ok, %{}}
+      {:ok, {:md5, _}} when is_nil(service_md5) -> {:error, :checksum_unverifiable}
+      {:ok, {:md5, _}} -> {:error, :checksum_mismatch}
+      {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
+      {:error, _} = error -> error
     end
   end
 
@@ -197,7 +228,8 @@ defmodule AshStorage.Pipeline do
           | {:error, term()}
   def link(record, blob, %Target{} = target, %Scope{} = scope) do
     with {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
-         {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob.id)),
+         blob_id = BlobKey.value(blob),
+         {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
          {:ok, deletions} <- replace(others, target, scope),
          {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope),
          {:ok, blob} <- Analysis.bind_write_target(blob, target, record, scope) do
@@ -207,7 +239,9 @@ defmodule AshStorage.Pipeline do
 
   # A has_many replaces nothing, so only a row for this blob matters
   defp link_filters(%Target{attachment: %{type: :one}}, _blob), do: []
-  defp link_filters(%Target{attachment: %{type: :many}}, blob), do: [blob_id: blob.id]
+
+  defp link_filters(%Target{attachment: %{type: :many}}, blob),
+    do: [blob_id: BlobKey.value(blob)]
 
   defp replace(others, %Target{attachment: %{type: :one}} = target, scope) do
     with {:ok, %{deletions: deletions}} <- unlink(others, :purge, target, scope) do
@@ -268,13 +302,14 @@ defmodule AshStorage.Pipeline do
              }}
           end)
 
-        Ash.update(
+        Rows.update_blob(
           blob,
+          :update_blob,
           %{
             metadata: Map.put(blob.metadata || %{}, "__pending_variants__", pending),
             pending_variants: true
           },
-          Scope.to_opts(scope, action: :update_metadata)
+          Scope.to_opts(scope)
         )
     end
   end
@@ -312,7 +347,7 @@ defmodule AshStorage.Pipeline do
     target.attachment_resource
     |> Ash.Query.filter(^filter)
     |> Ash.Query.load(blob: Scope.related(scope, target.blob_resource))
-    |> Ash.read(Scope.to_opts(scope))
+    |> Ash.read(Scope.to_opts(scope, action: :read_attachments))
   end
 
   @doc """
@@ -340,7 +375,7 @@ defmodule AshStorage.Pipeline do
   - `:detach` removes the attachment rows only.
   - `:purge` also destroys each blob's variant rows, then the blob row, and
     returns a deletion per destroyed row. The files are not touched.
-  - `:mark` sets `pending_purge` on each blob instead and enqueues the
+  - `:mark` moves each blob to `:purging` instead and enqueues the
     `:purge_blob` job for it.
   """
   @spec unlink([struct()], :detach | :purge | :mark, Target.t(), Scope.t()) ::
@@ -377,7 +412,7 @@ defmodule AshStorage.Pipeline do
   end
 
   defp unlink_one(attachment, mode, target, scope) do
-    destroy_opts = Scope.to_opts(scope, action: :destroy, return_destroyed?: true)
+    destroy_opts = Scope.to_opts(scope, action: :destroy_attachment, return_destroyed?: true)
 
     with {:ok, destroyed} <- Ash.destroy(attachment, destroy_opts) do
       if mode == :detach do
@@ -413,8 +448,15 @@ defmodule AshStorage.Pipeline do
   end
 
   defp insert_attachment(record, blob, %Target{} = target, %Scope{} = scope) do
-    params = Map.new(Owner.keys(target, record) ++ [blob_id: blob.id])
+    # `single` makes the attachment resource's identity allow one row of a
+    # `has_one_attached` per record and name
+    single = if target.attachment.type == :one, do: true
+    params = Map.new(Owner.keys(target, record) ++ [blob_id: BlobKey.value(blob), single: single])
 
-    Ash.create(target.attachment_resource, params, Scope.to_opts(scope, action: :create))
+    Rows.create_attachment(
+      target.attachment_resource,
+      params,
+      Scope.to_opts(scope)
+    )
   end
 end

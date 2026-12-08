@@ -16,8 +16,6 @@ defmodule AshStorage.StorageKeyValidationTest do
     |> Ash.create!()
   end
 
-  # The generated blob read action requires pagination.
-  defp rows(Blob), do: Ash.read!(Blob, page: [limit: 100]).results
   defp rows(resource), do: Ash.read!(resource)
 
   defp assert_nothing_stored do
@@ -158,18 +156,14 @@ defmodule AshStorage.StorageKeyValidationTest do
       AshStorage.Service.Test.upload(key, "hello", AshStorage.Service.Context.new([]))
 
       blob =
-        Ash.create!(
-          Blob,
-          %{
-            key: key,
-            filename: "hello.txt",
-            content_type: "text/plain",
-            byte_size: 5,
-            checksum: Base.encode64(:crypto.hash(:md5, "hello")),
-            service_name: AshStorage.Service.Test
-          },
-          action: :create
-        )
+        Ash.Seed.seed!(Blob, %{
+          key: key,
+          filename: "hello.txt",
+          content_type: "text/plain",
+          byte_size: 5,
+          checksum: Base.encode64(:crypto.hash(:md5, "hello")),
+          service_name: AshStorage.Service.Test
+        })
 
       {:ok, target} = AshStorage.Pipeline.resolve(Post, :document)
       [variant_def] = target.attachment.variants

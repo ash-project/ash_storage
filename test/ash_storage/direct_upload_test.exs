@@ -25,6 +25,16 @@ defmodule AshStorage.DirectUploadTest do
     end
   end
 
+  # A polymorphic attachment resource for the hosts of this file
+  defmodule Storage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.Test.Blob,
+      hosts: [
+        {"counting_post", AshStorage.DirectUploadTest.CountingPost}
+      ]
+  end
+
   defmodule CountingPost do
     @moduledoc false
     use Ash.Resource,
@@ -39,7 +49,7 @@ defmodule AshStorage.DirectUploadTest do
     storage do
       service({AshStorage.DirectUploadTest.CountingService, []})
       blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.Test.PolymorphicAttachment)
+      attachment_resource(AshStorage.DirectUploadTest.Storage.Attachment)
 
       has_one_attached(:plain)
 

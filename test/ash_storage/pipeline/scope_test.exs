@@ -121,11 +121,11 @@ defmodule AshStorage.Pipeline.ScopeTest do
 
       for extra <- [
             [action: :complete_analysis],
-            [action: :create],
+            [action: :create_blob],
             [action: :create_variant],
-            [action: :destroy, return_destroyed?: true],
+            [action: :destroy_blob, return_destroyed?: true],
             [action: :mark_for_purge, return_record?: true],
-            [action: :update_metadata],
+            [action: :update_blob],
             []
           ] do
         assert Scope.to_opts(scope, extra)[:context] == %{

@@ -19,6 +19,9 @@ end
 
 ## Setup
 
+The [Database](documentation/topics/database.md) guide lists the tables these
+resources make, their deletion rules and the indexes to add.
+
 AshStorage requires three resources: a **blob** resource to store file metadata, an **attachment** resource to link blobs to records, and one or more **host** resources that declare attachments.
 
 ### 1. Blob resource
@@ -81,11 +84,13 @@ attachment do
 end
 ```
 
-For fully polymorphic attachments (using `record_type`/`record_id` string columns instead of foreign keys), omit `belongs_to_resource` entirely:
+For fully polymorphic attachments (using `record_type`/`record_id` string columns instead of foreign keys), list each host with `host` instead of `belongs_to_resource`. The first argument is the value stored in `record_type` for that host's rows; a host that is not listed does not compile:
 
 ```elixir
 attachment do
   blob_resource MyApp.StorageBlob
+  host "post", MyApp.Post
+  host "comment", MyApp.Comment
 end
 ```
 
@@ -118,8 +123,17 @@ by it, whatever its name.
 This automatically adds:
 
 - `has_one :cover_image` / `has_many :documents` relationships to load attachments
-- A `cover_image_url` calculation for each `has_one_attached`
+- A `cover_image_url` calculation for each `has_one_attached`, `documents_urls`
+  for each `has_many_attached`, and one per variant (`cover_image_thumbnail_url`)
+- `attach_cover_image`, `detach_cover_image` and `purge_cover_image` update
+  actions, and `:write_analyzer_attributes` when an analyzer has
+  `write_attributes`
 - A `url` calculation on each attachment record
+
+These names are reserved: a host that declares one of them itself does not
+compile. The blob and attachment resources get the actions the library calls
+itself, such as `:read_blobs` and `:create_attachment`, none of them primary,
+and a primary `:read` when they declare none.
 
 ### Policies and multitenancy
 
@@ -208,8 +222,17 @@ storage do
 end
 ```
 
-File deletion happens outside the database transaction, so a failed file delete won't roll back the record destroy.
+With `dependent: :purge` or `:detach`, the record's attachment rows are removed before the record
+is deleted, in the same transaction. A destroy then works whatever the attachment's foreign key
+to its owner says, and a destroy that fails keeps the rows. With `dependent: false` AshStorage
+does nothing, and that foreign key decides; the [Database](documentation/topics/database.md#deletion-rules)
+guide lists what each rule does, with the other foreign keys between the tables.
+
+File deletion happens outside the database transaction, and only once the destroy succeeded, so a
+failed file delete won't roll back the record destroy.
 Purging also removes the blob's variants, and keeps a blob that another record still references.
+On a data layer without transactions, such as ETS, a destroy that fails after the attachments were
+removed leaves the record without them.
 
 Soft destroy actions (where `action.soft?` is true) skip dependent attachment handling entirely.
 
