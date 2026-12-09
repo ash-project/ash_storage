@@ -1,9 +1,10 @@
 defmodule AshStorage.SignedIdPgTest do
-  # Signing an id for an old blob on Postgres (#110): the blob is stamped
-  # when nothing references it, also inside a transaction the caller opened
+  # Signed blob ids on Postgres (#110): signing stamps an old blob that
+  # nothing references, also inside a transaction the caller opened, and an
+  # attach inside one refuses an id as outside it
   use AshStorage.RepoCase, async: false
 
-  import AshStorage.Test.Helpers, only: [direct_upload!: 3]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 3, signed_id: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Test.{PgBlob, PgPost}
@@ -39,5 +40,36 @@ defmodule AshStorage.SignedIdPgTest do
              end)
 
     assert reload(blob).updated_at == blob.updated_at
+  end
+
+  test "an attach inside a transaction the caller opened refuses an id the same way" do
+    blob = direct_upload!(PgPost, :cover_image, "x")
+    post = Ash.create!(PgPost, %{title: "p"})
+
+    for id <- [to_string(blob.id), signed_id(blob, PgPost, :report)] do
+      # the refusal rolls the caller's transaction back with the changeset
+      assert {:error, %Ash.Changeset{errors: [error]}} =
+               AshStorage.TestRepo.transaction(fn ->
+                 post
+                 |> Ash.Changeset.for_update(:update_cover_image_blob, %{cover_image_blob_id: id})
+                 |> Ash.update()
+               end)
+
+      assert %Ash.Error.Changes.InvalidArgument{
+               field: :cover_image_blob_id,
+               message: "is not a valid signed blob id"
+             } = error
+    end
+
+    {:ok, {:ok, post}} =
+      AshStorage.TestRepo.transaction(fn ->
+        post
+        |> Ash.Changeset.for_update(:update_cover_image_blob, %{
+          cover_image_blob_id: signed_id(blob, PgPost, :cover_image)
+        })
+        |> Ash.update()
+      end)
+
+    assert Ash.load!(post, cover_image: :blob).cover_image.blob.id == blob.id
   end
 end

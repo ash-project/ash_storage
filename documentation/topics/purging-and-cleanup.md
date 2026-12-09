@@ -129,6 +129,15 @@ that follows an upload:
 | S3 direct upload by `POST` form | 1 hour |
 | Azure Blob Storage direct upload | 900 seconds by default, `:direct_upload_expires_in` |
 | Disk direct upload | does not expire (the URL is not signed) |
+| Signed blob id | a day by default, never longer than the grace period |
+
+A signed blob id cannot be issued for longer than the grace period: a
+lifetime over it is refused. When the grace period is lowered, an id signed
+under the longer one is refused if its lifetime, from when it was signed to
+when it expires, is over the new grace period; an id with a shorter lifetime
+stays valid. Signing an id for a blob that no
+attachment row references and whose grace period would end first stamps the
+blob's `updated_at`.
 
 A blob is counted from when it was prepared, and a detached blob from its
 detach. Raise the grace period when clients may attach a blob later than two

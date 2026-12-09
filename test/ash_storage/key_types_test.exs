@@ -6,7 +6,7 @@ defmodule AshStorage.KeyTypesTest do
 
   require Ash.Query
 
-  import AshStorage.Test.Helpers, only: [direct_upload!: 3]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 3, signed_id: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
@@ -324,14 +324,14 @@ defmodule AshStorage.KeyTypesTest do
         assert Ash.load!(post, :docs).docs == []
       end
 
-      test "#{kind}: a direct upload is attached by its key" do
+      test "#{kind}: a direct upload is attached by a signed id for its key" do
         post = Ash.create!(@host, %{})
         blob = direct_upload!(@host, :cover, "direct")
 
         assert {:ok, updated} =
                  post
                  |> Ash.Changeset.for_update(:update_cover_blob, %{
-                   cover_blob_id: to_string(key(blob))
+                   cover_blob_id: signed_id(blob, @host, :cover)
                  })
                  |> Ash.update()
 

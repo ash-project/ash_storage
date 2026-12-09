@@ -78,11 +78,22 @@ defmodule AshStorage.Operations do
   end
 
   @doc """
-  Prepare a direct upload: create a blob record and return a signed upload target.
+  Prepare a direct upload: create a blob record and return a signed upload
+  target and a signed blob id.
 
   The returned target is service-specific, such as an S3 presigned URL/form or an
   Azure Blob SAS URL. This stays as a standalone function since no parent record
   is involved yet.
+
+  The result also has `:signed_blob_id`, the id the client sends to the
+  host's action that attaches it with `AshStorage.Changes.Builtins.attach_blob/2`
+  once the file is uploaded. It is signed for `resource` and
+  `attachment_name` as `sign_blob_id/4` signs one, and needs the blob
+  resource's `signing_secret`. An `:expires_in` longer than the blob
+  resource's grace period is refused with
+  `{:error, {:expires_in_exceeds_grace_period, max_seconds}}`, and
+  `bind_actor?: true` without an actor that has an identity with
+  `{:error, :actor_not_bindable}`; in both cases no blob is created.
 
   The blob's key follows the attachment's `path`, called with a `nil` changeset.
   When the key breaks the rules in `AshStorage.Key`, the result is
@@ -105,6 +116,11 @@ defmodule AshStorage.Operations do
     refused with `{:error, :checksum_unverifiable}` and no blob is created:
     the attach confirms the upload against the MD5 the service reports.
   - `:metadata` - additional metadata map
+  - `:expires_in` - seconds the signed blob id is valid, a positive integer
+    (default: a day, or the blob resource's grace period when that is shorter)
+  - `:bind_actor?` - bind the signed blob id to the actor, which the attach
+    must then have: a record of an Ash resource whose primary key has no
+    `nil` or empty part, a non-empty string or an integer (default: `false`)
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
   - `:authorize?` - whether to run authorization
@@ -113,10 +129,13 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   def prepare_direct_upload(resource, attachment_name, opts \\ []) do
+    {sign_opts, opts} = Keyword.split(opts, [:expires_in, :bind_actor?])
     scope = Scope.from_opts(opts)
 
     with {:ok, target} <- resolve_for_direct_upload(resource, attachment_name),
-         {:ok, {service_mod, ctx}} <- Target.service_context(target, scope) do
+         {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
+         # Everything that refuses the id is checked before the row exists
+         {:ok, plan} <- SignedId.check(target, scope, sign_opts) do
       arg_opts = Keyword.take(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])
 
       filename = Keyword.fetch!(arg_opts, :filename)
@@ -148,7 +167,8 @@ defmodule AshStorage.Operations do
              ) do
         case service_mod.direct_upload(key, ctx) do
           {:ok, upload_info} ->
-            {:ok, Map.put(upload_info, :blob, blob)}
+            {:ok, signed_id, _expires_at} = SignedId.sign(blob, target, scope, plan)
+            {:ok, upload_info |> Map.put(:blob, blob) |> Map.put(:signed_blob_id, signed_id)}
 
           # nothing will be uploaded for the row
           {:error, _} = error ->

@@ -74,7 +74,9 @@ defmodule AshStorage.ServiceConfigChangeTest do
     )
 
     post
-    |> Ash.Changeset.for_update(:attach_avatar_blob, %{avatar_blob_id: new_blob.id})
+    |> Ash.Changeset.for_update(:attach_avatar_blob, %{
+      avatar_blob_id: AshStorage.Test.Helpers.signed_id(new_blob, ConfigurablePost, :avatar)
+    })
     |> Ash.update!()
 
     refute File.exists?(Path.join(@old_root, blob.key))

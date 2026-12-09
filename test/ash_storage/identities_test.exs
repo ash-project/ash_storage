@@ -203,6 +203,7 @@ defmodule AshStorage.IdentitiesTest do
       end
 
       blob do
+        signing_secret "ash-storage-test-signing-secret-0123456789"
       end
 
       identities do

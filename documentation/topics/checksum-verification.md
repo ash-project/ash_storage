@@ -35,8 +35,8 @@ caller-provided expected `:checksum` (or none), stored tagged: a bare base64
 MD5 is taken as `"md5:<base64>"`. A declared `"sha256:<base64>"` is refused
 there with `{:error, :checksum_unverifiable}`, before the client uploads,
 since the attach could not confirm it. The
-client uploads to the signed URL, then includes the `blob_id` in a normal
-create/update action. `AshStorage.Changes.AttachBlob` performs an
+client uploads to the signed URL, then includes the signed blob id in a
+normal create/update action. `AshStorage.Changes.AttachBlob` performs an
 auto-confirm step before linking:
 
 1. Calls `Service.head(key, ctx)` to read integrity metadata without

@@ -1,7 +1,7 @@
 defmodule AshStorage.ChecksumVerificationTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [tmp_path: 1]
+  import AshStorage.Test.Helpers, only: [signed_id: 3, tmp_path: 1]
 
   alias AshStorage.Service.Context
   alias AshStorage.Test.ChecksumVerifyingPost
@@ -87,7 +87,9 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert {:ok, _post} =
                post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
+               })
                |> Ash.update()
     end
 
@@ -108,7 +110,9 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert {:error, error} =
                post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
+               })
                |> Ash.update()
 
       assert Exception.message(error) =~ "checksum_mismatch"
@@ -133,7 +137,9 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert {:ok, _post} =
                post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
+               })
                |> Ash.update()
 
       reloaded = Ash.get!(AshStorage.Test.Blob, blob.id)
@@ -158,7 +164,9 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert {:ok, _post} =
                post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
+               })
                |> Ash.update()
     end
 
@@ -177,7 +185,9 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert {:ok, _post} =
                post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
+               })
                |> Ash.update()
     end
 
@@ -197,7 +207,9 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert {:error, error} =
                post
-               |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
+               })
                |> Ash.update()
 
       assert Exception.message(error) =~ "checksum_unverifiable"

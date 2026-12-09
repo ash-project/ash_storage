@@ -125,7 +125,7 @@ defmodule AshStorage.BlobLockPgTest do
       send(pid, :go)
       assert {:ok, _} = Task.await(held)
       assert {:error, error} = Task.await(attach)
-      assert Exception.message(error) =~ "blob_not_found"
+      assert Exception.message(error) =~ "is not a valid signed blob id"
 
       # the blob is not kept, and no row references it
       assert {state, []} = blob_rows(blob)
@@ -142,7 +142,9 @@ defmodule AshStorage.BlobLockPgTest do
 
   defp attach_blob(post, blob) do
     post
-    |> Ash.Changeset.for_update(:update_cover_image_blob, %{cover_image_blob_id: blob.id})
+    |> Ash.Changeset.for_update(:update_cover_image_blob, %{
+      cover_image_blob_id: AshStorage.Test.Helpers.signed_id(blob, post.__struct__, :cover_image)
+    })
     |> Ash.update()
   end
 

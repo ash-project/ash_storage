@@ -39,10 +39,21 @@ defmodule AshStorage.Test.Helpers do
     blob
   end
 
-  @doc "Runs `record`'s `update_<name>_blob` action with `blob`'s id."
+  @doc """
+  A signed blob id for `blob`, for `resource`'s attachment `name`, from
+  `Operations.sign_blob_id/4` with `opts`.
+  """
+  def signed_id(blob, resource, name, opts \\ []) do
+    {:ok, signed_id} = Operations.sign_blob_id(blob, resource, name, opts)
+    signed_id
+  end
+
+  @doc "Runs `record`'s `update_<name>_blob` action with a signed id for `blob`."
   def update_with_blob(record, name, blob, opts \\ []) do
+    id = signed_id(blob, record.__struct__, name, Keyword.take(opts, [:tenant]))
+
     record
-    |> Ash.Changeset.for_update(:"update_#{name}_blob", %{:"#{name}_blob_id" => blob.id}, opts)
+    |> Ash.Changeset.for_update(:"update_#{name}_blob", %{:"#{name}_blob_id" => id}, opts)
     |> Ash.update()
   end
 

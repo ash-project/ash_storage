@@ -332,7 +332,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       )
 
       # Step 1: Prepare direct upload — creates blob, gets presigned URL
-      {:ok, %{blob: blob, url: upload_url, method: :put}} =
+      {:ok, %{blob: blob, signed_blob_id: signed_id, url: upload_url, method: :put}} =
         AshStorage.Operations.prepare_direct_upload(
           AshStorage.Test.ConfigurablePost,
           :avatar,
@@ -357,7 +357,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
       post =
         post
-        |> Ash.Changeset.for_update(:attach_avatar_blob, %{avatar_blob_id: blob.id})
+        |> Ash.Changeset.for_update(:attach_avatar_blob, %{avatar_blob_id: signed_id})
         |> Ash.update!()
 
       # Verify file is actually in S3

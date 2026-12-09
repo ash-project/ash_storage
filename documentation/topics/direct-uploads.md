@@ -5,9 +5,9 @@ Direct uploads let clients upload files straight to your storage backend (S3, Mi
 The flow has two steps:
 
 1. **Prepare** — your server creates a blob record and returns a signed upload target
-   (for example, an S3 presigned URL or an Azure SAS URL)
-2. **Attach** — the client uploads to that signed target, then includes the `blob_id`
-   in a normal create/update action
+   (for example, an S3 presigned URL or an Azure SAS URL) and a signed blob id
+2. **Attach** — the client uploads to that signed target, then includes the signed
+   blob id in a normal create/update action
 
 ## Setup
 
@@ -46,6 +46,29 @@ storage do
 end
 ```
 
+The blob resource signs the blob ids it hands out with its `signing_secret`.
+Read it from your configuration with a function or an `{module, function, args}`
+tuple, so that it does not end up in the compiled module:
+
+```elixir
+defmodule MyApp.StorageBlob do
+  use Ash.Resource,
+    domain: MyApp.Storage,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage.BlobResource]
+
+  blob do
+    signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+  end
+
+  # ...
+end
+```
+
+Use at least 32 random bytes, for example from
+`:crypto.strong_rand_bytes(32) |> Base.url_encode64()`. A list of secrets
+signs with the first and verifies with all of them, for rotating the secret.
+
 Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/2` includes that header in the returned upload info.
 
 Azure terminology note: Azure SAS URLs can be handed to clients for a specific blob,
@@ -64,28 +87,32 @@ Azure-specific checklist:
 
 Add an `attach_blob/2` change to your create or update actions. The function is imported into
 every resource that uses the `AshStorage` extension; the argument defaults to the attachment's
-name, so pass `argument:` when the blob id has its own:
+name, so pass `argument:` when the signed blob id has its own. A signed blob id is a
+string:
 
 ```elixir
 actions do
   create :create do
     accept [:title]
-    argument :cover_image_blob_id, :uuid, allow_nil?: true
+    argument :cover_image_signed_id, :string, allow_nil?: true
 
-    change attach_blob(:cover_image, argument: :cover_image_blob_id)
+    change attach_blob(:cover_image, argument: :cover_image_signed_id)
   end
 
   update :update do
     accept [:title]
     require_atomic? false
-    argument :cover_image_blob_id, :uuid, allow_nil?: true
+    argument :cover_image_signed_id, :string, allow_nil?: true
 
-    change attach_blob(:cover_image, argument: :cover_image_blob_id)
+    change attach_blob(:cover_image, argument: :cover_image_signed_id)
   end
 end
 ```
 
-When `cover_image_blob_id` is `nil`, the change is skipped. For `has_one_attached`, an existing attachment is replaced (old file purged). For `has_many_attached`, it appends.
+A signed blob id is a bearer token while it is valid, so consider declaring the
+argument with `sensitive?: true` and filtering it from your request logs.
+
+When `cover_image_signed_id` is `nil`, the change is skipped. For `has_one_attached`, an existing attachment is replaced (old file purged). For `has_many_attached`, it appends.
 
 ## Step 1: Prepare the upload
 
@@ -96,7 +123,7 @@ example with `Ash.can?/3` against the action that will attach the blob. See
 [Authorization and multitenancy](authorization.md#direct-uploads).
 
 ```elixir
-{:ok, %{blob: blob, url: url, method: method}} =
+{:ok, %{signed_blob_id: signed_blob_id, url: url, method: method}} =
   AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
     filename: "photo.jpg",
     content_type: "image/jpeg",
@@ -106,6 +133,9 @@ example with `Ash.can?/3` against the action that will attach the blob. See
 
 The returned map contains:
 
+- `:signed_blob_id` — the id the client sends to the action that attaches the
+  blob, signed for `MyApp.Post`'s `:cover_image`; see
+  [Signed blob ids](#signed-blob-ids)
 - `:blob` — the created blob record (not yet attached to anything)
 - `:url` — the signed URL to upload to (an S3 presigned URL or Azure SAS URL)
 - `:method` — `:put` or `:post` depending on configuration
@@ -119,8 +149,8 @@ its error and removes the blob record again.
 A blob that is never attached, because the client gave up or its attach
 failed, stays until `AshStorage.Operations.sweep/2` purges it, once the blob
 resource's grace period (48 hours by default) has passed. The grace period
-has to outlast the signed URL and the attach that follows it; see
-[Purging and cleanup](purging-and-cleanup.md).
+has to outlast the signed URL and the attach that follows it, and no signed
+blob id lives longer; see [Purging and cleanup](purging-and-cleanup.md).
 
 ### Presigned PUT vs POST
 
@@ -136,7 +166,7 @@ The JS example below is for presigned PUT. For presigned POST, build a `FormData
 
 ## Step 2: Client uploads and attaches
 
-Send the signed URL and blob ID to your client. The client uploads directly to storage, then includes the blob ID in a normal create or update:
+Send the signed URL and the signed blob id to your client. The client uploads directly to storage, then includes the signed blob id in a normal create or update:
 
 ```javascript
 // 1. Upload directly to storage
@@ -154,24 +184,86 @@ await fetch("/api/posts", {
   method: "POST",
   body: JSON.stringify({
     title: "My Post",
-    cover_image_blob_id: blobId
+    cover_image_signed_id: prepareResponse.signed_blob_id
   })
 });
 ```
 
 No separate confirm step — the blob is attached as part of the normal action.
 
-Before the record is written, the action reads the blob and asks the service
-whether the upload arrived intact (with `head/2`, for services that have it). An
-unknown blob id, a checksum that does not match, a variant blob or a blob marked
-for purge fails the action before anything is saved. Sending back the blob the
-record already has, as a form that re-submits its current value does, changes
-nothing and asks the service nothing.
+Before the record is written, the action verifies the signed blob id, reads the
+blob and asks the service whether the upload arrived intact (with `head/2`, for
+services that have it). An id that is not valid here, a checksum that does not
+match, a variant blob or a blob marked for purge fails the action before
+anything is saved. Sending back the blob the record already has, as a form that
+re-submits its current value does, changes nothing and asks the service
+nothing.
 
 This happens before the action's transaction, as the upload of a file argument
 does. When the action fails after it, the blob keeps what was confirmed,
 analyzed and generated and stays unattached: the client can send the same
-blob id again.
+signed blob id again while it is valid.
+
+## Signed blob ids
+
+A signed blob id is an `AshStorage.Token` of the purpose `attach_blob`, signed
+with the blob resource's `signing_secret`. It names:
+
+- the blob;
+- the host resource, by its module name, and the attachment;
+- the tenant of the call that signed it, when there is one;
+- with `bind_actor?: true`, the actor of that call.
+
+An actor can be bound when it is a record of an Ash resource whose primary key
+has no `nil` or empty part, a non-empty string, or an integer; for any other,
+`bind_actor?: true` is refused with `{:error, :actor_not_bindable}`.
+
+An action with `attach_blob/2` takes an id signed for its resource and the
+attachment the change names, in the same tenant, and for an id bound to an actor,
+with that actor. It does not take a blob's key: a key in the argument is refused
+like any id that is not valid here.
+
+The id is not encrypted. Its claims, the blob's key among them, can be read by
+whoever holds it; the key in it authorizes nothing. The id names a kind of
+record, not a record, and can be used more than once while it is valid: whoever
+holds it can attach the blob to every record of the host they may update, and
+a record that attached it keeps the file after the record it was uploaded for
+lets go of it. Hand an id only to whoever may do that. Renaming the host module
+refuses the ids that are out; their holders prepare the upload again.
+
+An id is valid for a day by default, or for the blob resource's grace period
+when that is shorter. `:expires_in` sets another lifetime, up to the grace
+period: no id outlives the time the sweep keeps an unattached blob.
+
+`AshStorage.Operations.sign_blob_id/4` signs an id for a blob that exists, for
+attaching it to a second record, or for a form that posts the current value
+back:
+
+```elixir
+{:ok, signed_id} =
+  AshStorage.Operations.sign_blob_id(post.cover_image.blob, MyApp.Post, :cover_image,
+    actor: current_user,
+    bind_actor?: true
+  )
+```
+
+Signing an id for a blob that no attachment row references, and whose grace
+period would end before the id, restarts the blob's grace period, as a detach
+does. The function authorizes nobody: the code that calls it decides who gets
+the id.
+
+The action refuses an id with an `Ash.Error.Changes.InvalidArgument` on its
+argument:
+
+- "is an expired signed blob id" — the id was valid here, but its time is
+  up. Prepare the upload again, or sign a new id.
+- "is not a valid signed blob id" — anything else: not an id, signed with
+  another secret, for another resource, attachment, tenant or actor, or naming
+  a blob that does not exist, is a variant or is marked for purge. The error
+  does not tell which; the reason is logged at the `:debug` level.
+
+A blob resource without a `signing_secret` raises when an id is signed or
+verified: that is a mistake in the application, not in the request.
 
 ## Analyzers and variants
 
@@ -219,13 +311,13 @@ defmodule MyAppWeb.PostLive.Upload do
        url: info.url,
        method: info.method,
        headers: Map.get(info, :headers, %{}),
-       blob_id: info.blob.id
+       signed_blob_id: info.signed_blob_id
      }, socket}
   end
 
-  def handle_event("create_post", %{"title" => title, "blob_id" => blob_id}, socket) do
+  def handle_event("create_post", %{"title" => title, "signed_blob_id" => signed_id}, socket) do
     MyApp.Post
-    |> Ash.Changeset.for_create(:create, %{title: title, cover_image_blob_id: blob_id})
+    |> Ash.Changeset.for_create(:create, %{title: title, cover_image_signed_id: signed_id})
     |> Ash.create!()
 
     {:noreply, push_navigate(socket, to: ~p"/posts")}
@@ -235,14 +327,14 @@ end
 
 ## `has_many_attached`
 
-Direct uploads work the same way with `has_many_attached`. Each action call with a blob ID appends a new attachment:
+Direct uploads work the same way with `has_many_attached`. Each action call with a signed blob id appends a new attachment; an action attaches one id at a time:
 
 ```elixir
 update :add_document do
   require_atomic? false
-  argument :document_blob_id, :uuid, allow_nil?: true
+  argument :document_signed_id, :string, allow_nil?: true
 
-  change attach_blob(:documents, argument: :document_blob_id)
+  change attach_blob(:documents, argument: :document_signed_id)
 end
 ```
 
@@ -257,6 +349,8 @@ end
 | `:byte_size` | no | `0` | Expected file size in bytes |
 | `:checksum` | no | none | Expected checksum: a base64 MD5, bare or `"md5:<base64>"` |
 | `:metadata` | no | `%{}` | Custom metadata to store on the blob |
+| `:expires_in` | no | a day, or the grace period when shorter | Seconds the signed blob id is valid, up to the grace period |
+| `:bind_actor?` | no | `false` | Bind the signed blob id to the actor: a record whose primary key has no `nil` or empty part, a non-empty string or an integer |
 | `:actor` | no | `nil` | The actor performing the operation |
 | `:tenant` | no | `nil` | The tenant |
 
@@ -284,9 +378,9 @@ defmodule MyApp.Post do
   actions do
     create :create do
       accept [:title]
-      argument :cover_image_blob_id, :uuid, allow_nil?: true
+      argument :cover_image_signed_id, :string, allow_nil?: true
 
-      change attach_blob(:cover_image, argument: :cover_image_blob_id)
+      change attach_blob(:cover_image, argument: :cover_image_signed_id)
     end
 
     action :prepare_cover_image_upload, :map do
@@ -301,10 +395,10 @@ defmodule MyApp.Post do
           byte_size: input.arguments.byte_size
         )
         |> case do
-          {:ok, %{blob: blob, url: url, method: method} = info} ->
+          {:ok, %{signed_blob_id: signed_blob_id, url: url, method: method} = info} ->
             {:ok,
              %{
-               blob_id: blob.id,
+               signed_blob_id: signed_blob_id,
                url: url,
                method: to_string(method),
                headers: Map.get(info, :headers, %{})
@@ -332,13 +426,13 @@ end
 
 The client flow:
 
-1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"blob_id": "...", "url": "https://...", "method": "PUT", "headers": {}}`
+1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"signed_blob_id": "...", "url": "https://...", "method": "PUT", "headers": {}}`
 2. `PUT` the file directly to the signed storage URL with any returned headers
-3. `POST /posts` with `{"title": "My Post", "cover_image_blob_id": "..."}` — creates the post with the image attached
+3. `POST /posts` with `{"title": "My Post", "cover_image_signed_id": "..."}` — creates the post with the image attached
 
 ## AshGraphql
 
-Same approach — the create mutation already accepts `cover_image_blob_id`, and a generic action mutation handles prepare:
+Same approach — the create mutation already accepts `cover_image_signed_id`, and a generic action mutation handles prepare:
 
 ```elixir
 defmodule MyApp.Post do
@@ -373,7 +467,7 @@ mutation {
     contentType: "image/jpeg"
   }) {
     result {
-      blobId
+      signedBlobId
       url
       method
       headers
@@ -387,7 +481,7 @@ mutation {
 mutation {
   createPost(input: {
     title: "My Post"
-    coverImageBlobId: "blob-uuid"
+    coverImageSignedId: "v1.eyJ..."
   }) {
     result {
       id

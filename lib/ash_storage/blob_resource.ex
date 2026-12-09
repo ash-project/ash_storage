@@ -176,7 +176,8 @@ defmodule AshStorage.BlobResource do
         How long a blob that no attachment row references is kept, counted
         from its `updated_at`, before `AshStorage.Operations.sweep/2` and the
         `:sweep_blob` action purge it. It has to outlast the upload URLs a
-        direct upload hands out and the attach that follows them.
+        direct upload hands out and the attach that follows them. It is also
+        the longest a signed blob id can be valid.
         """
       ],
       signing_secret: [

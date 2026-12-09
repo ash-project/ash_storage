@@ -495,7 +495,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       )
 
       # Step 1: Prepare direct upload — creates blob, gets SAS URL and headers.
-      {:ok, %{blob: blob, url: upload_url, method: :put, headers: headers}} =
+      {:ok,
+       %{blob: blob, signed_blob_id: signed_id, url: upload_url, method: :put, headers: headers}} =
         AshStorage.Operations.prepare_direct_upload(
           AshStorage.Test.ConfigurablePost,
           :avatar,
@@ -523,7 +524,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
       post =
         post
-        |> Ash.Changeset.for_update(:attach_avatar_blob, %{avatar_blob_id: blob.id})
+        |> Ash.Changeset.for_update(:attach_avatar_blob, %{avatar_blob_id: signed_id})
         |> Ash.update!()
 
       # Verify file is actually in Azure Blob Storage.

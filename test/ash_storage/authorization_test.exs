@@ -1,7 +1,7 @@
 defmodule AshStorage.AuthorizationTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [plug_upload: 2]
+  import AshStorage.Test.Helpers, only: [plug_upload: 2, signed_id: 4]
 
   require Ash.Query
 
@@ -556,8 +556,13 @@ defmodule AshStorage.AuthorizationTest do
       {:ok, %{blob: shared}} =
         Operations.attach(ctx.hers, :cover, "shared", filename: "s.bin", actor: ctx.alice)
 
+      # the id is signed for him: attaching by a known id was #67
       ctx.his
-      |> Ash.Changeset.for_update(:update_cover_blob, %{cover_blob_id: shared.id}, actor: ctx.bob)
+      |> Ash.Changeset.for_update(
+        :update_cover_blob,
+        %{cover_blob_id: signed_id(shared, OwnedPost, :cover, actor: ctx.bob)},
+        actor: ctx.bob
+      )
       |> Ash.update!()
 
       assert {:ok, [_]} = Operations.purge(ctx.hers, :cover, actor: ctx.alice)
@@ -571,8 +576,13 @@ defmodule AshStorage.AuthorizationTest do
       {:ok, %{blob: shared}} =
         Operations.attach(ctx.hers, :cover, "shared", filename: "s.bin", actor: ctx.alice)
 
+      # the id is signed for him: attaching by a known id was #67
       ctx.his
-      |> Ash.Changeset.for_update(:update_cover_blob, %{cover_blob_id: shared.id}, actor: ctx.bob)
+      |> Ash.Changeset.for_update(
+        :update_cover_blob,
+        %{cover_blob_id: signed_id(shared, OwnedPost, :cover, actor: ctx.bob)},
+        actor: ctx.bob
+      )
       |> Ash.update!()
 
       assert {:ok, _} =

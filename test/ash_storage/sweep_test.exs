@@ -5,7 +5,7 @@ defmodule AshStorage.SweepTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureLog
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4, signed_id: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Context
@@ -142,7 +142,9 @@ defmodule AshStorage.SweepTest do
 
       assert {:error, _} =
                post!()
-               |> Ash.Changeset.for_update(:set_cover_blob, %{cover_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:set_cover_blob, %{
+                 cover_blob_id: signed_id(blob, Post, :cover)
+               })
                |> Ash.Changeset.before_action(&Ash.Changeset.add_error(&1, "a later hook failed"))
                |> Ash.update()
 

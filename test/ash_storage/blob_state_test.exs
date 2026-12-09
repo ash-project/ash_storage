@@ -3,7 +3,7 @@ defmodule AshStorage.BlobStateTest do
   # attachment rows
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4, signed_id: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Pipeline.{Purge, Scope}
@@ -16,7 +16,9 @@ defmodule AshStorage.BlobStateTest do
   # a direct upload attached through the host's `:attach_blob` action
   defp adopt(post, blob) do
     post
-    |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: blob.id})
+    |> Ash.Changeset.for_update(:attach_blob, %{
+      cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
+    })
     |> Ash.update()
   end
 

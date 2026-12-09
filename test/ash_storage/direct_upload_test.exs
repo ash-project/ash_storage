@@ -1,7 +1,7 @@
 defmodule AshStorage.DirectUploadTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4, signed_id: 3, signed_id: 4]
 
   require Ash.Query
 
@@ -82,7 +82,9 @@ defmodule AshStorage.DirectUploadTest do
 
   defp attach_counting(post, name, blob) do
     post
-    |> Ash.Changeset.for_update(:"attach_#{name}_blob", %{blob_id: blob.id})
+    |> Ash.Changeset.for_update(:"attach_#{name}_blob", %{
+      blob_id: signed_id(blob, CountingPost, name)
+    })
     |> Ash.update()
   end
 
@@ -142,7 +144,7 @@ defmodule AshStorage.DirectUploadTest do
     test "re-attaching an already attached has_many blob is a no-op" do
       post = create_post!()
 
-      {:ok, %{blob: blob}} =
+      {:ok, %{blob: blob, signed_blob_id: signed_id}} =
         Operations.prepare_direct_upload(AshStorage.Test.Post, :documents,
           filename: "doc.pdf",
           byte_size: 100
@@ -152,7 +154,7 @@ defmodule AshStorage.DirectUploadTest do
 
       for _ <- 1..2 do
         post
-        |> Ash.Changeset.for_update(:attach_document_blob, %{document_blob_id: blob.id})
+        |> Ash.Changeset.for_update(:attach_document_blob, %{document_blob_id: signed_id})
         |> Ash.update!()
       end
 
@@ -163,11 +165,20 @@ defmodule AshStorage.DirectUploadTest do
 
     test "returns error for nonexistent blob" do
       post = create_post!()
+      blob = direct_upload!(AshStorage.Test.Post, :cover_image, "gone", [])
+      signed_id = signed_id(blob, AshStorage.Test.Post, :cover_image)
+      Ash.destroy!(blob, action: :destroy_blob)
 
-      assert_raise Ash.Error.Unknown, fn ->
-        post
-        |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: Ash.UUID.generate()})
-        |> Ash.update!()
+      for id <- [signed_id, Ash.UUID.generate()] do
+        assert {:error, %Ash.Error.Invalid{errors: [error]}} =
+                 post
+                 |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: id})
+                 |> Ash.update()
+
+        assert %Ash.Error.Changes.InvalidArgument{
+                 field: :cover_image_blob_id,
+                 message: "is not a valid signed blob id"
+               } = error
       end
     end
   end
@@ -218,9 +229,10 @@ defmodule AshStorage.DirectUploadTest do
   describe "AttachBlob on an upsert" do
     test "re-sending the blob the record already has does not derive it again" do
       blob = direct_upload!(AshStorage.Test.Matrix.Plain.Post, :doc, "shout", filename: "f.txt")
+      signed_id = signed_id(blob, AshStorage.Test.Matrix.Plain.Post, :doc)
 
       for _ <- 1..2 do
-        Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "resent", doc_blob_id: blob.id},
+        Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "resent", doc_blob_id: signed_id},
           action: :upsert_with_doc_blob
         )
       end
@@ -231,19 +243,362 @@ defmodule AshStorage.DirectUploadTest do
 
   describe "AttachBlob refuses blobs that cannot be attached" do
     test "an unknown blob id fails a create before the record is written" do
-      assert {:error, _} =
-               AshStorage.Test.Post
-               |> Ash.Changeset.for_create(:create_with_blob, %{
-                 title: "never written",
-                 cover_image_blob_id: Ash.UUID.generate()
-               })
-               |> Ash.create()
+      blob = direct_upload!(AshStorage.Test.Post, :cover_image, "gone", [])
+      signed_id = signed_id(blob, AshStorage.Test.Post, :cover_image)
+      Ash.destroy!(blob, action: :destroy_blob)
+
+      for id <- [signed_id, Ash.UUID.generate()] do
+        assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.InvalidArgument{}]}} =
+                 AshStorage.Test.Post
+                 |> Ash.Changeset.for_create(:create_with_blob, %{
+                   title: "never written",
+                   cover_image_blob_id: id
+                 })
+                 |> Ash.create()
+      end
 
       assert [] =
                AshStorage.Test.Post
                |> Ash.Query.filter(title == "never written")
                |> Ash.read!()
     end
+  end
+
+  # Signed blob ids (#110): every id that cannot be used here gets one error,
+  # without a read of the service, and nothing is written
+  describe "AttachBlob takes a signed blob id" do
+    setup do
+      %{post: Ash.create!(CountingPost, %{})}
+    end
+
+    defp refused(post, name, id, opts \\ []) do
+      result =
+        post
+        |> Ash.Changeset.for_update(:"attach_#{name}_blob", %{blob_id: id}, opts)
+        |> Ash.update()
+
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.InvalidArgument{} = error]}} =
+               result
+
+      assert error.field == :blob_id
+      refute_received {:head, _}
+      refute_received {:download, _}
+      assert Ash.load!(post, :plain).plain == nil
+      error.message
+    end
+
+    test "refuses every id it cannot use with the same error", %{post: post} do
+      blob = direct_upload!(CountingPost, :plain, "x", [])
+      valid = signed_id(blob, CountingPost, :plain)
+      [version, payload, signature] = String.split(valid, ".")
+
+      tampered =
+        [
+          version,
+          payload,
+          String.replace(signature, ~r/^./, fn c -> if c == "A", do: "B", else: "A" end)
+        ]
+        |> Enum.join(".")
+
+      source = direct_upload!(AshStorage.Test.Post, :cover_image, "shout", [])
+
+      variant =
+        Ash.Seed.seed!(AshStorage.Test.Blob, %{
+          key: "variant-#{System.unique_integer([:positive])}",
+          filename: "v.txt",
+          service_name: CountingService,
+          state: :stored,
+          variant_of_blob_id: source.id,
+          variant_name: "v",
+          variant_digest: "d"
+        })
+
+      marked = direct_upload!(CountingPost, :plain, "marked", [])
+      marked_id = signed_id(marked, CountingPost, :plain)
+      Ash.Seed.update!(marked, %{state: :purging})
+
+      destroyed = direct_upload!(CountingPost, :plain, "gone", [])
+      destroyed_id = signed_id(destroyed, CountingPost, :plain)
+      Ash.destroy!(destroyed, action: :destroy_blob)
+
+      ids = [
+        raw_key: to_string(blob.id),
+        tampered: tampered,
+        another_attachment: signed_id(blob, CountingPost, :analyzed),
+        another_host: signed_id(blob, AshStorage.Test.Matrix.Plain.Post, :plain),
+        another_tenant: signed_id(blob, CountingPost, :plain, tenant: "other"),
+        another_actor: signed_id(blob, CountingPost, :plain, actor: "alice", bind_actor?: true),
+        variant: resign(valid, variant.id),
+        purging: marked_id,
+        destroyed: destroyed_id
+      ]
+
+      flush_reads()
+
+      for {name, id} <- ids do
+        assert refused(post, :plain, id, actor: "bob") == "is not a valid signed blob id",
+               inspect(name)
+      end
+    end
+
+    test "reads no blob before the id is verified", %{post: post} do
+      blob = direct_upload!(CountingPost, :plain, "x", [])
+      flush_reads()
+
+      id = signed_id(blob, CountingPost, :plain)
+      [version, payload, signature] = String.split(id, ".")
+
+      # a raw key, an id whose payload names the blob under a forged
+      # signature, and an id signed for another attachment
+      for refused_id <- [
+            to_string(blob.id),
+            Enum.join([version, payload, String.reverse(signature)], "."),
+            signed_id(blob, CountingPost, :images_only)
+          ] do
+        refused(post, :plain, refused_id, tracer: Ash.Tracer.Simple)
+        names = span_names(Ash.Tracer.Simple.gather_spans())
+        assert names =~ "attach_plain_blob"
+        refute names =~ "read_blobs", refused_id
+      end
+
+      post
+      |> Ash.Changeset.for_update(:attach_plain_blob, %{blob_id: id}, tracer: Ash.Tracer.Simple)
+      |> Ash.update!()
+
+      assert span_names(Ash.Tracer.Simple.gather_spans()) =~ "read_blobs"
+    end
+
+    test "refuses an expired id with its own message", %{post: post} do
+      blob = direct_upload!(CountingPost, :plain, "x", [])
+
+      expired =
+        resign(signed_id(blob, CountingPost, :plain), blob.id,
+          issued_at: now() - 120,
+          expires_in: 60
+        )
+
+      flush_reads()
+
+      assert refused(post, :plain, expired) == "is an expired signed blob id"
+    end
+
+    test "logs why it refused an id, without the id", %{post: post} do
+      blob = direct_upload!(CountingPost, :plain, "x", [])
+      id = signed_id(blob, CountingPost, :analyzed)
+      Logger.put_module_level(AshStorage.Pipeline.SignedId, :debug)
+      on_exit(fn -> Logger.delete_module_level(AshStorage.Pipeline.SignedId) end)
+
+      log = ExUnit.CaptureLog.capture_log([level: :debug], fn -> refused(post, :plain, id) end)
+
+      assert log =~ "it was signed for another attachment"
+      refute log =~ id |> String.split(".") |> Enum.at(1)
+    end
+
+    test "attaches one id to several records of the host, also on a create" do
+      blob = direct_upload!(AshStorage.Test.Post, :cover_image, "shared", [])
+      id = signed_id(blob, AshStorage.Test.Post, :cover_image)
+
+      for title <- ["one", "two"] do
+        post = create_post!(title)
+
+        post
+        |> Ash.Changeset.for_update(:attach_blob, %{cover_image_blob_id: id})
+        |> Ash.update!()
+
+        assert Ash.load!(post, cover_image: :blob).cover_image.blob.id == blob.id
+      end
+
+      created =
+        AshStorage.Test.Post
+        |> Ash.Changeset.for_create(:create_with_blob, %{title: "three", cover_image_blob_id: id})
+        |> Ash.create!()
+
+      assert Ash.load!(created, cover_image: :blob).cover_image.blob.id == blob.id
+    end
+
+    test "needs the actor an id is bound to", %{post: post} do
+      blob = direct_upload!(CountingPost, :plain, "x", [])
+      id = signed_id(blob, CountingPost, :plain, actor: "alice", bind_actor?: true)
+      flush_reads()
+
+      assert refused(post, :plain, id, actor: "bob") == "is not a valid signed blob id"
+      assert refused(post, :plain, id) == "is not a valid signed blob id"
+
+      assert {:ok, post} =
+               post
+               |> Ash.Changeset.for_update(:attach_plain_blob, %{blob_id: id}, actor: "alice")
+               |> Ash.update()
+
+      assert post.__metadata__[:plain_blob].id == blob.id
+    end
+  end
+
+  describe "a blob resource without a signing_secret" do
+    setup do
+      module = no_secret_post()
+      %{module: module, post: Ash.create!(module, %{})}
+    end
+
+    test "attaches nothing for a nil argument", %{module: module, post: post} do
+      assert {:ok, _} =
+               post
+               |> Ash.Changeset.for_update(:attach_cover_blob, %{blob_id: nil})
+               |> Ash.update()
+
+      assert Ash.load!(post, :cover).cover == nil
+      assert module
+    end
+
+    test "raises for an id, naming the blob resource", %{post: post} do
+      error =
+        assert_raise Ash.Error.Unknown, fn ->
+          post
+          |> Ash.Changeset.for_update(:attach_cover_blob, %{blob_id: "v1.e30.x"})
+          |> Ash.update()
+        end
+
+      assert Exception.message(error) =~ "AshStorage.DirectUploadTest.NoSecret.Blob"
+      assert Exception.message(error) =~ "signing_secret"
+    end
+
+    test "prepares no direct upload, before a row is written" do
+      assert_raise ArgumentError, ~r/NoSecret.Blob has no signing_secret/, fn ->
+        Operations.prepare_direct_upload(no_secret_post(), :cover, filename: "f.txt")
+      end
+
+      assert Ash.read!(AshStorage.DirectUploadTest.NoSecret.Blob, action: :read_blobs) == []
+    end
+  end
+
+  describe "prepare_direct_upload/3 signs the id it returns" do
+    test "for the attachment, a day by default, and the id attaches" do
+      {:ok, %{blob: blob, signed_blob_id: id}} =
+        Operations.prepare_direct_upload(CountingPost, :plain, filename: "f.txt")
+
+      assert %{"b" => b, "r" => r, "a" => "plain", "i" => i, "e" => e} = claims(id)
+      assert b == blob.id
+      assert r == inspect(CountingPost)
+      assert e - i == 86_400
+
+      :ok = AshStorage.Service.Test.upload(blob.key, "x", AshStorage.Service.Context.new([]))
+      post = Ash.create!(CountingPost, %{})
+
+      assert {:ok, post} =
+               post
+               |> Ash.Changeset.for_update(:attach_plain_blob, %{blob_id: id})
+               |> Ash.update()
+
+      assert post.__metadata__[:plain_blob].id == blob.id
+    end
+
+    test "with :expires_in and bind_actor?" do
+      {:ok, %{signed_blob_id: id}} =
+        Operations.prepare_direct_upload(CountingPost, :plain,
+          filename: "f.txt",
+          expires_in: 600,
+          bind_actor?: true,
+          actor: "alice"
+        )
+
+      assert %{"i" => i, "e" => e, "u" => _} = claims(id)
+      assert e - i == 600
+    end
+
+    test "refuses a lifetime over the grace period and an actor it cannot bind, with no row" do
+      before = Ash.read!(AshStorage.Test.Blob, action: :read_blobs)
+
+      assert Operations.prepare_direct_upload(CountingPost, :plain,
+               filename: "f.txt",
+               expires_in: 48 * 3_600 + 1
+             ) == {:error, {:expires_in_exceeds_grace_period, 48 * 3_600}}
+
+      for actor <- [nil, %{id: 1}] do
+        assert Operations.prepare_direct_upload(CountingPost, :plain,
+                 filename: "f.txt",
+                 bind_actor?: true,
+                 actor: actor
+               ) == {:error, :actor_not_bindable}
+      end
+
+      assert Ash.read!(AshStorage.Test.Blob, action: :read_blobs) == before
+    end
+  end
+
+  defp no_secret_post do
+    module = AshStorage.DirectUploadTest.NoSecret.Post
+
+    unless Code.ensure_loaded?(module) do
+      # Spark prints the verifier's report on this host as a warning
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        Code.compile_string("""
+        defmodule AshStorage.DirectUploadTest.NoSecret do
+          use AshStorage.Test.StorageResources,
+            signing_secret: nil,
+            host: AshStorage.DirectUploadTest.NoSecret.Post
+        end
+
+        defmodule AshStorage.DirectUploadTest.NoSecret.Post do
+          use Ash.Resource,
+            domain: AshStorage.Test.OpenDomain,
+            data_layer: Ash.DataLayer.Ets,
+            extensions: [AshStorage]
+
+          ets do
+            private? true
+          end
+
+          storage do
+            service({AshStorage.Service.Test, []})
+            blob_resource(AshStorage.DirectUploadTest.NoSecret.Blob)
+            attachment_resource(AshStorage.DirectUploadTest.NoSecret.Attachment)
+            has_one_attached(:cover)
+          end
+
+          attributes do
+            uuid_primary_key :id
+          end
+
+          actions do
+            defaults [:read, create: []]
+
+            update :attach_cover_blob do
+              require_atomic? false
+              argument :blob_id, :string, allow_nil?: true
+              change attach_blob(:cover, argument: :blob_id)
+            end
+          end
+        end
+        """)
+      end)
+    end
+
+    module
+  end
+
+  defp now, do: System.system_time(:second)
+
+  defp span_names(spans) do
+    spans
+    |> Enum.flat_map(fn span -> [span.name | [span_names(span.spans)]] end)
+    |> Enum.join(" ")
+  end
+
+  defp claims(signed_id) do
+    [_, payload, _] = String.split(signed_id, ".")
+    payload |> Base.url_decode64!(padding: false) |> Jason.decode!()
+  end
+
+  # The claims of `signed_id` for the blob `key`, signed again with the test
+  # secret and `opts`
+  defp resign(signed_id, key, opts \\ []) do
+    signed_id
+    |> claims()
+    |> Map.drop(["p", "i", "e"])
+    |> Map.put("b", to_string(key))
+    |> AshStorage.Token.sign(
+      AshStorage.Test.Helpers.signing_secret(),
+      [purpose: :attach_blob] ++ opts
+    )
   end
 
   defp flush_reads do

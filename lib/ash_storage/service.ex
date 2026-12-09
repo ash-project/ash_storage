@@ -147,7 +147,8 @@ defmodule AshStorage.Service do
 
   Returns `{:ok, info}` with whichever of `:etag`, `:content_md5`, and
   `:byte_size` the service can provide; values the service cannot determine
-  are `nil`. Used by `AttachBlob` to confirm direct uploads before linking.
+  are `nil`. Used by `AshStorage.Changes.AttachBlob` to confirm direct
+  uploads before linking.
 
   Services that don't implement this callback skip auto-confirmation; the
   framework logs a warning once per such service module so the gap is visible.
