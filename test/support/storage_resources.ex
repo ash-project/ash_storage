@@ -30,6 +30,8 @@ defmodule AshStorage.Test.StorageResources do
   #   * `:tables` - Postgres only: `{blob_table, attachment_table}`, default
   #     `{"storage_blobs", "storage_attachments"}`
   #   * `:attachment` - `false` defines only `Blob`
+  #   * `:signing_secret` - `Blob`'s `signing_secret`, by default the one
+  #     `AshStorage.Test.Helpers.signing_secret/0` returns; `nil` leaves it out
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
   #     `:triggers` (from `:purge_blob`, `:run_pending_variants`,
   #     `:run_pending_analyzers`, `:sweep_blob`, each the trigger's name, on the generated
@@ -69,6 +71,10 @@ defmodule AshStorage.Test.StorageResources do
     define_attachment? = Keyword.get(opts, :attachment, true)
     attachments = Keyword.get(opts, :attachments, [])
     oban = Keyword.get(opts, :oban, false)
+
+    signing_secret =
+      Keyword.get(opts, :signing_secret, "ash-storage-test-signing-secret-0123456789")
+
     blob_key = blob_key(Keyword.get(opts, :blob_key, :uuid))
 
     {blob_table, attachment_table} =
@@ -93,6 +99,7 @@ defmodule AshStorage.Test.StorageResources do
             unquote(blob_policies(policies, blob, attachment, oban))
 
             blob do
+              unquote(signing_secret_option(signing_secret))
             end
 
             unquote(triggers(oban, blob))
@@ -218,6 +225,9 @@ defmodule AshStorage.Test.StorageResources do
       end
     end
   end
+
+  defp signing_secret_option(nil), do: nil
+  defp signing_secret_option(secret), do: quote(do: signing_secret(unquote(secret)))
 
   defp triggers(false, _blob), do: nil
 

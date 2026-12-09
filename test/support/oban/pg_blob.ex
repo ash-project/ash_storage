@@ -11,6 +11,7 @@ defmodule AshStorage.Test.PgBlob do
   end
 
   blob do
+    signing_secret "ash-storage-test-signing-secret-0123456789"
   end
 
   oban do

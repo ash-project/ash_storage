@@ -10,6 +10,7 @@ defmodule AshStorage.Test.Blob do
   end
 
   blob do
+    signing_secret "ash-storage-test-signing-secret-0123456789"
   end
 
   attributes do

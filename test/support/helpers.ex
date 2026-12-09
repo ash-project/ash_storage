@@ -5,6 +5,9 @@ defmodule AshStorage.Test.Helpers do
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
 
+  @doc "The `signing_secret` of the test blob resources."
+  def signing_secret, do: "ash-storage-test-signing-secret-0123456789"
+
   @doc "A path named `name` in the test's temporary directory."
   def tmp_path(name), do: Path.join(Process.get(:ash_storage_tmp_dir), name)
 
