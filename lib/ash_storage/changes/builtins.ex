@@ -47,8 +47,9 @@ defmodule AshStorage.Changes.Builtins do
   argument the action does not have, is reported as a warning. If it is left
   in, an action with a wrong attachment fails when it is given a file or blob
   id and attaches nothing when it is not; an action without the argument never
-  attaches anything. Changes in the resource's `changes` section are not
-  checked.
+  attaches anything. For `attach_blob/2`, an argument that is not a string, and
+  a blob resource without a `signing_secret`, are reported too. Changes in the
+  resource's `changes` section are not checked.
   """
 
   @doc """

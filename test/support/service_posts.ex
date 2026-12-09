@@ -53,7 +53,7 @@ defmodule AshStorage.Test.ServicePost do
 
         update :attach_blob do
           require_atomic? false
-          argument :cover_image_blob_id, :uuid, allow_nil?: true
+          argument :cover_image_blob_id, :string, allow_nil?: true
 
           change attach_blob(:cover_image, argument: :cover_image_blob_id)
         end

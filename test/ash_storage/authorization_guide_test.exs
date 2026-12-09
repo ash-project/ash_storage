@@ -26,6 +26,12 @@ defmodule AshStorage.AuthorizationGuideTest do
     end
   end
 
+  # The secret the guide's blob resource reads
+  defmodule Secrets do
+    @moduledoc false
+    def blob_signing_secret, do: AshStorage.Test.Helpers.signing_secret()
+  end
+
   # The analyzer the guide's host resource names
   defmodule ImageDimensions do
     @moduledoc false

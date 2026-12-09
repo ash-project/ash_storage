@@ -55,7 +55,7 @@ defmodule AshStorage.SweepTest do
 
         update :set_cover_blob do
           require_atomic? false
-          argument :cover_blob_id, :uuid, allow_nil?: true
+          argument :cover_blob_id, :string, allow_nil?: true
 
           change attach_blob(:cover, argument: :cover_blob_id)
         end

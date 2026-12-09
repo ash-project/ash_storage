@@ -72,7 +72,7 @@ defmodule AshStorage.DirectUploadTest do
       for name <- [:plain, :images_only, :analyzed] do
         update :"attach_#{name}_blob" do
           require_atomic? false
-          argument :blob_id, :uuid, allow_nil?: true
+          argument :blob_id, :string, allow_nil?: true
 
           change {AshStorage.Changes.AttachBlob, argument: :blob_id, attachment: name}
         end

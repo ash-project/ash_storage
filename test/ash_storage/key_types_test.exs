@@ -97,7 +97,7 @@ defmodule AshStorage.KeyTypesTest do
 
       update :update_cover_blob do
         require_atomic? false
-        argument :cover_blob_id, :integer, allow_nil?: true
+        argument :cover_blob_id, :string, allow_nil?: true
         change attach_blob(:cover, argument: :cover_blob_id)
       end
     end
@@ -330,7 +330,9 @@ defmodule AshStorage.KeyTypesTest do
 
         assert {:ok, updated} =
                  post
-                 |> Ash.Changeset.for_update(:update_cover_blob, %{cover_blob_id: key(blob)})
+                 |> Ash.Changeset.for_update(:update_cover_blob, %{
+                   cover_blob_id: to_string(key(blob))
+                 })
                  |> Ash.update()
 
         loaded = Ash.load!(updated, cover: :blob)

@@ -47,6 +47,7 @@ defmodule MyApp.StorageBlob do
   end
 
   blob do
+    signing_secret {MyApp.Secrets, :blob_signing_secret, []}
   end
 
   oban do
@@ -185,7 +186,7 @@ defmodule MyApp.Post do
 
     update :set_cover_image do
       require_atomic? false
-      argument :cover_image_blob_id, :uuid, allow_nil?: true
+      argument :cover_image_blob_id, :string, allow_nil?: true
       change attach_blob(:cover_image, argument: :cover_image_blob_id)
     end
   end
