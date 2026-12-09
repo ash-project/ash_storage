@@ -156,8 +156,9 @@ defmodule AshStorage.BlobResource do
   ## Signed blob ids
 
   A signed blob id names one blob for one attachment of one host resource,
-  and expires. The blob resource's `signing_secret` signs it, so a blob
-  resource that hands out signed ids needs one:
+  and expires. `AshStorage.Operations.sign_blob_id/4` issues one. The blob
+  resource's `signing_secret` signs it, so a blob resource that hands out
+  signed ids needs one:
 
       blob do
         signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
@@ -181,8 +182,8 @@ defmodule AshStorage.BlobResource do
       signing_secret: [
         type: {:custom, __MODULE__, :validate_signing_secret, []},
         doc: """
-        The secret that signs the blob ids issued for this resource's blobs,
-        and verifies them.
+        The secret that signs the blob ids issued for this resource's blobs
+        (see `AshStorage.Operations.sign_blob_id/4`), and verifies them.
 
         A non-empty string; a non-empty list of them, which signs with the
         first and verifies with any, for rotating the secret; or a

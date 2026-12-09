@@ -32,6 +32,7 @@ defmodule AshStorage.Test.StorageResources do
   #   * `:attachment` - `false` defines only `Blob`
   #   * `:signing_secret` - `Blob`'s `signing_secret`, by default the one
   #     `AshStorage.Test.Helpers.signing_secret/0` returns; `nil` leaves it out
+  #   * `:grace_period` - `Blob`'s `grace_period`, default the library's
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
   #     `:triggers` (from `:purge_blob`, `:run_pending_variants`,
   #     `:run_pending_analyzers`, `:sweep_blob`, each the trigger's name, on the generated
@@ -75,6 +76,7 @@ defmodule AshStorage.Test.StorageResources do
     signing_secret =
       Keyword.get(opts, :signing_secret, "ash-storage-test-signing-secret-0123456789")
 
+    grace_period = Keyword.get(opts, :grace_period)
     blob_key = blob_key(Keyword.get(opts, :blob_key, :uuid))
 
     {blob_table, attachment_table} =
@@ -100,6 +102,7 @@ defmodule AshStorage.Test.StorageResources do
 
             blob do
               unquote(signing_secret_option(signing_secret))
+              unquote(grace_period_option(grace_period))
             end
 
             unquote(triggers(oban, blob))
@@ -225,6 +228,9 @@ defmodule AshStorage.Test.StorageResources do
       end
     end
   end
+
+  defp grace_period_option(nil), do: nil
+  defp grace_period_option(period), do: quote(do: grace_period(unquote(period)))
 
   defp signing_secret_option(nil), do: nil
   defp signing_secret_option(secret), do: quote(do: signing_secret(unquote(secret)))

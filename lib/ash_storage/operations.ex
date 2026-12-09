@@ -19,7 +19,7 @@ defmodule AshStorage.Operations do
   require Ash.Query
 
   alias AshStorage.Pipeline
-  alias AshStorage.Pipeline.{Scope, Target}
+  alias AshStorage.Pipeline.{Scope, SignedId, Target}
   alias AshStorage.Service.Context
 
   @doc """
@@ -156,6 +156,65 @@ defmodule AshStorage.Operations do
             error
         end
       end
+    end
+  end
+
+  @doc """
+  Sign an id for `blob`, for the attachment `attachment_name` of `resource`.
+
+  A signed blob id is an `AshStorage.Token` of the purpose `attach_blob`,
+  signed with the blob resource's `signing_secret`. It names the blob, the
+  host resource, the attachment and the tenant of the call, and with
+  `bind_actor?: true` the actor of the call. It expires. Its claims are
+  readable by whoever holds it: the blob's key is in it, in clear.
+
+  The id names a kind of record, not a record, and can be used more than
+  once while it is valid. The function authorizes nobody: the code that
+  calls it decides who gets the id.
+
+  An id never outlives the blob resource's `grace_period`, counted from the
+  blob's `updated_at`, so that `sweep/2` keeps the blob while the id is
+  valid. For a blob that no attachment row references and whose grace period
+  would end first, the call stamps the blob's `updated_at`, as a detach does.
+  A blob that a row references is stamped by the detach that lets go of it.
+
+  Returns `{:ok, signed_id}`, or `{:error, reason}` with:
+
+  - `{:unknown_attachment, name}` - `resource` has no such attachment
+  - `:blob_not_attachable` - the blob is a variant or marked for purge
+  - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
+    longer than the grace period
+  - `:actor_not_bindable` - `bind_actor?: true` without an actor that has an
+    identity: a record of an Ash resource whose primary key has no `nil` or
+    empty part, a non-empty string or an integer
+
+  Raises `ArgumentError` when the blob resource has no `signing_secret`, when
+  `blob` is not a blob of `resource`'s blob resource, or when an option is
+  invalid.
+
+  ## Options
+
+  - `:expires_in` - seconds the id is valid, a positive integer (default: a
+    day, or the grace period when that is shorter)
+  - `:bind_actor?` - bind the id to the actor, which the attach must then
+    have: a record of an Ash resource whose primary key has no `nil` or empty
+    part, a non-empty string or an integer (default: `false`)
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+  """
+  @spec sign_blob_id(struct(), Ash.Resource.t(), atom(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def sign_blob_id(blob, resource, attachment_name, opts \\ []) do
+    {sign_opts, opts} = Keyword.split(opts, [:expires_in, :bind_actor?])
+
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name),
+         {:ok, signed_id, _expires_at} <-
+           SignedId.issue(blob, target, Scope.from_opts(opts), sign_opts) do
+      {:ok, signed_id}
     end
   end
 

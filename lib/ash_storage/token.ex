@@ -6,8 +6,9 @@ defmodule AshStorage.Token do
 
   - `download` - a URL of a file. `AshStorage.Service.Disk` and the serving
     plugs make and check them.
-  - `attach_blob` - a signed blob id, which names a blob for one attachment
-    of one host resource.
+  - `attach_blob` - a signed blob id, which names a blob that
+    `AshStorage.Operations.sign_blob_id/4` or a direct upload issued for one
+    attachment of one host resource.
 
   ## Format
 
