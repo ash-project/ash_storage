@@ -33,13 +33,14 @@ defmodule AshStorage.PersistedServiceOptsTest do
   test "direct-upload preparation persists service opts when the service module is not loaded yet" do
     unload!(AshStorage.Service.Disk)
 
-    assert {:ok, %{blob: blob}} =
+    assert {:ok, upload} =
              Operations.prepare_direct_upload(ConfigurablePost, :avatar,
                filename: "photo.jpg",
                content_type: "image/jpeg",
                byte_size: 1
              )
 
+    blob = AshStorage.Test.Helpers.prepared_blob!(upload, Blob)
     assert {:ok, row} = Ash.get(Blob, blob.id)
     persisted = Map.new(row.service_opts || %{}, fn {key, value} -> {to_string(key), value} end)
 

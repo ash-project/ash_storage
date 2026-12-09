@@ -1,7 +1,8 @@
 defmodule AshStorage.DirectUploadTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4, signed_id: 3, signed_id: 4]
+  import AshStorage.Test.Helpers,
+    only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3, signed_id: 4]
 
   require Ash.Query
 
@@ -25,13 +26,33 @@ defmodule AshStorage.DirectUploadTest do
     end
   end
 
+  defmodule FormService do
+    @moduledoc false
+    # A service that signs a POST form, with its fields and headers as pairs
+    # and the time its target expires, which the test process puts
+    use AshStorage.Test.DelegatingService
+
+    @impl true
+    def direct_upload(_key, _ctx) do
+      {:ok,
+       %{
+         url: "https://upload.example/bucket",
+         method: :post,
+         headers: [{"x-extra", "1"}],
+         fields: [{"key", "k"}, {"policy", "p"}],
+         expires_at: Process.get(__MODULE__)
+       }}
+    end
+  end
+
   # A polymorphic attachment resource for the hosts of this file
   defmodule Storage do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       blob: AshStorage.Test.Blob,
       hosts: [
-        {"counting_post", AshStorage.DirectUploadTest.CountingPost}
+        {"counting_post", AshStorage.DirectUploadTest.CountingPost},
+        {"form_post", AshStorage.DirectUploadTest.FormPost}
       ]
   end
 
@@ -80,6 +101,34 @@ defmodule AshStorage.DirectUploadTest do
     end
   end
 
+  defmodule FormPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage]
+
+    ets do
+      private? true
+    end
+
+    storage do
+      service({AshStorage.DirectUploadTest.FormService, []})
+      blob_resource(AshStorage.Test.Blob)
+      attachment_resource(AshStorage.DirectUploadTest.Storage.Attachment)
+
+      has_one_attached(:form)
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    actions do
+      defaults [:read, create: []]
+    end
+  end
+
   defp attach_counting(post, name, blob) do
     post
     |> Ash.Changeset.for_update(:"attach_#{name}_blob", %{
@@ -103,13 +152,66 @@ defmodule AshStorage.DirectUploadTest do
           byte_size: 12_345
         )
 
-      assert result.blob.filename == "photo.jpg"
-      assert result.blob.content_type == "image/jpeg"
-      assert result.blob.byte_size == 12_345
-      assert result.blob.service_name == AshStorage.Service.Test
+      blob = prepared_blob!(result, AshStorage.Test.Blob)
+      assert blob.filename == "photo.jpg"
+      assert blob.content_type == "image/jpeg"
+      assert blob.byte_size == 12_345
+      assert blob.service_name == AshStorage.Service.Test
 
       assert result.url =~ "http://test.local/storage/direct/"
       assert result.method == :put
+    end
+
+    test "returns a DirectUpload, which holds no blob" do
+      {:ok, result} =
+        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image, filename: "a.jpg")
+
+      assert %AshStorage.DirectUpload{
+               signed_blob_id: "v1." <> _,
+               signed_blob_id_expires_at: %DateTime{} = id_expires_at,
+               url: "http://test.local/storage/direct/" <> _,
+               method: :put,
+               headers: %{},
+               fields: %{},
+               expires_at: nil
+             } = result
+
+      refute Map.has_key?(result, :blob)
+      assert DateTime.to_unix(id_expires_at) == claims(result.signed_blob_id)["e"]
+    end
+
+    test "reads :method, :headers, :fields and :expires_at from the service's map" do
+      expires_at = ~U[2030-01-02 03:04:05Z]
+      Process.put(FormService, expires_at)
+
+      {:ok, result} = Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg")
+
+      assert %AshStorage.DirectUpload{
+               url: "https://upload.example/bucket",
+               method: :post,
+               headers: %{"x-extra" => "1"},
+               fields: %{"key" => "k", "policy" => "p"},
+               expires_at: ^expires_at
+             } = result
+    end
+
+    test "encodes to JSON" do
+      {:ok, result} =
+        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image, filename: "a.jpg")
+
+      assert %{
+               "signed_blob_id" => id,
+               "signed_blob_id_expires_at" => id_expires_at,
+               "url" => url,
+               "method" => "put",
+               "headers" => %{},
+               "fields" => %{},
+               "expires_at" => nil
+             } = result |> Jason.encode!() |> Jason.decode!()
+
+      assert id == result.signed_blob_id
+      assert url == result.url
+      assert id_expires_at == DateTime.to_iso8601(result.signed_blob_id_expires_at)
     end
 
     test "generates a unique key for each upload" do
@@ -119,7 +221,8 @@ defmodule AshStorage.DirectUploadTest do
       {:ok, result2} =
         Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image, filename: "b.jpg")
 
-      refute result1.blob.key == result2.blob.key
+      refute prepared_blob!(result1, AshStorage.Test.Blob).key ==
+               prepared_blob!(result2, AshStorage.Test.Blob).key
     end
 
     test "stores metadata on blob" do
@@ -129,7 +232,10 @@ defmodule AshStorage.DirectUploadTest do
           metadata: %{"width" => 800, "height" => 600}
         )
 
-      assert result.blob.metadata == %{"width" => 800, "height" => 600}
+      assert prepared_blob!(result, AshStorage.Test.Blob).metadata == %{
+               "width" => 800,
+               "height" => 600
+             }
     end
 
     test "returns error for unknown attachment" do
@@ -144,11 +250,13 @@ defmodule AshStorage.DirectUploadTest do
     test "re-attaching an already attached has_many blob is a no-op" do
       post = create_post!()
 
-      {:ok, %{blob: blob, signed_blob_id: signed_id}} =
+      {:ok, %{signed_blob_id: signed_id} = upload} =
         Operations.prepare_direct_upload(AshStorage.Test.Post, :documents,
           filename: "doc.pdf",
           byte_size: 100
         )
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       AshStorage.Service.Test.upload(blob.key, "pdf", AshStorage.Service.Context.new([]))
 
@@ -472,8 +580,10 @@ defmodule AshStorage.DirectUploadTest do
 
   describe "prepare_direct_upload/3 signs the id it returns" do
     test "for the attachment, a day by default, and the id attaches" do
-      {:ok, %{blob: blob, signed_blob_id: id}} =
+      {:ok, %{signed_blob_id: id} = upload} =
         Operations.prepare_direct_upload(CountingPost, :plain, filename: "f.txt")
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       assert %{"b" => b, "r" => r, "a" => "plain", "i" => i, "e" => e} = claims(id)
       assert b == blob.id

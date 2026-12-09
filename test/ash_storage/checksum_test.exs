@@ -3,7 +3,7 @@ defmodule AshStorage.ChecksumTest do
   # MD5 and behaves as it did, on every path that reads it
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [signed_id: 3]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3]
 
   alias AshStorage.Checksum
   alias AshStorage.Operations
@@ -260,11 +260,13 @@ defmodule AshStorage.ChecksumTest do
   describe "a direct upload's declared checksum" do
     for {label, declared} <- [{"bare", @md5}, {"tagged", "md5:" <> @md5}] do
       test "is stored tagged when #{label}, and confirmed" do
-        {:ok, %{blob: blob}} =
+        {:ok, upload} =
           Operations.prepare_direct_upload(Post, :cover_image,
             filename: "h.txt",
             checksum: unquote(declared)
           )
+
+        blob = prepared_blob!(upload, Blob)
 
         assert blob.checksum == "md5:" <> @md5
         :ok = Store.upload(blob.key, @data, Context.new([]))
@@ -310,8 +312,10 @@ defmodule AshStorage.ChecksumTest do
     end
 
     test "that is empty is stored as none" do
-      {:ok, %{blob: blob}} =
+      {:ok, upload} =
         Operations.prepare_direct_upload(Post, :cover_image, filename: "h.txt", checksum: "")
+
+      blob = prepared_blob!(upload, Blob)
 
       assert blob.checksum == nil
     end

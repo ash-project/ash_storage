@@ -138,6 +138,17 @@ defmodule AshStorage.Service do
   Returns a map with at minimum a `:url` key. Depending on the service,
   it may also include `:headers` (for signed PUT URLs such as S3 presigned
   URLs or Azure SAS URLs) or `:fields` (for S3 presigned POST/form uploads).
+
+  `AshStorage.Operations.prepare_direct_upload/3` reads these keys into an
+  `AshStorage.DirectUpload`, and ignores any other:
+
+  - `:url` - (required) where the client uploads the file
+  - `:method` - `:put` or `:post` (default: `:put`)
+  - `:headers` - a map, or a list of `{name, value}` pairs (default: none)
+  - `:fields` - the form fields of a `:post` upload, a map or a list of
+    `{name, value}` pairs (default: none)
+  - `:expires_at` - a `DateTime`, when the target stops accepting the upload
+    (default: `nil`, not reported)
   """
   @callback direct_upload(key(), Context.t()) ::
               {:ok, map()} | {:error, term()}

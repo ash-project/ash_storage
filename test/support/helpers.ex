@@ -28,15 +28,30 @@ defmodule AshStorage.Test.Helpers do
     {filename, opts} = Keyword.pop(opts, :filename, "#{name}.txt")
     {content_type, opts} = Keyword.pop(opts, :content_type, "text/plain")
 
-    {:ok, %{blob: blob}} =
+    {:ok, upload} =
       Operations.prepare_direct_upload(
         resource,
         name,
         [filename: filename, content_type: content_type, byte_size: byte_size(content)] ++ opts
       )
 
+    blob = prepared_blob!(upload, AshStorage.Info.storage_blob_resource!(resource), opts)
     :ok = Store.upload(blob.key, content, AshStorage.Service.Context.new([]))
     blob
+  end
+
+  @doc """
+  The blob of a prepared direct upload: verifies its signed id with the test
+  secret and reads the blob its `b` claim names, in the tenant of `opts`.
+  """
+  def prepared_blob!(%AshStorage.DirectUpload{signed_blob_id: id}, blob_resource, opts \\ []) do
+    {:ok, %{"b" => key}} = AshStorage.Token.verify(id, signing_secret(), purpose: :attach_blob)
+
+    Ash.get!(
+      blob_resource,
+      key,
+      [action: :read_blobs, authorize?: false] ++ Keyword.take(opts, [:tenant])
+    )
   end
 
   @doc """

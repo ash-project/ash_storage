@@ -37,11 +37,13 @@ defmodule AshStorage.OperationsScopeTest do
       @kind kind
 
       test "prepare_direct_upload/3", %{scopes: scopes, tenant: tenant} do
-        assert {:ok, %{blob: blob}} =
+        assert {:ok, upload} =
                  Operations.prepare_direct_upload(Post, :doc,
                    filename: "a.txt",
                    scope: scopes[@kind]
                  )
+
+        blob = AshStorage.Test.Helpers.prepared_blob!(upload, Blob, tenant: tenant)
 
         assert seen?(Capture.captured_direct_upload_context(blob.key), tenant)
         assert {:ok, _} = Ash.get(Blob, blob.id, tenant: tenant)
@@ -101,12 +103,14 @@ defmodule AshStorage.OperationsScopeTest do
   test "an explicit option wins over the scope's", %{scopes: scopes, tenant: tenant} do
     other = %{id: "explicit"}
 
-    {:ok, %{blob: blob}} =
+    {:ok, upload} =
       Operations.prepare_direct_upload(Post, :doc,
         filename: "a.txt",
         scope: scopes[:struct],
         actor: other
       )
+
+    blob = AshStorage.Test.Helpers.prepared_blob!(upload, Blob, tenant: tenant)
 
     ctx = Capture.captured_direct_upload_context(blob.key)
     assert ctx.actor == other

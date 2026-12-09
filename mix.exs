@@ -97,7 +97,8 @@ defmodule AshStorage.MixProject do
       groups_for_modules: [
         AshStorage: [
           AshStorage,
-          AshStorage.Operations
+          AshStorage.Operations,
+          AshStorage.DirectUpload
         ],
         "DSL Extensions": [
           AshStorage,

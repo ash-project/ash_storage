@@ -1,7 +1,7 @@
 defmodule AshStorage.ChecksumVerificationTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [signed_id: 3, tmp_path: 1]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, tmp_path: 1]
 
   alias AshStorage.Service.Context
   alias AshStorage.Test.ChecksumVerifyingPost
@@ -72,11 +72,13 @@ defmodule AshStorage.ChecksumVerificationTest do
     test "attaches when blob.checksum matches storage" do
       data = "direct upload payload"
 
-      {:ok, %{blob: blob}} =
+      {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
           filename: "f.txt",
           checksum: encoded_md5(data)
         )
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       :ok = AshStorage.Service.Test.upload(blob.key, data, AshStorage.Service.Context.new([]))
 
@@ -94,11 +96,13 @@ defmodule AshStorage.ChecksumVerificationTest do
     end
 
     test "fails with checksum_mismatch when blob.checksum disagrees with storage" do
-      {:ok, %{blob: blob}} =
+      {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
           filename: "f.txt",
           checksum: encoded_md5("expected")
         )
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       :ok =
         AshStorage.Service.Test.upload(blob.key, "actual", AshStorage.Service.Context.new([]))
@@ -121,10 +125,12 @@ defmodule AshStorage.ChecksumVerificationTest do
     test "populates blob.checksum from storage when empty at prepare time" do
       data = "no expected md5"
 
-      {:ok, %{blob: blob}} =
+      {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
           filename: "f.txt"
         )
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       assert blob.checksum == nil
 
@@ -149,10 +155,12 @@ defmodule AshStorage.ChecksumVerificationTest do
 
   describe "AttachBlob auto-confirm fallbacks" do
     test "links without verification when service does not implement head/2" do
-      {:ok, %{blob: blob}} =
+      {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.NoHeadPost, :cover_image,
           filename: "f.txt"
         )
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       :ok =
         AshStorage.Service.Test.upload(blob.key, "anything", AshStorage.Service.Context.new([]))
@@ -171,12 +179,14 @@ defmodule AshStorage.ChecksumVerificationTest do
     end
 
     test "links silently when service returns multipart-style ETag and blob.checksum empty" do
-      {:ok, %{blob: blob}} =
+      {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(
           AshStorage.Test.MultipartEtagPost,
           :cover_image,
           filename: "f.txt"
         )
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       post =
         AshStorage.Test.MultipartEtagPost
@@ -192,13 +202,15 @@ defmodule AshStorage.ChecksumVerificationTest do
     end
 
     test "fails with :checksum_unverifiable when service can't report and blob.checksum is set" do
-      {:ok, %{blob: blob}} =
+      {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(
           AshStorage.Test.MultipartEtagPost,
           :cover_image,
           filename: "f.txt",
           checksum: encoded_md5("some bytes")
         )
+
+      blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       post =
         AshStorage.Test.MultipartEtagPost

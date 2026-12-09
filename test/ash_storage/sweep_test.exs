@@ -5,7 +5,7 @@ defmodule AshStorage.SweepTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureLog
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4, signed_id: 3]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Context
@@ -130,7 +130,8 @@ defmodule AshStorage.SweepTest do
     end
 
     test "when it was prepared for a direct upload and never attached" do
-      {:ok, %{blob: blob}} = Operations.prepare_direct_upload(Post, :cover, filename: "d.txt")
+      {:ok, upload} = Operations.prepare_direct_upload(Post, :cover, filename: "d.txt")
+      blob = prepared_blob!(upload, @blob)
       aged!(blob)
 
       assert {:ok, %{unattached: 1, purged: 1}} = Operations.sweep(@blob)

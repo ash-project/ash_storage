@@ -52,14 +52,14 @@ defmodule AshStorage.Service.S3Test do
 
   # The SigV4 presign is computed locally, so no network is involved.
   defp prepare! do
-    {:ok, %{blob: blob}} =
+    {:ok, upload} =
       Operations.prepare_direct_upload(ConfigurablePost, :avatar,
         filename: "photo.jpg",
         content_type: "image/jpeg",
         byte_size: 123
       )
 
-    Blob |> Ash.get!(blob.id) |> Ash.load!(:parsed_service_opts)
+    upload |> AshStorage.Test.Helpers.prepared_blob!(Blob) |> Ash.load!(:parsed_service_opts)
   end
 
   defp persisted(row), do: Map.new(row.service_opts || %{}, fn {k, v} -> {to_string(k), v} end)

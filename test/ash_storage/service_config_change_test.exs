@@ -64,8 +64,10 @@ defmodule AshStorage.ServiceConfigChangeTest do
   test "replacing via AttachBlob deletes the old file from the blob's service" do
     {post, blob} = post_with_avatar_in_old_root()
 
-    {:ok, %{blob: new_blob}} =
+    {:ok, upload} =
       Operations.prepare_direct_upload(ConfigurablePost, :avatar, filename: "new.jpg")
+
+    new_blob = AshStorage.Test.Helpers.prepared_blob!(upload, Blob)
 
     AshStorage.Service.Disk.upload(
       new_blob.key,

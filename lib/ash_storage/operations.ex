@@ -79,17 +79,18 @@ defmodule AshStorage.Operations do
 
   @doc """
   Prepare a direct upload: create a blob record and return a signed upload
-  target and a signed blob id.
+  target and a signed blob id, as an `AshStorage.DirectUpload`.
 
-  The returned target is service-specific, such as an S3 presigned URL/form or an
+  The upload target is service-specific, such as an S3 presigned URL/form or an
   Azure Blob SAS URL. This stays as a standalone function since no parent record
   is involved yet.
 
-  The result also has `:signed_blob_id`, the id the client sends to the
-  host's action that attaches it with `AshStorage.Changes.Builtins.attach_blob/2`
-  once the file is uploaded. It is signed for `resource` and
-  `attachment_name` as `sign_blob_id/4` signs one, and needs the blob
-  resource's `signing_secret`. An `:expires_in` longer than the blob
+  `:signed_blob_id` is the id the client sends to the host's action that
+  attaches it with `AshStorage.Changes.Builtins.attach_blob/2` once the file
+  is uploaded. It is signed for `resource` and `attachment_name` as
+  `sign_blob_id/4` signs one, and needs the blob resource's
+  `signing_secret`. The result does not hold the blob. An `:expires_in`
+  longer than the blob
   resource's grace period is refused with
   `{:error, {:expires_in_exceeds_grace_period, max_seconds}}`, and
   `bind_actor?: true` without an actor that has an identity with
@@ -128,6 +129,8 @@ defmodule AshStorage.Operations do
   - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
     options above; options given explicitly win over the scope's
   """
+  @spec prepare_direct_upload(Ash.Resource.t(), atom(), keyword()) ::
+          {:ok, AshStorage.DirectUpload.t()} | {:error, term()} | :error
   def prepare_direct_upload(resource, attachment_name, opts \\ []) do
     {sign_opts, opts} = Keyword.split(opts, [:expires_in, :bind_actor?])
     scope = Scope.from_opts(opts)
@@ -167,8 +170,8 @@ defmodule AshStorage.Operations do
              ) do
         case service_mod.direct_upload(key, ctx) do
           {:ok, upload_info} ->
-            {:ok, signed_id, _expires_at} = SignedId.sign(blob, target, scope, plan)
-            {:ok, upload_info |> Map.put(:blob, blob) |> Map.put(:signed_blob_id, signed_id)}
+            {:ok, signed_id, expires_at} = SignedId.sign(blob, target, scope, plan)
+            {:ok, AshStorage.DirectUpload.new(upload_info, signed_id, expires_at)}
 
           # nothing will be uploaded for the row
           {:error, _} = error ->

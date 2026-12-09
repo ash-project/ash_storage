@@ -1,7 +1,7 @@
 defmodule AshStorage.AuthorizationTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [plug_upload: 2, signed_id: 4]
+  import AshStorage.Test.Helpers, only: [plug_upload: 2, prepared_blob!: 2, signed_id: 4]
 
   require Ash.Query
 
@@ -461,11 +461,13 @@ defmodule AshStorage.AuthorizationTest do
       m = MatrixConfig.build(:actor)
       scope = %AshStorage.Test.Scope{current_user: @actor}
 
-      assert {:ok, %{blob: blob}} =
+      assert {:ok, upload} =
                Operations.prepare_direct_upload(m.post, :plain,
                  filename: "scoped.txt",
                  scope: scope
                )
+
+      blob = prepared_blob!(upload, m.blob)
 
       assert {:ok, _} = Ash.get(m.blob, blob.id, m.inspect)
     end

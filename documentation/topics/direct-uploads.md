@@ -123,7 +123,7 @@ example with `Ash.can?/3` against the action that will attach the blob. See
 [Authorization and multitenancy](authorization.md#direct-uploads).
 
 ```elixir
-{:ok, %{signed_blob_id: signed_blob_id, url: url, method: method}} =
+{:ok, %AshStorage.DirectUpload{} = upload} =
   AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
     filename: "photo.jpg",
     content_type: "image/jpeg",
@@ -131,17 +131,25 @@ example with `Ash.can?/3` against the action that will attach the blob. See
   )
 ```
 
-The returned map contains:
+The result is an `AshStorage.DirectUpload`, with:
 
 - `:signed_blob_id` — the id the client sends to the action that attaches the
   blob, signed for `MyApp.Post`'s `:cover_image`; see
   [Signed blob ids](#signed-blob-ids)
-- `:blob` — the created blob record (not yet attached to anything)
+- `:signed_blob_id_expires_at` — when that id expires
 - `:url` — the signed URL to upload to (an S3 presigned URL or Azure SAS URL)
 - `:method` — `:put` or `:post` depending on configuration
-- `:headers` — headers to include with the direct upload, when required by the service
+- `:headers` — a map of headers to include with the direct upload, when the
+  service requires them
+- `:fields` — a map of the form fields of an S3 presigned POST; empty for a PUT
+- `:expires_at` — when the signed URL stops accepting the upload, or `nil`
+  when the service does not report it
 
-For S3 presigned POST (multipart form uploads), you also get `:fields` — a list of form fields to include.
+The two expiries are apart: the file has to reach storage before
+`:expires_at`, and the attach has to happen before
+`:signed_blob_id_expires_at`. Everything in the struct is meant for the
+client, and it encodes to JSON as it is. It does not hold the blob record,
+which is created but not yet attached to anything.
 
 When the service refuses to sign the upload, `prepare_direct_upload/3` returns
 its error and removes the blob record again.
@@ -310,7 +318,8 @@ defmodule MyAppWeb.PostLive.Upload do
      %{
        url: info.url,
        method: info.method,
-       headers: Map.get(info, :headers, %{}),
+       headers: info.headers,
+       fields: info.fields,
        signed_blob_id: info.signed_blob_id
      }, socket}
   end
@@ -353,6 +362,7 @@ end
 | `:bind_actor?` | no | `false` | Bind the signed blob id to the actor: a record whose primary key has no `nil` or empty part, a non-empty string or an integer |
 | `:actor` | no | `nil` | The actor performing the operation |
 | `:tenant` | no | `nil` | The tenant |
+| `:scope` | no | `nil` | A value implementing `Ash.Scope.ToOpts` that supplies `:actor`, `:tenant` and the others; options given explicitly win |
 
 ## Keys and `path`
 
@@ -395,13 +405,16 @@ defmodule MyApp.Post do
           byte_size: input.arguments.byte_size
         )
         |> case do
-          {:ok, %{signed_blob_id: signed_blob_id, url: url, method: method} = info} ->
+          {:ok, %AshStorage.DirectUpload{} = upload} ->
             {:ok,
              %{
-               signed_blob_id: signed_blob_id,
-               url: url,
-               method: to_string(method),
-               headers: Map.get(info, :headers, %{})
+               signed_blob_id: upload.signed_blob_id,
+               signed_blob_id_expires_at: upload.signed_blob_id_expires_at,
+               url: upload.url,
+               method: to_string(upload.method),
+               headers: upload.headers,
+               fields: upload.fields,
+               expires_at: upload.expires_at
              }}
 
           {:error, error} ->
@@ -426,7 +439,7 @@ end
 
 The client flow:
 
-1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"signed_blob_id": "...", "url": "https://...", "method": "PUT", "headers": {}}`
+1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"signed_blob_id": "...", "signed_blob_id_expires_at": "...", "url": "https://...", "method": "put", "headers": {}, "fields": {}, "expires_at": null}` (`expires_at` is `null` for the built-in services, which do not report it)
 2. `PUT` the file directly to the signed storage URL with any returned headers
 3. `POST /posts` with `{"title": "My Post", "cover_image_signed_id": "..."}` — creates the post with the image attached
 
@@ -468,9 +481,12 @@ mutation {
   }) {
     result {
       signedBlobId
+      signedBlobIdExpiresAt
       url
       method
       headers
+      fields
+      expiresAt
     }
   }
 }

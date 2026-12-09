@@ -1630,3 +1630,24 @@ What to do:
    where it had the whole grace period before (48 hours by default). Pass
    `:expires_in` to `prepare_direct_upload/3` to lengthen it, up to the blob
    resource's grace period.
+
+## `prepare_direct_upload/3` returns a struct
+
+What changed: `AshStorage.Operations.prepare_direct_upload/3` returns
+`{:ok, %AshStorage.DirectUpload{}}` instead of the service's map with the blob
+put in it. The struct has `:signed_blob_id`, `:signed_blob_id_expires_at`,
+`:url`, `:method` (`:put` when the service names none), `:headers` and
+`:fields` (both maps, empty when the service sends none) and `:expires_at`
+(when the signed URL stops accepting the upload, or `nil`). It has no
+`:blob`, and keys a service returns beyond these are not in it. Before,
+`:fields` was a list of pairs for an S3 presigned POST.
+
+Who this affects: code that read `:blob` from the result, matched it as a
+plain map with keys it no longer has, or read `:fields` as a list.
+
+What to do: hand the struct, or the fields you need, to the client; it
+encodes to JSON as it is. Where server code needs the blob row, verify the
+signed blob id with `AshStorage.Token.verify/3`, the blob resource's
+`signing_secret` and `purpose: :attach_blob`, and read the blob whose key is
+in the `b` claim. Read `:fields` as a map. A service of your own can return
+`:expires_at`, a `DateTime`, for the struct to carry.

@@ -3,7 +3,7 @@ defmodule AshStorage.BlobStateTest do
   # attachment rows
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4, signed_id: 3]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Pipeline.{Purge, Scope}
@@ -23,8 +23,8 @@ defmodule AshStorage.BlobStateTest do
   end
 
   test "a blob prepared for a direct upload is :pending, with its timestamps" do
-    {:ok, %{blob: blob}} =
-      Operations.prepare_direct_upload(Post, :cover_image, filename: "d.txt")
+    {:ok, upload} = Operations.prepare_direct_upload(Post, :cover_image, filename: "d.txt")
+    blob = prepared_blob!(upload, Blob)
 
     assert blob.state == :pending
     assert %DateTime{} = blob.inserted_at

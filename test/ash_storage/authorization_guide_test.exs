@@ -125,8 +125,10 @@ defmodule AshStorage.AuthorizationGuideTest do
   test "a direct upload is prepared for whoever may attach it", %{post: post} do
     assert {:error, :forbidden} = Uploads.prepare_cover_image(post, @reader, "d.txt")
 
-    assert {:ok, %{blob: blob, signed_blob_id: signed_id}} =
+    assert {:ok, %{signed_blob_id: signed_id} = upload} =
              Uploads.prepare_cover_image(post, @author, "d.txt")
+
+    blob = AshStorage.Test.Helpers.prepared_blob!(upload, StorageBlob)
 
     :ok = Store.upload(blob.key, "direct", AshStorage.Service.Context.new([]))
 
