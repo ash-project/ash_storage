@@ -1096,6 +1096,42 @@ What to do:
    written on an OTP release before 26, whose `term_to_binary/1` encoded
    atoms differently.
 
+## Variant rows have a status
+
+What changed:
+
+- Blobs have a private column `variant_status`: on a variant's row,
+  `:ready` once its file is stored, and `:pending`, `:processing`,
+  `:failed` or `:not_applicable` before or instead; `nil` on a source blob.
+  Until a variant row is marked for purge, its `state` is `:stored` when
+  it is `:ready` and `:pending` otherwise.
+- The public `variants` relationship holds the ready variants only, and the
+  URL calculations serve only those. A purge of the source removes every
+  variant row, ready or not, with its file, through the new private
+  relationship `all_variants`.
+
+Who this affects: every application with a blob table. A blob resource that
+declares a relationship named `all_variants` must rename it.
+
+What to do: generate the migration, which adds the column, and mark the
+variant rows you have as ready in it, or `variants` will no longer return
+them:
+
+```elixir
+def up do
+  alter table(:storage_blobs) do
+    add :variant_status, :text
+  end
+
+  execute """
+  UPDATE storage_blobs SET variant_status = 'ready' WHERE variant_of_blob_id IS NOT NULL
+  """
+end
+```
+
+Old code writes variant rows without a status, which `variants` then hides:
+stop it before you migrate, or run the `UPDATE` again once it has stopped.
+
 ## A warning for a host without multitenancy over tenant-scoped storage
 
 What changed: a host resource without a multitenancy strategy, whose blob

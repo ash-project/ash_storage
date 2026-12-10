@@ -2,6 +2,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   @moduledoc false
   use Spark.Dsl.Transformer
 
+  require Ash.Expr
+
   alias AshStorage.Transformers.InternalActions
 
   # The actions this transformer generates
@@ -100,7 +102,15 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:variant_of_blob_id, key.type,
        [allow_nil?: true, constraints: key.constraints] ++ internal},
       {:variant_name, :string, [allow_nil?: true] ++ internal},
-      {:variant_digest, :string, [allow_nil?: true] ++ internal}
+      {:variant_digest, :string, [allow_nil?: true] ++ internal},
+      # Where a variant's row is in its generation; `nil` on a source blob.
+      # Until a variant row is marked for purge, it is `:stored` when it is
+      # `:ready`, and `:pending` otherwise.
+      {:variant_status, :atom,
+       [
+         allow_nil?: true,
+         constraints: [one_of: [:pending, :processing, :ready, :failed, :not_applicable]]
+       ] ++ internal}
     ]
 
     with {:ok, dsl_state} <-
@@ -152,20 +162,39 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
              read_action: :read_blobs,
              public?: true
            ) do
-      Ash.Resource.Builder.add_relationship(
-        dsl_state,
-        :has_many,
-        :variants,
-        blob_resource,
-        source_attribute: key.name,
-        destination_attribute: :variant_of_blob_id,
-        read_action: :read_blobs,
-        public?: true
-      )
+      add_variant_relationships(dsl_state, blob_resource, key)
     end
   end
 
   defp add_relationships({:error, error}, _), do: {:error, error}
+
+  # A reader sees the variants that are ready; the purge of a source removes
+  # every variant row, whatever its status
+  defp add_variant_relationships(dsl_state, blob_resource, key) do
+    with {:ok, dsl_state} <-
+           Ash.Resource.Builder.add_relationship(
+             dsl_state,
+             :has_many,
+             :variants,
+             blob_resource,
+             source_attribute: key.name,
+             destination_attribute: :variant_of_blob_id,
+             read_action: :read_blobs,
+             filters: [%Ash.Resource.Dsl.Filter{filter: Ash.Expr.expr(variant_status == :ready)}],
+             public?: true
+           ) do
+      Ash.Resource.Builder.add_relationship(
+        dsl_state,
+        :has_many,
+        :all_variants,
+        blob_resource,
+        source_attribute: key.name,
+        destination_attribute: :variant_of_blob_id,
+        read_action: :read_blobs,
+        public?: false
+      )
+    end
+  end
 
   defp add_calculations({:ok, dsl_state}, key) do
     with {:ok, dsl_state} <-

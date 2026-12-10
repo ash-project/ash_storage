@@ -1,6 +1,8 @@
 defmodule AshStorage.VariantTest do
   use AshStorage.StorageCase, async: false
 
+  require Ash.Query
+
   defmodule PagedVariant do
     @moduledoc false
     # Returns keys besides the content type
@@ -198,6 +200,58 @@ defmodule AshStorage.VariantTest do
 
       assert Enum.sort(AshStorage.Service.Test.list_keys()) == keys
       assert Enum.map(Ash.load!(blob, :variants).variants, & &1.id) == variants
+    end
+  end
+
+  describe "variant status" do
+    # A variant row that is not ready, as a claim or a failure leaves it
+    defp unready!(variant, status) do
+      {:ok, variant} =
+        AshStorage.Pipeline.Rows.update_blob(
+          variant,
+          :update_blob,
+          %{variant_status: status, state: :pending},
+          []
+        )
+
+      variant
+    end
+
+    test "a generated variant is ready and stored" do
+      post = create_post_with_document()
+
+      for variant <- post.document.blob.variants do
+        assert {variant.variant_status, variant.state} == {:ready, :stored}
+      end
+    end
+
+    test "variants holds the ready rows only; all_variants holds every row" do
+      post = create_post_with_document()
+      [custom] = Enum.filter(post.document.blob.variants, &(&1.variant_name == "custom"))
+
+      for status <- [:pending, :processing, :failed, :not_applicable] do
+        unready!(custom, status)
+        blob = Ash.load!(post.document.blob, [:variants, :all_variants])
+
+        refute custom.id in Enum.map(blob.variants, & &1.id)
+        assert custom.id in Enum.map(blob.all_variants, & &1.id)
+        assert length(blob.all_variants) == length(blob.variants) + 1
+      end
+    end
+
+    test "a purge removes the variant rows that are not ready, with their files" do
+      post = create_post_with_document()
+      [custom] = Enum.filter(post.document.blob.variants, &(&1.variant_name == "custom"))
+      unready!(custom, :failed)
+      assert AshStorage.Service.Test.exists?(custom.key)
+
+      {:ok, _} = AshStorage.Operations.purge(post, :document)
+
+      assert AshStorage.Test.Blob
+             |> Ash.Query.filter(id == ^custom.id)
+             |> Ash.read!(action: :read_blobs) == []
+
+      refute AshStorage.Service.Test.exists?(custom.key)
     end
   end
 

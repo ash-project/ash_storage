@@ -100,13 +100,14 @@ For on-demand variants, the first load triggers generation. If the source blob's
 
 ## How variant blobs are stored
 
-Variant blobs are stored in the same blob resource as source blobs, with three additional fields:
+Variant blobs are stored in the same blob resource as source blobs, with four additional fields:
 
 - `variant_of_blob_id` — references the source blob
 - `variant_name` — e.g. `"thumbnail"`
 - `variant_digest` — the variant's digest (below)
+- `variant_status` — `:ready` once the variant's file is stored
 
-The blob resource has a self-referential `:variants` relationship, so you can load them:
+The blob resource has a self-referential `:variants` relationship, which holds the ready variants, so you can load them:
 
 ```elixir
 post = Ash.load!(post, cover_image: [blob: :variants])
