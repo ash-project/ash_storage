@@ -47,8 +47,8 @@ defmodule AshStorage.Transformers.SetupStorage do
   # error stops the compile, rather than in a verifier, whose errors are
   # printed as warnings.
   @jobs [
-    analyzers: {:run_pending_analyzers, :pending_analyzers, "RunPendingAnalyzers"},
-    variants: {:run_pending_variants, :pending_variants, "RunPendingVariants"}
+    analyzers: {:run_pending_analyzers, "pending_analyzers == true", "RunPendingAnalyzers"},
+    variants: {:generate_variant, "variant_due", "GenerateVariant"}
   ]
 
   defp check_oban_triggers(dsl_state, attachments) do
@@ -83,7 +83,7 @@ defmodule AshStorage.Transformers.SetupStorage do
 
   defp missing_trigger(dsl_state, blob_resource, attachment_def, kind, item) do
     module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
-    {action, flag, camelized} = Keyword.fetch!(@jobs, kind)
+    {action, where, camelized} = Keyword.fetch!(@jobs, kind)
 
     asked =
       case kind do
@@ -120,7 +120,7 @@ defmodule AshStorage.Transformers.SetupStorage do
                trigger #{inspect(action)} do
                  action #{inspect(action)}
                  read_action :read_blobs
-                 where expr(#{flag} == true)
+                 where expr(#{where})
                  scheduler_module_name #{inspect(blob_resource)}.#{camelized}Scheduler
                  worker_module_name #{inspect(blob_resource)}.#{camelized}Worker
                end

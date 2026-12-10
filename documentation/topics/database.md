@@ -25,7 +25,6 @@ any name and type; everything that refers to a blob takes its type.
 | `ash_storage` | `jsonb` | no | `{}` | private |
 | `state` | `text` | no | `stored` | private |
 | `pending_analyzers` | `boolean` | no | `false` | private |
-| `pending_variants` | `boolean` | no | `false` | private |
 | `variant_of_blob_id` | the key's type | yes | | private |
 | `variant_name` | `text` | yes | | private |
 | `variant_digest` | `text` | yes | | private |
@@ -44,9 +43,8 @@ value without a tag, written before the tag, is an MD5. See
 
 What the other columns hold:
 
-- `metadata`: the caller's metadata, which analyzers do not change; while
-  `generate: :oban` variants wait for their job, it also holds their
-  definitions under `"__pending_variants__"` (see [Variants](variants.md));
+- `metadata`: the caller's metadata, which the library does not change
+  after it wrote what a service's `upload/3` returned for the file;
 - `analysis`: what each analyzer found, by analyzer name, and on a variant's
   row what its transform returned besides the content type and filename,
   under `"transform"`;
@@ -79,14 +77,14 @@ both public; `variants` holds the ready variants only. The private
 
 **Actions:** `:create_blob`, `:read_blobs`, `:destroy_blob`, `:update_blob`,
 `:mark_for_purge`, `:complete_analysis`, `:create_variant`,
-`:run_pending_analyzers`, `:run_pending_variants` and `:purge_blob`. None is
+`:run_pending_analyzers`, `:generate_variant` and `:purge_blob`. None is
 primary, and a resource that declares an action under one of these names does
 not compile. A resource that declares no primary read gets a primary `:read`
 with the pagination of `defaults [:read]`, so that `Ash.read/2`, `Ash.get/3`
 and loads work; a primary read you declare, or `defaults [:read]`, replaces
 it. A read named `:read` that is not primary, on a resource without a primary
 read, does not compile. The background jobs run on the AshOban triggers named
-`:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, each on
+`:purge_blob`, `:run_pending_analyzers` and `:generate_variant`, each on
 the action of its name; see `AshStorage.BlobResource`.
 
 ### Lifecycle
@@ -106,8 +104,9 @@ upload and makes it `stored`; a `purging` blob cannot be attached. The one
 way back from `purging` is a purge that finds an attachment row still
 referencing the blob: it refuses the blob, puts it back to `stored` and logs
 a warning. `AshStorage.Operations.purge_marked/2` purges the `purging` blobs
-no job took care of. `pending_analyzers` and `pending_variants` say that a
-background job still has work on the blob.
+no job took care of. `pending_analyzers` says that an analyzer job still has
+work on the blob; a variant row that is `pending`, or `processing` past the
+`variant_timeout`, is one a variant job still has to generate.
 
 A `pending` or `stored` blob that no attachment row references, such as a
 detached blob or a direct upload that was never attached, stays until
@@ -214,7 +213,9 @@ defmodule MyApp.StorageBlob do
       # the analyzer job's scheduler
       index [:id], name: "storage_blobs_pending_analyzers_index", where: "pending_analyzers"
       # the variant job's scheduler
-      index [:id], name: "storage_blobs_pending_variants_index", where: "pending_variants"
+      index [:id],
+        name: "storage_blobs_variant_due_index",
+        where: "variant_status IN ('pending', 'processing')"
     end
   end
 

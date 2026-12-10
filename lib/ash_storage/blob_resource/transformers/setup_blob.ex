@@ -16,7 +16,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     :complete_analysis,
     :create_variant,
     :run_pending_analyzers,
-    :run_pending_variants,
+    :generate_variant,
     :purge_blob,
     :sweep_blob
   ]
@@ -27,7 +27,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   # The generated actions AshOban triggers run
   @trigger_actions [
     :run_pending_analyzers,
-    :run_pending_variants,
+    :generate_variant,
     :purge_blob,
     :sweep_blob
   ]
@@ -98,7 +98,6 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
          constraints: [one_of: [:pending, :stored, :purging]]
        ] ++ internal},
       {:pending_analyzers, :boolean, [allow_nil?: false, default: false] ++ internal},
-      {:pending_variants, :boolean, [allow_nil?: false, default: false] ++ internal},
       # a reference to the source blob takes the type of its primary key
       {:variant_of_blob_id, key.type,
        [allow_nil?: true, constraints: key.constraints] ++ internal},
@@ -275,7 +274,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
          {:ok, dsl_state} <- add_complete_analysis_action(dsl_state),
          {:ok, dsl_state} <- add_run_pending_analyzers_action(dsl_state),
          {:ok, dsl_state} <- add_create_variant_action(dsl_state),
-         {:ok, dsl_state} <- add_run_pending_variants_action(dsl_state) do
+         {:ok, dsl_state} <- add_generate_variant_action(dsl_state) do
       {:ok, purge_change} =
         Ash.Resource.Builder.build_action_change(AshStorage.BlobResource.Changes.PurgeFile)
 
@@ -335,12 +334,16 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
     Ash.Resource.Builder.add_action(dsl_state, :create, :create_variant, accept: [])
   end
 
-  defp add_run_pending_variants_action(dsl_state) do
+  defp add_generate_variant_action(dsl_state) do
     {:ok, change} =
-      Ash.Resource.Builder.build_action_change(AshStorage.BlobResource.Changes.RunPendingVariants)
+      Ash.Resource.Builder.build_action_change(AshStorage.BlobResource.Changes.GenerateVariant)
 
-    Ash.Resource.Builder.add_action(dsl_state, :update, :run_pending_variants,
+    # Without a transaction: the claim and the end of the claim are short
+    # writes of their own, and the download, the transform and the upload
+    # hold no lock
+    Ash.Resource.Builder.add_action(dsl_state, :update, :generate_variant,
       accept: [],
+      transaction?: false,
       require_atomic?: false,
       changes: [change],
       atomic_upgrade_with: :read_blobs

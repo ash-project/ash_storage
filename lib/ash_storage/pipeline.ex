@@ -356,66 +356,30 @@ defmodule AshStorage.Pipeline do
 
   @doc """
   Starts what the attachment's background work needs once the blob is
-  linked: records the `generate: :oban` variants as pending, and enqueues
-  the jobs of those variants and of the `analyze: :oban` analyzers.
+  linked: a `:pending` row for each `generate: :oban` variant that has none
+  (a `:failed` one is put back to `:pending`), and a job for each of those
+  rows and for the `analyze: :oban` analyzers. Called after `link/4`, in the
+  transaction that writes the attachment row and holds the lock on the
+  blob's row, so that the rows, the jobs and the attachment row commit
+  together; both read the blob as it is under that lock, not the copy the
+  hook has.
   """
   @spec start_background(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
   def start_background(blob, %Target{} = target, %Scope{} = scope) do
-    with {:ok, blob} <- record_pending_variants(blob, target, scope) do
-      enqueue(blob, target, scope)
+    # the link step holds the lock already; taking it again is free
+    with {:ok, blob} <- Lock.blob(blob, scope),
+         {:ok, pending} <-
+           AshStorage.VariantGenerator.pend(blob, variants(target, :oban), target, scope) do
+      job_opts = Scope.job_opts(scope, target.blob_resource)
+
+      if blob.pending_analyzers and
+           Enum.any?(target.attachment.analyzers || [], &(&1.analyze == :oban)) do
+        AshOban.run_trigger(blob, :run_pending_analyzers, job_opts)
+      end
+
+      for row <- pending, do: AshOban.run_trigger(row, :generate_variant, job_opts)
+
       {:ok, blob}
-    end
-  end
-
-  defp record_pending_variants(blob, target, scope) do
-    case variants(target, :oban) do
-      [] ->
-        {:ok, blob}
-
-      variants ->
-        pending =
-          Map.new(variants, fn variant ->
-            {module, opts} = AshStorage.VariantDefinition.normalize(variant)
-
-            {to_string(variant.name),
-             %{
-               "status" => "pending",
-               "module" => to_string(module),
-               "opts" => Map.new(opts, fn {k, v} -> {to_string(k), v} end),
-               "version" => variant.version,
-               "resource" => to_string(target.resource),
-               "attachment" => to_string(target.attachment.name)
-             }}
-          end)
-
-        Rows.update_blob(
-          blob,
-          :update_blob,
-          %{
-            metadata: Map.put(blob.metadata || %{}, "__pending_variants__", pending),
-            pending_variants: true
-          },
-          Scope.to_opts(scope)
-        )
-    end
-  end
-
-  defp enqueue(blob, target, scope) do
-    if blob.pending_analyzers and
-         Enum.any?(target.attachment.analyzers || [], &(&1.analyze == :oban)) do
-      AshOban.run_trigger(
-        blob,
-        :run_pending_analyzers,
-        Scope.job_opts(scope, target.blob_resource)
-      )
-    end
-
-    if variants(target, :oban) != [] do
-      AshOban.run_trigger(
-        blob,
-        :run_pending_variants,
-        Scope.job_opts(scope, target.blob_resource)
-      )
     end
   end
 

@@ -134,4 +134,16 @@ defmodule AshStorage.Test.Helpers do
 
     repo.query!("DELETE FROM storage_blobs WHERE variant_of_blob_id = $1", [id])
   end
+
+  @doc """
+  Deletes, on `repo` and outside the sandbox, the committed jobs of blob
+  rows that no longer exist, such as those of the variant rows that a purge
+  removed with their source while a test ran.
+  """
+  def delete_jobs_of_missing_blobs!(repo) do
+    repo.query!(
+      "DELETE FROM oban_jobs WHERE worker LIKE 'AshStorage.%Blob.%' AND NOT EXISTS " <>
+        "(SELECT 1 FROM storage_blobs WHERE id::text = oban_jobs.args -> 'primary_key' ->> 'id')"
+    )
+  end
 end

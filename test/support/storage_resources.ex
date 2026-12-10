@@ -34,7 +34,7 @@ defmodule AshStorage.Test.StorageResources do
   #     `AshStorage.Test.Helpers.signing_secret/0` returns; `nil` leaves it out
   #   * `:grace_period` - `Blob`'s `grace_period`, default the library's
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
-  #     `:triggers` (from `:purge_blob`, `:run_pending_variants`,
+  #     `:triggers` (from `:purge_blob`, `:generate_variant`,
   #     `:run_pending_analyzers`, `:sweep_blob`, each the trigger's name, on the generated
   #     action it maps to), `:max_attempts` (default 3),
   #     `:actor_persister` and `:read_action` (default `:read_blobs`; `nil`
@@ -47,7 +47,7 @@ defmodule AshStorage.Test.StorageResources do
   # `where` matches, or the calculation it is
   @triggers [
     purge_blob: {:state, :purging},
-    run_pending_variants: {:pending_variants, true},
+    generate_variant: :variant_due,
     run_pending_analyzers: {:pending_analyzers, true},
     sweep_blob: :sweepable
   ]

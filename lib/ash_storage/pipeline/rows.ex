@@ -39,17 +39,16 @@ defmodule AshStorage.Pipeline.Rows do
   # What an update of a blob may change. The rest is set when the row is
   # created and stays.
   @updatable [
-    :metadata,
     :analysis,
     :ash_storage,
     :pending_analyzers,
-    :pending_variants,
     :state,
     :checksum
   ]
 
   # What an update of a variant's row may change besides: a claim moves the
   # row to a new key and service, and its end writes what the transform made
+  # and what the service returned from `upload/3`, as a new blob takes it
   @variant_updatable [
     :variant_status,
     :key,
@@ -57,7 +56,8 @@ defmodule AshStorage.Pipeline.Rows do
     :service_opts,
     :filename,
     :content_type,
-    :byte_size
+    :byte_size,
+    :metadata
   ]
 
   @doc """

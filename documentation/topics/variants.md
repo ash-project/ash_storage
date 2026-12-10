@@ -173,7 +173,7 @@ Old variant blobs with outdated digests are not automatically cleaned up. You ca
 
 ## Oban setup
 
-To use `generate: :oban`, add AshOban to your blob resource with a trigger named `:run_pending_variants`. Its `read_action :read_blobs` is optional, and keeps the trigger working whatever primary read the resource declares later; see [Analyzers](analyzers.md#background-analysis-with-ashoban):
+To use `generate: :oban`, add AshOban to your blob resource with a trigger named `:generate_variant`. Its `where` is required: without it the scheduler would enqueue a job for every blob. Its `read_action :read_blobs` is optional, and keeps the trigger working whatever primary read the resource declares later; see [Analyzers](analyzers.md#background-analysis-with-ashoban):
 
 ```elixir
 defmodule MyApp.StorageBlob do
@@ -185,16 +185,16 @@ defmodule MyApp.StorageBlob do
 
   oban do
     triggers do
-      trigger :run_pending_variants do
-        action :run_pending_variants
+      trigger :generate_variant do
+        action :generate_variant
         read_action :read_blobs
 
-        where expr(pending_variants == true)
+        where expr(variant_due)
 
         scheduler_cron("* * * * *")
         max_attempts(3)
-        scheduler_module_name(MyApp.StorageBlob.RunPendingVariantsScheduler)
-        worker_module_name(MyApp.StorageBlob.RunPendingVariantsWorker)
+        scheduler_module_name(MyApp.StorageBlob.GenerateVariantScheduler)
+        worker_module_name(MyApp.StorageBlob.GenerateVariantWorker)
       end
     end
   end
@@ -205,7 +205,9 @@ defmodule MyApp.StorageBlob do
 end
 ```
 
-When a file is attached with oban variants, the pending variant definitions are stored in `blob.metadata["__pending_variants__"]`. The Oban trigger picks up blobs with pending variants, downloads the source, runs each transformation, uploads the results, and updates the status to `"complete"`.
+An attach writes a `:pending` row for each `generate: :oban` variant that accepts the file and has none, and enqueues one job per row, in the transaction that writes the attachment row; a job that runs before that transaction commits finds nothing. A `:failed` row is put back to `:pending` and enqueued again. Each job runs one variant, with the module and options its declaration has when the job runs, found through the attachment rows that hold the source blob. One variant's failure touches no other. A failed attempt puts the row back to `:pending`, and AshOban tries the job again; after the trigger's last attempt the row stays `:failed`, and the scheduler does not take it up again: the next attach of the blob through an attachment that declares the variant does, or a read of its URL once `variant_timeout` has passed. The trigger's `max_attempts` sets the number of attempts; without it AshOban makes one, so a variant's first failure is its last. A row whose variant no attachment holding the source declares any more becomes `:failed`; one whose definition no longer accepts the source becomes `:not_applicable`.
+
+The scheduler's `where`, `variant_due`, holds the rows that are `:pending`, and those `:processing` for longer than `variant_timeout`, whose claimant presumably stopped.
 
 A job carries the actor of the call that enqueued it only when the trigger, or
 the `:ash_oban` application config, has an actor persister. Otherwise it runs
@@ -214,7 +216,7 @@ With policies on the blob resource, see
 [Authorization and multitenancy](authorization.md) for the bypasses the jobs
 need.
 
-If you use `generate: :oban` without this trigger configured, the host resource does not compile, and the error shows the trigger to add.
+If you use `generate: :oban` without this trigger configured, the host resource does not compile, and the error shows the trigger to add; give it `max_attempts` as above.
 
 ## Mixing generation modes
 

@@ -164,6 +164,8 @@ defmodule AshStorage.BlobLockPgTest do
           blob.id
         ])
       end
+
+      AshStorage.Test.Helpers.delete_jobs_of_missing_blobs!(TestRepo)
     end)
 
     Store.reset!()

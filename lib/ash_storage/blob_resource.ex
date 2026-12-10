@@ -29,7 +29,7 @@ defmodule AshStorage.BlobResource do
     `content_type`, `byte_size` and `analysis`, public; and the library's bookkeeping,
     private and not writable: `key`, `checksum`, `service_name`,
     `service_opts`, `ash_storage`, `state`, `pending_analyzers`,
-    `pending_variants`, `inserted_at`, `updated_at`, `variant_of_blob_id`,
+    `inserted_at`, `updated_at`, `variant_of_blob_id`,
     `variant_name`, `variant_digest` and `variant_status`;
   - the identities `:unique_key` and `:unique_variant`;
   - the public relationships `source_blob` and `variants`, which holds the
@@ -64,8 +64,9 @@ defmodule AshStorage.BlobResource do
   - `:create_variant` (create)
   - `:run_pending_analyzers` (update) - runs the `analyze: :oban`
     analyzers
-  - `:run_pending_variants` (update) - generates the
-    `generate: :oban` variants
+  - `:generate_variant` (update) - generates the variant of the variant row
+    it runs on, a `generate: :oban` variant's, with the module and options
+    its declaration has when it runs. It runs without a transaction
   - `:purge_blob` (destroy) - destroys the blob's variants and then the
     record, and deletes their files from storage. It refuses a blob that an
     attachment row still references, and puts such a blob back to `:stored`
@@ -142,19 +143,21 @@ defmodule AshStorage.BlobResource do
       end
 
   AshStorage enqueues its jobs on the triggers named `:purge_blob`,
-  `:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and
+  `:run_pending_analyzers`, `:generate_variant` and `:sweep_blob`, and
   each must run the action of its name: a trigger with one of these names
-  that runs another action does not compile. A trigger's `where` picks the
-  blobs its job is for: `state == :purging` for `:purge_blob`,
-  `pending_analyzers == true` for `:run_pending_analyzers`,
-  `pending_variants == true` for `:run_pending_variants` and `sweepable` for
-  `:sweep_blob`. The `:purge_blob` action purges any blob it is given that no
-  attachment row references, so the `where` of the `:purge_blob` trigger is
-  required: without it the trigger's scheduler would purge every unattached
-  blob, and the resource does not compile. The `where` of the `:sweep_blob`
-  trigger is required too, or its scheduler would enqueue a job for every
-  blob. Other triggers on these actions, under other names, are the
-  application's: AshStorage does not enqueue on them.
+  that runs another action does not compile, and neither does one named
+  `:run_pending_variants` or running it, which `:generate_variant` replaced.
+  A trigger's `where` picks the blobs its job is for: `state == :purging`
+  for `:purge_blob`, `pending_analyzers == true` for
+  `:run_pending_analyzers`, `variant_due` for `:generate_variant` and
+  `sweepable` for `:sweep_blob`. The `:purge_blob` action purges any blob it
+  is given that no attachment row references, so the `where` of the
+  `:purge_blob` trigger is required: without it the trigger's scheduler
+  would purge every unattached blob, and the resource does not compile. The
+  `where` of the `:sweep_blob` and `:generate_variant` triggers is required
+  too, or their schedulers would enqueue a job for every blob. Other
+  triggers on these actions, under other names, are the application's:
+  AshStorage does not enqueue on them.
 
   To sweep unattached blobs on a schedule rather than through
   `AshStorage.Operations.sweep/2`, add a trigger named `:sweep_blob`. Its job

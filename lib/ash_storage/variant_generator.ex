@@ -38,11 +38,11 @@ defmodule AshStorage.VariantGenerator do
 
   @typedoc """
   Who generates: `:attach` for the eager variants of an attach, `:read` for
-  a URL calculation, `:job` for a background job. On a failure the row of
-  `:attach` and `:read` becomes `:failed`; that of `:job` goes back to
-  `:pending`, for the job's next attempt.
+  a URL calculation, `:job` for a background job and `:last_job` for its
+  last attempt. On a failure the row of `:job` goes back to `:pending`, for
+  the job's next attempt; that of the others becomes `:failed`.
   """
-  @type mode :: :attach | :read | :job
+  @type mode :: :attach | :read | :job | :last_job
 
   @doc """
   Returns the ready variant of `source_blob` that `variant_def` declares,
@@ -115,6 +115,107 @@ defmodule AshStorage.VariantGenerator do
       {:ok, []} -> {:ok, nil}
       {:error, _} = error -> error
     end
+  end
+
+  ## Pending rows
+
+  @doc """
+  Writes a `:pending` row for each of `variant_defs` that accepts the
+  source's content type and has none, and puts a `:failed` one back to
+  `:pending`: an attach that declares a variant asks for it again. Returns
+  the rows it wrote, each of which needs a job.
+
+  The caller holds the lock on the source's row, as the link step of an
+  attach does, so no claim inserts a row of this source meanwhile.
+  """
+  @spec pend(struct(), [VariantDefinition.t()], Target.t(), Scope.t()) ::
+          {:ok, [struct()]} | {:error, term()}
+  def pend(source, variant_defs, %Target{} = target, %Scope{} = scope) do
+    content_type = source.content_type || "application/octet-stream"
+
+    with {:ok, service} <- Target.service_context(target, scope) do
+      variant_defs
+      |> Enum.filter(fn variant_def ->
+        {module, _opts} = VariantDefinition.normalize(variant_def)
+        module.accept?(content_type)
+      end)
+      |> Enum.reduce_while({:ok, []}, fn variant_def, {:ok, pended} ->
+        case pend_one(source, variant_def, service, scope) do
+          {:ok, nil} -> {:cont, {:ok, pended}}
+          {:ok, row} -> {:cont, {:ok, pended ++ [row]}}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp pend_one(source, variant_def, {service_mod, ctx}, scope) do
+    digest = VariantDefinition.digest(variant_def)
+
+    case existing(source, variant_def.name, digest, scope) do
+      {:ok, nil} ->
+        with {:ok, key} <- AshStorage.resolve_variant_key(source.key) do
+          attrs = %{
+            key: key,
+            filename: "#{variant_def.name}_#{source.filename}",
+            content_type: source.content_type,
+            service_name: service_mod,
+            service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
+            variant_of_blob_id: BlobKey.value(source),
+            variant_name: to_string(variant_def.name),
+            variant_digest: digest
+          }
+
+          Rows.create_variant(source.__struct__, attrs, :pending, Scope.to_opts(scope))
+        end
+
+      {:ok, %{variant_status: :failed} = row} ->
+        row
+        |> State.update(scope, fn
+          %{variant_status: :failed} = fresh ->
+            {:ok,
+             %{variant_status: :pending, ash_storage: Map.delete(State.read(fresh), "variant")}}
+
+          _fresh ->
+            :unchanged
+        end)
+        |> case do
+          {:ok, %{variant_status: :pending} = row} -> {:ok, row}
+          {:ok, _} -> {:ok, nil}
+          {:error, _} = error -> error
+        end
+
+      {:ok, _row} ->
+        {:ok, nil}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc """
+  Ends a row that no call is generating, without generating it: `:failed`
+  with `reason`, or `:not_applicable`. A row another call has claimed, or
+  that is ready, is left as it is.
+  """
+  @spec settle(struct(), :failed | :not_applicable, String.t() | nil, Scope.t()) ::
+          {:ok, struct()} | {:error, term()}
+  def settle(row, status, reason, %Scope{} = scope) do
+    State.update(row, scope, fn fresh ->
+      if fresh.variant_status == :pending or
+           (fresh.variant_status == :processing and expired?(fresh)) do
+        state = State.read(fresh)
+
+        state =
+          if reason,
+            do: Map.put(state, "variant", %{"error" => reason}),
+            else: Map.delete(state, "variant")
+
+        {:ok, %{variant_status: status, state: :pending, ash_storage: state}}
+      else
+        :unchanged
+      end
+    end)
   end
 
   ## The claim

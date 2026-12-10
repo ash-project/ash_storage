@@ -42,7 +42,6 @@ defmodule AshStorage.AttributeVisibilityTest do
         :inserted_at,
         :updated_at,
         :pending_analyzers,
-        :pending_variants,
         :variant_of_blob_id,
         :variant_name,
         :variant_digest,
@@ -253,14 +252,19 @@ defmodule AshStorage.AttributeVisibilityTest do
           filename: "x.txt"
         )
 
-      for attrs <- [%{service_name: AshStorage.Service.Disk}, %{key: "elsewhere"}] do
+      # the caller's metadata is not the library's to change
+      for attrs <- [
+            %{service_name: AshStorage.Service.Disk},
+            %{key: "elsewhere"},
+            %{metadata: %{"a" => 1}}
+          ] do
         assert_raise ArgumentError, ~r/is set when it is created and not updated/, fn ->
           Rows.update_blob(blob, :update_blob, attrs, [])
         end
       end
 
-      assert {:ok, %{metadata: %{"a" => 1}}} =
-               Rows.update_blob(blob, :update_blob, %{metadata: %{"a" => 1}}, [])
+      assert {:ok, %{analysis: %{"a" => 1}}} =
+               Rows.update_blob(blob, :update_blob, %{analysis: %{"a" => 1}}, [])
     end
   end
 

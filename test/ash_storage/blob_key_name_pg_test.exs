@@ -18,7 +18,7 @@ defmodule AshStorage.BlobKeyNamePgTest do
       blob_key: {:uid, :uuid},
       tables: {"storage_uid_blobs", "storage_uid_attachments"},
       host: AshStorage.BlobKeyNamePgTest.Storage.Post,
-      oban: [triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers]]
+      oban: [triggers: [:purge_blob, :generate_variant, :run_pending_analyzers]]
 
     defmodule Post do
       @moduledoc false
@@ -65,8 +65,8 @@ defmodule AshStorage.BlobKeyNamePgTest do
 
     assert [eager] = Ash.load!(old, :variants).variants
     assert eager.variant_of_blob_id == old.uid
-    assert_enqueued(worker: worker(Blob, :run_pending_variants))
-    assert %{failure: 0} = drain(Blob, :run_pending_variants)
+    assert_enqueued(worker: worker(Blob, :generate_variant))
+    assert %{failure: 0} = drain(Blob, :generate_variant)
 
     variants = Ash.load!(old, :variants).variants
     assert Enum.sort(Enum.map(variants, & &1.variant_name)) == ["eager_upper", "oban_upper"]

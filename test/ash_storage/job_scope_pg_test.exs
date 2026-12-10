@@ -18,7 +18,7 @@ defmodule AshStorage.JobScopePgTest do
     attachment_policies: nil,
     host: AshStorage.JobScopePgTest.Post,
     oban: [
-      triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers],
+      triggers: [:purge_blob, :generate_variant, :run_pending_analyzers],
       actor_persister: AshStorage.Test.ActorPersister
     ]
 
@@ -110,7 +110,7 @@ defmodule AshStorage.JobScopePgTest do
   test "the jobs carry the caller's tenant and actor", %{post: post, tenant: tenant} do
     attach_report!(post, tenant)
 
-    for trigger <- [:run_pending_analyzers, :run_pending_variants] do
+    for trigger <- [:run_pending_analyzers, :generate_variant] do
       assert [job] = all_enqueued(worker: worker(Blob, trigger))
       assert job.args["tenant"] == tenant
       assert job.args["actor"] == %{"id" => @actor.id}
@@ -131,7 +131,7 @@ defmodule AshStorage.JobScopePgTest do
   test "the variant job creates its variant inside the tenant", %{post: post, tenant: tenant} do
     blob = attach_report!(post, tenant)
 
-    assert %{success: 1, failure: 0} = drain(Blob, :run_pending_variants)
+    assert %{success: 1, failure: 0} = drain(Blob, :generate_variant)
 
     assert [variant] = Ash.load!(blob, :variants, tenant: tenant, authorize?: false).variants
     assert variant.org_id == tenant
