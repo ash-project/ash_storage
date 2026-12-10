@@ -35,7 +35,8 @@ defmodule AshStorage.Checks.AshStorageInteraction do
   marked call too, since there is no host action in front of it: authorize
   the caller before you call it. The same goes for
   `AshStorage.Operations.sign_blob_id/4`, which can stamp the blob's
-  `updated_at`.
+  `updated_at`, and for `AshStorage.BlobState.update_ext/4`, which reads and
+  writes the blob as a marked call.
 
   An action with `attach_blob/2` reads the blob a signed blob id names as a
   marked call: with this bypass it finds the blob whatever the caller may

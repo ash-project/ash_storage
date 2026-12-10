@@ -52,7 +52,8 @@ What the other columns hold:
 - `service_opts`: the service options the blob was stored with, for the jobs
   that later read or delete its file;
 - `ash_storage`: the library's bookkeeping on the blob, a map with a
-  version, `"v"`, and each analyzer's status under `"analyzers"`, by name;
+  version, `"v"`, each analyzer's status under `"analyzers"`, by name, and
+  the state extensions keep through `AshStorage.BlobState` under `"ext"`;
 - `variant_of_blob_id`, `variant_name`, `variant_digest`: on a variant's row,
   its source blob, the variant's name, and a digest of its definition;
 - `inserted_at`, `updated_at`: added unless the resource declares attributes
