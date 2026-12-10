@@ -66,7 +66,7 @@ defmodule AshStorage.JobScopePgTest do
   end
 
   @actor %{id: "job-user"}
-  @analyzer to_string(AshStorage.Test.TestAnalyzer)
+  @analyzer "test_analyzer"
 
   setup do
     tenant = Ash.UUID.generate()
@@ -99,12 +99,12 @@ defmodule AshStorage.JobScopePgTest do
 
     assert blob.org_id == tenant.id
     # the entry holds no tenant: a job without one takes the row's
-    assert blob.analyzers[@analyzer] == %{"status" => "pending"}
+    assert blob.ash_storage["analyzers"][@analyzer] == %{"status" => "pending"}
 
     assert {:ok, blob} =
-             Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer, actor: @actor)
+             Operations.run_analyzer(blob, :test_analyzer, actor: @actor)
 
-    assert blob.analyzers[@analyzer]["status"] == "complete"
+    assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
   end
 
   test "the jobs carry the caller's tenant and actor", %{post: post, tenant: tenant} do
@@ -124,7 +124,7 @@ defmodule AshStorage.JobScopePgTest do
     assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
     blob = Ash.get!(Blob, blob.id, tenant: tenant, authorize?: false)
-    assert blob.analyzers[@analyzer]["status"] == "complete"
+    assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
     assert blob.metadata["line_count"] == 2
   end
 
@@ -158,8 +158,8 @@ defmodule AshStorage.JobScopePgTest do
     blob = attach_report!(post, tenant)
 
     assert {:ok, blob} =
-             Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer, actor: @actor)
+             Operations.run_analyzer(blob, :test_analyzer, actor: @actor)
 
-    assert blob.analyzers[@analyzer]["status"] == "complete"
+    assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
   end
 end

@@ -36,7 +36,7 @@ defmodule AshStorage.AttributeVisibilityTest do
         :checksum,
         :service_name,
         :service_opts,
-        :analyzers,
+        :ash_storage,
         :state,
         :inserted_at,
         :updated_at,
@@ -105,6 +105,26 @@ defmodule AshStorage.AttributeVisibilityTest do
     assert :create_attachment in checked
   end
 
+  test "no action takes ash_storage as input" do
+    {:ok, %{blob: blob}} =
+      AshStorage.Operations.attach(
+        Ash.create!(AshStorage.Test.Post, %{title: "state"}),
+        :cover_image,
+        "x",
+        filename: "x.txt"
+      )
+
+    for action <- [:update_blob, :complete_analysis] do
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               Ash.update(blob, %{ash_storage: %{"v" => 1}}, action: action)
+
+      assert Exception.message(error) =~ "ash_storage"
+    end
+
+    assert {:error, %Ash.Error.Invalid{}} =
+             Ash.create(Blob, %{ash_storage: %{"v" => 1}}, action: :create_blob)
+  end
+
   describe "an action of the user's" do
     test "with `default_accept :*` takes only filename and metadata on a blob" do
       {module, _output} =
@@ -149,7 +169,14 @@ defmodule AshStorage.AttributeVisibilityTest do
     @impl true
     def upload(key, data, ctx) do
       :ok = AshStorage.Service.Test.upload(key, data, ctx)
-      {:ok, %{pending_variants: true, state: :purging, metadata: %{"from" => "service"}}}
+
+      {:ok,
+       %{
+         pending_variants: true,
+         state: :purging,
+         ash_storage: %{"v" => 1},
+         metadata: %{"from" => "service"}
+       }}
     end
   end
 
@@ -200,7 +227,9 @@ defmodule AshStorage.AttributeVisibilityTest do
                "upload/3 that a new blob does not take: "
 
     assert [_, refused] = Regex.run(~r/does not take: (.*?)\. /, message)
-    assert refused |> String.split(", ") |> Enum.sort() == [":pending_variants", ":state"]
+
+    assert refused |> String.split(", ") |> Enum.sort() ==
+             [":ash_storage", ":pending_variants", ":state"]
 
     assert Ash.read!(Blob) == []
   end

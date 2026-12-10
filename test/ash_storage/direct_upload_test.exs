@@ -323,13 +323,13 @@ defmodule AshStorage.DirectUploadTest do
       post = Ash.create!(CountingPost, %{})
       blob = direct_upload!(CountingPost, :analyzed, "one\ntwo", filename: "f.txt")
       {:ok, post} = attach_counting(post, :analyzed, blob)
-      analyzers = post.__metadata__[:analyzed_blob].analyzers
+      analyzers = post.__metadata__[:analyzed_blob].ash_storage["analyzers"]
       flush_reads()
 
       assert {:ok, post} = attach_counting(post, :analyzed, blob)
       refute_received {:head, _}
       refute_received {:download, _}
-      assert Ash.get!(AshStorage.Test.Blob, blob.id).analyzers == analyzers
+      assert Ash.get!(AshStorage.Test.Blob, blob.id).ash_storage["analyzers"] == analyzers
       assert post.__metadata__[:analyzed_attachment].blob_id == blob.id
     end
   end

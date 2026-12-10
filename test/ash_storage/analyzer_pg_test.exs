@@ -18,7 +18,6 @@ defmodule AshStorage.AnalyzerPgTest do
     ]
 
   alias AshStorage.Operations
-  alias AshStorage.Test.{FailingAnalyzer, ImageAnalyzer, TestAnalyzer}
 
   # Jobs run without an actor: the triggers have no actor persister
   use AshStorage.Test.StorageResources,
@@ -38,6 +37,51 @@ defmodule AshStorage.AnalyzerPgTest do
 
     @impl true
     def analyze(_path, opts), do: {:ok, %{"opts" => inspect(opts)}}
+  end
+
+  defmodule ProbeAnalyzer do
+    @moduledoc false
+    # Says whether it runs inside a transaction
+    @behaviour AshStorage.Analyzer
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def analyze(_path, _opts),
+      do: {:ok, %{"in_transaction" => AshStorage.TestRepo.in_transaction?()}}
+  end
+
+  defmodule MarkProbeAnalyzer do
+    @moduledoc false
+    # Counts, while it runs, the blobs marked for the analyzer job
+    @behaviour AshStorage.Analyzer
+
+    require Ash.Query
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def analyze(_path, _opts) do
+      marked =
+        AshStorage.AnalyzerPgTest.Blob
+        |> Ash.Query.filter(pending_analyzers == true)
+        |> Ash.count!(action: :read_blobs, authorize?: false)
+
+      {:ok, %{"marked" => marked}}
+    end
+  end
+
+  defmodule RaisingAnalyzer do
+    @moduledoc false
+    @behaviour AshStorage.Analyzer
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def analyze(_path, _opts), do: raise("analyzer raised")
   end
 
   defmodule Storage do
@@ -92,6 +136,13 @@ defmodule AshStorage.AnalyzerPgTest do
 
       has_one_attached :eager_report do
         analyzer(AshStorage.Test.TestAnalyzer)
+        analyzer(AshStorage.Test.ImageAnalyzer)
+        analyzer(AshStorage.AnalyzerPgTest.MarkProbeAnalyzer)
+      end
+
+      has_one_attached :probed do
+        analyzer(:probe, AshStorage.AnalyzerPgTest.ProbeAnalyzer, analyze: :oban)
+        analyzer(:raising, AshStorage.AnalyzerPgTest.RaisingAnalyzer, analyze: :oban)
       end
     end
 
@@ -169,8 +220,6 @@ defmodule AshStorage.AnalyzerPgTest do
     end
   end
 
-  defp key(module), do: to_string(module)
-
   defp attach!(host, name, content, opts \\ []) do
     record = Ash.create!(host, %{title: "post"})
 
@@ -192,19 +241,19 @@ defmodule AshStorage.AnalyzerPgTest do
       {_post, blob} = attach!(Post, :report, "one\ntwo")
 
       blob =
-        put_analyzers!(blob, %{key(TestAnalyzer) => %{"status" => "error", "error" => ":earlier"}})
+        put_analyzers!(blob, %{"test_analyzer" => %{"status" => "error", "error" => ":earlier"}})
 
-      {:ok, blob} = Operations.run_analyzer(blob, TestAnalyzer)
+      {:ok, blob} = Operations.run_analyzer(blob, :test_analyzer)
 
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
     end
 
     test "marks an analyzer as error on failure" do
       {_post, blob} = attach!(Post, :report, "some data")
 
-      {:ok, blob} = Operations.run_analyzer(blob, FailingAnalyzer)
+      {:ok, blob} = Operations.run_analyzer(blob, :failing_analyzer)
 
-      assert blob.analyzers[key(FailingAnalyzer)] == %{
+      assert blob.ash_storage["analyzers"]["failing_analyzer"] == %{
                "status" => "error",
                "error" => ":analysis_failed"
              }
@@ -213,34 +262,45 @@ defmodule AshStorage.AnalyzerPgTest do
     test "marks an analyzer as skipped when the content type is not accepted" do
       {_post, blob} = attach!(Post, :report, "not an image")
 
-      {:ok, blob} = Operations.run_analyzer(blob, ImageAnalyzer)
+      {:ok, blob} = Operations.run_analyzer(blob, :image_analyzer)
 
-      assert blob.analyzers[key(ImageAnalyzer)]["status"] == "skipped"
+      assert blob.ash_storage["analyzers"]["image_analyzer"]["status"] == "skipped"
     end
 
     test "concurrent analyzers don't clobber each other" do
       {_post, blob} = attach!(Post, :report, "hello world")
 
       # Both from the same snapshot of the row, as two jobs would be
-      {:ok, _} = Operations.run_analyzer(blob, TestAnalyzer)
-      {:ok, _} = Operations.run_analyzer(blob, FailingAnalyzer)
+      {:ok, _} = Operations.run_analyzer(blob, :test_analyzer)
+      {:ok, _} = Operations.run_analyzer(blob, :failing_analyzer)
 
       blob = reload!(blob)
-      assert blob.analyzers[key(TestAnalyzer)]["status"] == "complete"
-      assert blob.analyzers[key(FailingAnalyzer)]["status"] == "error"
+      assert blob.ash_storage["analyzers"]["test_analyzer"]["status"] == "complete"
+      assert blob.ash_storage["analyzers"]["failing_analyzer"]["status"] == "error"
       assert blob.metadata["line_count"] == 1
+    end
+
+    test "reads the blob's entries from its stored row, not from the copy given" do
+      {post, copy} = attach!(Post, :plain, "one")
+
+      # attached since the copy was read
+      link!(copy, post, :report)
+      put_analyzers!(copy, %{"test_analyzer" => %{"status" => "pending"}})
+
+      assert {:ok, blob} = Operations.run_analyzer(copy, :test_analyzer)
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
     end
 
     test "returns an error for an analyzer the blob has no entry for" do
       {_post, blob} = attach!(Post, :plain, "data")
 
-      assert {:error, :analyzer_not_configured} = Operations.run_analyzer(blob, TestAnalyzer)
+      assert {:error, :analyzer_not_configured} = Operations.run_analyzer(blob, :test_analyzer)
     end
 
     test "preserves existing metadata when merging" do
       {_post, blob} = attach!(Post, :report, "hello", metadata: %{"custom" => "value"})
 
-      {:ok, blob} = Operations.run_analyzer(blob, TestAnalyzer)
+      {:ok, blob} = Operations.run_analyzer(blob, :test_analyzer)
 
       assert blob.metadata["custom"] == "value"
       assert blob.metadata["line_count"] == 1
@@ -248,11 +308,56 @@ defmodule AshStorage.AnalyzerPgTest do
 
     test "runs an analyzer whatever its status" do
       {_post, blob} = attach!(Post, :report, "one")
-      blob = put_analyzers!(blob, %{key(TestAnalyzer) => %{"status" => "complete"}})
+      blob = put_analyzers!(blob, %{"test_analyzer" => %{"status" => "complete"}})
 
-      {:ok, blob} = Operations.run_analyzer(blob, TestAnalyzer)
+      {:ok, blob} = Operations.run_analyzer(blob, :test_analyzer)
 
       assert blob.metadata["line_count"] == 1
+    end
+  end
+
+  describe ":complete_analysis" do
+    test "refuses an analyzer the blob has no entry for, and writes nothing" do
+      {_post, blob} = attach!(Post, :report, "data")
+
+      assert {:error, %Ash.Error.Invalid{errors: [error]}} =
+               Ash.update(blob, %{analyzer: "unknown", status: "complete", result: %{"x" => 1}},
+                 action: :complete_analysis
+               )
+
+      assert %Ash.Error.Changes.InvalidArgument{field: :analyzer} = error
+
+      stored = reload!(blob)
+      assert stored.ash_storage == blob.ash_storage
+      assert stored.metadata == blob.metadata
+    end
+
+    test "two completions from one stale copy of the blob both land" do
+      {_post, blob} = attach!(Post, :report, "data")
+
+      assert {:ok, _} =
+               Ash.update(
+                 blob,
+                 %{analyzer: "test_analyzer", status: "complete", result: %{"a" => 1}},
+                 action: :complete_analysis
+               )
+
+      assert {:ok, _} =
+               Ash.update(blob, %{analyzer: "failing_analyzer", status: "error", error: "failed"},
+                 action: :complete_analysis
+               )
+
+      blob = reload!(blob)
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
+
+      assert blob.ash_storage["analyzers"]["failing_analyzer"] == %{
+               "status" => "error",
+               "error" => "failed"
+             }
+
+      assert blob.ash_storage["analyzers"]["image_analyzer"] == %{"status" => "pending"}
+      assert blob.metadata["a"] == 1
+      assert blob.pending_analyzers
     end
   end
 
@@ -264,9 +369,9 @@ defmodule AshStorage.AnalyzerPgTest do
       assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
       blob = reload!(blob)
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "complete"}
-      assert blob.analyzers[key(FailingAnalyzer)]["status"] == "error"
-      assert blob.analyzers[key(ImageAnalyzer)] == %{"status" => "skipped"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["failing_analyzer"]["status"] == "error"
+      assert blob.ash_storage["analyzers"]["image_analyzer"] == %{"status" => "skipped"}
       assert blob.metadata["line_count"] == 1
       refute blob.pending_analyzers
     end
@@ -276,16 +381,30 @@ defmodule AshStorage.AnalyzerPgTest do
 
       blob =
         put_analyzers!(blob, %{
-          key(TestAnalyzer) => %{"status" => "complete"},
-          key(FailingAnalyzer) => %{"status" => "error", "error" => ":earlier"},
-          key(ImageAnalyzer) => %{"status" => "skipped"}
+          "test_analyzer" => %{"status" => "complete"},
+          "failing_analyzer" => %{"status" => "error", "error" => ":earlier"},
+          "image_analyzer" => %{"status" => "skipped"}
         })
 
       {:ok, blob} = Ash.update(blob, %{}, action: :run_pending_analyzers)
 
-      assert blob.analyzers[key(TestAnalyzer)]["status"] == "complete"
+      assert blob.ash_storage["analyzers"]["test_analyzer"]["status"] == "complete"
       # the analyzer did not run again
       refute Map.has_key?(blob.metadata, "line_count")
+    end
+
+    test "clears pending_analyzers on a blob that has no pending entry" do
+      {_post, blob} = attach!(Post, :report, "hello")
+
+      # marked, with nothing pending, as a hand-made change could leave it
+      put_analyzers!(blob, %{"test_analyzer" => %{"status" => "complete"}})
+      assert reload!(blob).pending_analyzers
+
+      assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
+
+      blob = reload!(blob)
+      refute blob.pending_analyzers
+      assert blob.ash_storage["analyzers"] == %{"test_analyzer" => %{"status" => "complete"}}
     end
 
     test "passes the declaration's options, atoms and all, to the analyzer" do
@@ -302,7 +421,7 @@ defmodule AshStorage.AnalyzerPgTest do
       assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
       blob = reload!(blob)
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
       assert blob.metadata["opts"] == inspect(mode: :slow)
     end
 
@@ -311,23 +430,23 @@ defmodule AshStorage.AnalyzerPgTest do
 
       blob =
         blob
-        |> put_analyzers!(pending_analyzers([TestAnalyzer]))
+        |> put_analyzers!(pending_analyzers([:test_analyzer]))
         |> Ash.Seed.update!(%{pending_analyzers: true})
 
       AshOban.run_trigger(blob, :run_pending_analyzers)
       assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
       blob = reload!(blob)
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "stale"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "stale"}
       refute blob.pending_analyzers
       refute Map.has_key?(blob.metadata, "line_count")
 
       # declared on the record's other attachment, it runs
       link!(blob, post, :report)
-      put_analyzers!(blob, pending_analyzers([TestAnalyzer]))
+      put_analyzers!(blob, pending_analyzers([:test_analyzer]))
 
       assert {:ok, blob} = Ash.update(reload!(blob), %{}, action: :run_pending_analyzers)
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
     end
 
     test "marks the entries of a detached blob as stale" do
@@ -336,20 +455,20 @@ defmodule AshStorage.AnalyzerPgTest do
 
       {:ok, blob} = Ash.update(reload!(blob), %{}, action: :run_pending_analyzers)
 
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "stale"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "stale"}
       refute Map.has_key?(blob.metadata, "line_count")
     end
 
     test "keeps pending_analyzers set while an analyzer remains pending" do
       {_post, blob} = attach!(Post, :report, "hello")
 
-      {:ok, _} = Operations.run_analyzer(blob, TestAnalyzer)
+      {:ok, _} = Operations.run_analyzer(blob, :test_analyzer)
       assert reload!(blob).pending_analyzers
 
-      {:ok, _} = Operations.run_analyzer(blob, FailingAnalyzer)
+      {:ok, _} = Operations.run_analyzer(blob, :failing_analyzer)
       assert reload!(blob).pending_analyzers
 
-      {:ok, _} = Operations.run_analyzer(blob, ImageAnalyzer)
+      {:ok, _} = Operations.run_analyzer(blob, :image_analyzer)
       refute reload!(blob).pending_analyzers
     end
   end
@@ -370,13 +489,13 @@ defmodule AshStorage.AnalyzerPgTest do
       assert_received {:probe, 0}
 
       blob = Ash.load!(post, report: :blob).report.blob
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "pending"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "pending"}
       assert blob.pending_analyzers
 
       assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
       blob = reload!(blob)
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
       assert blob.metadata["line_count"] == 2
       refute blob.pending_analyzers
     end
@@ -384,7 +503,12 @@ defmodule AshStorage.AnalyzerPgTest do
     test "does not mark the blob for the job when every analyzer is eager" do
       {_post, blob} = attach!(Post, :eager_report, "one")
 
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
+      # an eager analyzer that does not take the file is skipped, not left
+      # pending
+      assert blob.ash_storage["analyzers"]["image_analyzer"] == %{"status" => "skipped"}
+      # not even while the eager analyzers run
+      assert blob.metadata["marked"] == 0
       refute blob.pending_analyzers
       refute reload!(blob).pending_analyzers
     end
@@ -396,23 +520,38 @@ defmodule AshStorage.AnalyzerPgTest do
       attach = &Ash.update!(&1, %{summary_blob_id: id}, action: :update_summary_blob)
 
       other = attach.(other)
-      assert reload!(blob).analyzers[key(TestAnalyzer)] == %{"status" => "pending"}
+      assert reload!(blob).ash_storage["analyzers"]["test_analyzer"] == %{"status" => "pending"}
 
       # no declaration applied for a while, so the job marked the entries
       blob =
         blob
         |> reload!()
         |> put_analyzers!(%{
-          key(TestAnalyzer) => %{"status" => "stale"},
-          key(OptsAnalyzer) => %{"status" => "stale"}
+          "test_analyzer" => %{"status" => "stale"},
+          "opts_analyzer" => %{"status" => "stale"}
         })
         |> Ash.Seed.update!(%{pending_analyzers: false})
 
       attach.(other)
 
       blob = reload!(blob)
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "stale"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "stale"}
       refute blob.pending_analyzers
+    end
+  end
+
+  describe "the analyzer job's transaction" do
+    test "runs the analyzers outside a transaction, and keeps an outcome a later failure follows" do
+      {_post, blob} = attach!(Post, :probed, "data")
+
+      # the first analyzer completes, the second raises, which fails the job
+      assert %{success: 0, discard: 1} = drain(Blob, :run_pending_analyzers)
+
+      blob = reload!(blob)
+      assert blob.metadata["in_transaction"] == false
+      assert blob.ash_storage["analyzers"]["probe"] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["raising"] == %{"status" => "pending"}
+      assert blob.pending_analyzers
     end
   end
 
@@ -433,14 +572,14 @@ defmodule AshStorage.AnalyzerPgTest do
       |> Ash.update!()
 
       blob = reload!(blob)
-      assert blob.analyzers[key(TestAnalyzer)] == %{"status" => "complete"}
-      assert blob.analyzers[key(OptsAnalyzer)] == %{"status" => "pending"}
+      assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["opts_analyzer"] == %{"status" => "pending"}
       assert blob.pending_analyzers
 
       assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
 
       blob = reload!(blob)
-      assert blob.analyzers[key(OptsAnalyzer)] == %{"status" => "complete"}
+      assert blob.ash_storage["analyzers"]["opts_analyzer"] == %{"status" => "complete"}
       assert blob.metadata["line_count"] == 99
     end
 
@@ -454,9 +593,9 @@ defmodule AshStorage.AnalyzerPgTest do
           assert %{success: 1, failure: 0} = drain(Blob, :run_pending_analyzers)
         end)
 
-      assert log =~ "#{key(OptsAnalyzer)}"
+      assert log =~ "#{"opts_analyzer"}"
       assert log =~ "declared differently"
-      assert reload!(blob).analyzers[key(OptsAnalyzer)] == %{"status" => "complete"}
+      assert reload!(blob).ash_storage["analyzers"]["opts_analyzer"] == %{"status" => "complete"}
     end
   end
 end

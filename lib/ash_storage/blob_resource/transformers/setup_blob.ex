@@ -78,7 +78,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:service_name, :atom, [allow_nil?: false] ++ internal},
       {:service_opts, :map, [allow_nil?: true, default: %{}] ++ internal},
       {:metadata, :map, [allow_nil?: true, default: %{}] ++ public},
-      {:analyzers, :map, [allow_nil?: true, default: %{}] ++ internal},
+      # the library's bookkeeping on the blob (`AshStorage.Pipeline.State`)
+      {:ash_storage, :map, [allow_nil?: false, default: %{}] ++ internal},
       # Where the blob is in its life: `:pending` while an attach uploads its
       # file or a direct upload has not been confirmed, `:stored` once its file
       # is in the service, `:purging`
@@ -244,15 +245,21 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
 
   defp add_actions({:error, error}), do: {:error, error}
 
+  # Where the identities are checked in a `before_action` hook, an update
+  # cannot be atomic; elsewhere these updates are
+  defp require_atomic?(dsl_state), do: not InternalActions.pre_check?(dsl_state)
+
+  # Reads the row again under its lock and writes the analyzer's entry, so it
+  # is not atomic
   defp add_complete_analysis_action(dsl_state) do
-    {:ok, analyzer_key_arg} =
-      Ash.Resource.Builder.build_action_argument(:analyzer_key, :string, allow_nil?: false)
+    {:ok, analyzer_arg} =
+      Ash.Resource.Builder.build_action_argument(:analyzer, :string, allow_nil?: false)
 
     {:ok, status_arg} =
       Ash.Resource.Builder.build_action_argument(:status, :string, allow_nil?: false)
 
-    {:ok, metadata_to_merge_arg} =
-      Ash.Resource.Builder.build_action_argument(:metadata_to_merge, :map, default: %{})
+    {:ok, result_arg} =
+      Ash.Resource.Builder.build_action_argument(:result, :map, default: %{})
 
     {:ok, error_arg} =
       Ash.Resource.Builder.build_action_argument(:error, :string, allow_nil?: true)
@@ -262,16 +269,12 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
 
     Ash.Resource.Builder.add_action(dsl_state, :update, :complete_analysis,
       accept: [],
-      arguments: [analyzer_key_arg, status_arg, metadata_to_merge_arg, error_arg],
+      arguments: [analyzer_arg, status_arg, result_arg, error_arg],
       changes: [complete_change],
-      require_atomic?: require_atomic?(dsl_state),
+      require_atomic?: false,
       atomic_upgrade_with: :read_blobs
     )
   end
-
-  # Where the identities are checked in a `before_action` hook, an update
-  # cannot be atomic; elsewhere these updates are
-  defp require_atomic?(dsl_state), do: not InternalActions.pre_check?(dsl_state)
 
   defp add_create_variant_action(dsl_state) do
     Ash.Resource.Builder.add_action(dsl_state, :create, :create_variant, accept: [])
@@ -295,8 +298,12 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
         AshStorage.BlobResource.Changes.RunPendingAnalyzers
       )
 
+    # Without a transaction: the download and the analyzers run without
+    # holding the blob's row, and each outcome is a short write of its own
+    # that a later failure does not roll back
     Ash.Resource.Builder.add_action(dsl_state, :update, :run_pending_analyzers,
       accept: [],
+      transaction?: false,
       require_atomic?: false,
       changes: [change],
       atomic_upgrade_with: :read_blobs

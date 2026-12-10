@@ -209,23 +209,27 @@ defmodule AshStorage.ChecksumTest do
     end
 
     test "is analyzed after a verified download, and not when the file changed" do
-      analyzers = AshStorage.Test.Helpers.pending_analyzers([AshStorage.Test.TestAnalyzer])
-      key = to_string(AshStorage.Test.TestAnalyzer)
+      analyzers = AshStorage.Test.Helpers.pending_analyzers([:test_analyzer])
+      key = "test_analyzer"
 
       # the analyzer is declared by the attachment that holds the blob
       post = Ash.create!(AshStorage.Test.AnalyzablePost, %{title: "p"})
 
-      blob = Ash.Seed.update!(stored_blob(@md5), %{analyzers: analyzers})
+      blob = AshStorage.Test.Helpers.put_analyzers!(stored_blob(@md5), analyzers)
       AshStorage.Test.Helpers.link!(blob, post, :document)
-      assert {:ok, analyzed} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
-      assert analyzed.analyzers[key]["status"] == "complete"
+      assert {:ok, analyzed} = Operations.run_analyzer(blob, :test_analyzer)
+      assert analyzed.ash_storage["analyzers"][key]["status"] == "complete"
 
-      tampered = Ash.Seed.update!(stored_blob(@md5), %{analyzers: analyzers})
+      tampered = AshStorage.Test.Helpers.put_analyzers!(stored_blob(@md5), analyzers)
       AshStorage.Test.Helpers.link!(tampered, post, :document)
       tamper(tampered)
 
-      result = Operations.run_analyzer(tampered, AshStorage.Test.TestAnalyzer)
-      refute match?({:ok, %{analyzers: %{^key => %{"status" => "complete"}}}}, result)
+      result = Operations.run_analyzer(tampered, :test_analyzer)
+
+      refute match?(
+               {:ok, %{ash_storage: %{"analyzers" => %{^key => %{"status" => "complete"}}}}},
+               result
+             )
     end
 
     test "gets a variant from a verified download, and none when the file changed" do

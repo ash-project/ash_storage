@@ -565,12 +565,14 @@ defmodule AshStorage.Operations do
   @doc """
   Run a specific analyzer on a blob, downloading the file from storage if needed.
 
-  It runs the analyzer whatever the status of its entry: it downloads the
-  blob's file, runs the analyzer with the options its declaration has now, and
-  updates the blob's metadata and analyzer status. An analyzer that no
-  attachment holding the blob declares any more is marked `"stale"` instead.
-  A blob without an entry for the analyzer gives
-  `{:error, :analyzer_not_configured}`.
+  `name` is the analyzer's name, as an atom or a string, such as
+  `:dimensions`. It runs the analyzer whatever the status of its entry: it
+  downloads the blob's file, runs the analyzer with the options its
+  declaration has now, and updates the blob's metadata and analyzer status.
+  An analyzer that no attachment holding the blob declares any more is
+  marked `"stale"` instead. Whether the blob has an entry for the analyzer is
+  read from its stored row, not from the copy given; without one the result
+  is `{:error, :analyzer_not_configured}`.
 
   ## Options
 
@@ -584,7 +586,7 @@ defmodule AshStorage.Operations do
   Without a tenant, a blob resource with attribute multitenancy runs in the
   tenant of the blob's row.
   """
-  def run_analyzer(blob, analyzer_module, opts \\ []) do
-    AshStorage.Pipeline.Analysis.run_pending(blob, analyzer_module, opts)
+  def run_analyzer(blob, name, opts \\ []) do
+    AshStorage.Pipeline.Analysis.run_pending(blob, name, opts)
   end
 end

@@ -22,19 +22,17 @@ defmodule AshStorage.Pipeline.Rows do
     :checksum,
     :service_name,
     :service_opts,
-    :metadata,
-    :analyzers
+    :metadata
   ]
 
-  # A variant's row takes the same, but no analyzers, and names its source
-  @variant_attributes List.delete(@blob_attributes, :analyzers) ++
-                        [:variant_of_blob_id, :variant_name, :variant_digest]
+  # A variant's row takes the same and names its source
+  @variant_attributes @blob_attributes ++ [:variant_of_blob_id, :variant_name, :variant_digest]
 
   # What an update of a blob may change. The rest is set when the row is
   # created and stays.
   @updatable [
     :metadata,
-    :analyzers,
+    :ash_storage,
     :pending_analyzers,
     :pending_variants,
     :state,
