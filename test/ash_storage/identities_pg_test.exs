@@ -203,7 +203,7 @@ defmodule AshStorage.IdentitiesPgTest do
     end
   end
 
-  test "of two calls that generate a variant at once, the second keeps the first's row" do
+  test "of two calls that generate a variant at once, the second finds it claimed and uploads nothing" do
     {:ok, %{blob: source}} = attach(post!(PgPost), :cover_image, "x")
     {:ok, target} = AshStorage.Pipeline.resolve(PgPost, :cover_image)
 
@@ -215,19 +215,23 @@ defmodule AshStorage.IdentitiesPgTest do
 
     keys = Store.list_keys()
 
+    # the second starts while the first transforms
     [first, second] =
-      [50, 400]
+      [400, 0]
       |> Enum.map(fn sleep ->
-        Task.async(fn ->
-          Process.put(:variant_sleep, sleep)
-          AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
-        end)
+        task =
+          Task.async(fn ->
+            Process.put(:variant_sleep, sleep)
+            AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+          end)
+
+        Process.sleep(100)
+        task
       end)
       |> Task.await_many(10_000)
 
-    assert {:ok, %{id: id} = winner} = first
-    assert {:ok, %{id: ^id}} = second
-    # the second call's upload is deleted again
+    assert {:ok, winner} = first
+    assert {:error, :not_claimable} = second
     assert Store.list_keys() -- keys == [winner.key]
   end
 
@@ -405,8 +409,8 @@ defmodule AshStorage.IdentitiesPgTest do
   end
 
   # Deletes what the race committed: the post, its attachment rows, every
-  # blob a successful attach created (a replaced one is gone already) and the
-  # variant job each of them enqueued, and the files
+  # blob a successful attach created (a replaced one is gone already) with
+  # its variant rows, the jobs enqueued for them, and the files
   defp cleanup(post, blob_ids) do
     Sandbox.unboxed_run(TestRepo, fn ->
       {:ok, id} = Ecto.UUID.dump(post.id)
@@ -419,6 +423,7 @@ defmodule AshStorage.IdentitiesPgTest do
       ids = Enum.uniq(Enum.map(rows, fn [blob_id] -> Ecto.UUID.cast!(blob_id) end) ++ blob_ids)
 
       for blob_id <- ids do
+        AshStorage.Test.Helpers.delete_variant_rows!(TestRepo, blob_id)
         TestRepo.query!("DELETE FROM storage_blobs WHERE id = $1", [Ecto.UUID.dump!(blob_id)])
 
         TestRepo.query!("DELETE FROM oban_jobs WHERE args -> 'primary_key' ->> 'id' = $1", [

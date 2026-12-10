@@ -163,7 +163,7 @@ defmodule AshStorage.VariantTest do
   end
 
   describe "failing variants" do
-    test "failing transform does not create a variant blob" do
+    test "a failing transform stores no file and lists no variant; its row is :failed" do
       post =
         AshStorage.Test.VariantPost
         |> Ash.Changeset.for_create(:create, %{title: "test"})
@@ -200,6 +200,11 @@ defmodule AshStorage.VariantTest do
 
       assert Enum.sort(AshStorage.Service.Test.list_keys()) == keys
       assert Enum.map(Ash.load!(blob, :variants).variants, & &1.id) == variants
+
+      assert %{variant_status: :failed} =
+               blob.__struct__
+               |> Ash.Query.filter(variant_of_blob_id == ^blob.id and variant_name == "fail")
+               |> Ash.read_one!(action: :read_blobs, authorize?: false)
     end
   end
 

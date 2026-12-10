@@ -55,6 +55,8 @@ What the other columns hold:
 - `ash_storage`: the library's bookkeeping on the blob, a map with a
   version, `"v"`, each analyzer's status under `"analyzers"`, by name, and
   the state extensions keep through `AshStorage.BlobState` under `"ext"`;
+  on a variant's row, the token of the call that generates it, or the
+  reason it failed, under `"variant"`;
 - `variant_of_blob_id`, `variant_name`, `variant_digest`: on a variant's row,
   its source blob, the variant's name, and a digest of its definition;
 - `variant_status`: on a variant's row, `ready` once its file is stored,
@@ -283,3 +285,10 @@ the identities in a `before_action` hook of every create and update, through
 the resource's primary read, so a primary read that hides rows hides them
 from the check, and an update action you declare on a blob or attachment
 resource needs `require_atomic? false`.
+
+On ETS rows are not locked either: the lock AshStorage takes on a blob's
+row is a plain read. A variant's claim is therefore not exclusive there:
+two calls that generate one variant at the same moment can both generate
+it, and, where both pass the identity check before either writes, both
+insert a row for it. On Mnesia the claim runs in a transaction that locks
+the blob resource's table, so one call generates the variant.

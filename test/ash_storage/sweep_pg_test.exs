@@ -223,6 +223,35 @@ defmodule AshStorage.SweepPgTest do
     assert {:ok, %{state: :stored}} = reread(variant)
   end
 
+  test "an old variant row that is not ready is not swept; it goes with its source" do
+    # a source that no attachment row references
+    source = aged!(Plain.Blob)
+
+    variants =
+      for status <- [:pending, :processing, :failed] do
+        variant =
+          aged!(Plain.Blob, %{
+            variant_of_blob_id: source.id,
+            variant_name: "v_#{status}",
+            variant_digest: "d",
+            variant_status: status,
+            state: :pending
+          })
+
+        assert {:ok, _} = Ash.update(variant, %{}, action: :sweep_blob, authorize?: false)
+        assert {:ok, %{state: :pending, variant_status: ^status}} = reread(variant)
+        variant
+      end
+
+    assert {:ok, %{unattached: 1}} = Operations.sweep(Plain.Blob, dry_run?: true)
+    assert {:ok, %{purged: 1}} = Operations.sweep(Plain.Blob)
+
+    for blob <- [source | variants] do
+      assert {:error, _} = reread(blob)
+      refute Store.exists?(blob.key)
+    end
+  end
+
   test "takes at most :limit blobs, oldest first" do
     # Written out of age order, with ids in the order written, so that a read
     # in the table's order or the primary key's does not give the oldest

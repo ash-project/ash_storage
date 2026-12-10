@@ -38,6 +38,9 @@ defmodule AshStorage.BlobResource do
   - the private calculation `sweepable`, true for a source blob that is not
     `:purging`, whose `updated_at` is older than the `grace_period`, and that
     no attachment row references;
+  - the private calculation `variant_due`, true for a variant row that is
+    `:pending`, or `:processing` with an `updated_at` older than the
+    `variant_timeout`: a variant no call is generating;
   - the actions below, and a primary `:read` when the resource declares none.
 
   [Database](database.md) describes each attribute and identity, the primary
@@ -215,6 +218,18 @@ defmodule AshStorage.BlobResource do
         `:sweep_blob` action purge it. It has to outlast the upload URLs a
         direct upload hands out and the attach that follows them. It is also
         the longest a signed blob id can be valid.
+        """
+      ],
+      variant_timeout: [
+        type: {:tuple, [:pos_integer, {:one_of, [:second, :minute, :hour, :day, :week]}]},
+        default: {15, :minute},
+        doc: """
+        How long a variant's generation may take. A call that generates a
+        variant claims its row for this long; once it has passed without the
+        variant being ready, another call may take the row over and generate
+        it again, and the first call's file is discarded. It is also how long
+        a failed variant waits before a read of its URL tries it again. Make
+        it longer than the slowest transform.
         """
       ],
       signing_secret: [

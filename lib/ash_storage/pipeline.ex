@@ -331,19 +331,25 @@ defmodule AshStorage.Pipeline do
   @doc """
   Generates the attachment's eager variants of `blob`, in the order they are
   declared, and stops at the first that fails. A variant that does not accept
-  the blob's content type is skipped. Runs before the action's transaction,
-  so that a variant generated at the same moment by another call is found
-  instead of failing the attach.
+  the blob's content type is skipped, and so is one that another call is
+  generating or has taken over from this one. A variant that failed before
+  is tried again. Runs before the action's transaction, so the claims and
+  the generation hold no lock of the action's.
   """
   @spec generate_eager(struct(), Target.t(), Scope.t()) :: :ok | {:error, term()}
   def generate_eager(blob, %Target{} = target, %Scope{} = scope) do
     target
     |> variants(:eager)
     |> Enum.reduce_while(:ok, fn variant, :ok ->
-      case AshStorage.VariantGenerator.generate(blob, variant, target, scope) do
-        {:ok, _variant_blob} -> {:cont, :ok}
-        {:error, :not_accepted} -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
+      case AshStorage.VariantGenerator.generate(blob, variant, target, scope, :attach) do
+        {:ok, _variant_blob} ->
+          {:cont, :ok}
+
+        {:error, reason} when reason in [:not_accepted, :not_claimable, :claim_lost] ->
+          {:cont, :ok}
+
+        {:error, _} = error ->
+          {:halt, error}
       end
     end)
   end
