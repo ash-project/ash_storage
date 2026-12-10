@@ -65,7 +65,7 @@ defmodule AshStorage.AttachMatrixTest do
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
-          assert blob.metadata["line_count"] == 2
+          assert blob.analysis["test_analyzer"]["line_count"] == 2
         end)
       end
 
@@ -436,7 +436,7 @@ defmodule AshStorage.AttachMatrixTest do
                    [filename: upload.filename, content_type: upload.content_type] ++ m.caller
                  )
 
-        assert blob.metadata["line_count"] == 2
+        assert blob.analysis["test_analyzer"]["line_count"] == 2
       end)
     end
   end

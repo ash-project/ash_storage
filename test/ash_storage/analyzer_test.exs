@@ -29,6 +29,17 @@ defmodule AshStorage.AnalyzerTest do
     def analyze(_path, _opts), do: {:error, {:unreadable, String.duplicate("x", 600)}}
   end
 
+  defmodule AtomKeysAnalyzer do
+    @moduledoc false
+    @behaviour AshStorage.Analyzer
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def analyze(_path, _opts), do: {:ok, %{width: 1, nested: %{depth: [%{at: 2}]}}}
+  end
+
   # A polymorphic attachment resource for the hosts of this file
   defmodule Storage do
     @moduledoc false
@@ -57,6 +68,16 @@ defmodule AshStorage.AnalyzerTest do
 
       has_one_attached :too_large do
         analyzer(AshStorage.AnalyzerTest.TooLargeAnalyzer)
+      end
+
+      has_one_attached :atoms do
+        analyzer(AshStorage.AnalyzerTest.AtomKeysAnalyzer)
+      end
+
+      # one module twice, under two names: each result is kept apart
+      has_one_attached :counted do
+        analyzer(:lines, AshStorage.Test.TestAnalyzer)
+        analyzer(:words, {AshStorage.Test.TestAnalyzer, include_word_count: true})
       end
 
       has_one_attached :long_reason do
@@ -90,8 +111,8 @@ defmodule AshStorage.AnalyzerTest do
         )
 
       # TestAnalyzer with include_word_count: true
-      assert blob.metadata["word_count"] == 2
-      assert blob.metadata["line_count"] == 1
+      assert blob.analysis["test_analyzer"]["word_count"] == 2
+      assert blob.analysis["test_analyzer"]["line_count"] == 1
     end
 
     test "skips analyzers that don't accept the content type" do
@@ -104,7 +125,7 @@ defmodule AshStorage.AnalyzerTest do
         )
 
       # ImageAnalyzer doesn't accept text/plain
-      refute Map.has_key?(blob.metadata, "width")
+      refute Map.has_key?(blob.analysis, "image_analyzer")
       # and its entry says it was skipped
       assert blob.ash_storage["analyzers"]["image_analyzer"]["status"] == "skipped"
     end
@@ -132,7 +153,7 @@ defmodule AshStorage.AnalyzerTest do
       # TestAnalyzer should still run successfully after the failure
       assert blob.ash_storage["analyzers"]["test_analyzer"]["status"] == "complete"
       refute Map.has_key?(blob.ash_storage["analyzers"]["test_analyzer"], "error")
-      assert blob.metadata["line_count"] == 1
+      assert blob.analysis["test_analyzer"]["line_count"] == 1
     end
 
     test "a later success clears the reason of an earlier failure" do
@@ -188,6 +209,7 @@ defmodule AshStorage.AnalyzerTest do
         )
 
       assert blob.ash_storage == %{}
+      assert blob.analysis == %{}
       assert blob.metadata == %{}
     end
 
@@ -204,10 +226,10 @@ defmodule AshStorage.AnalyzerTest do
           content_type: "text/plain"
         )
 
-      assert blob.metadata["line_count"] == 3
+      assert blob.analysis["test_analyzer"]["line_count"] == 3
     end
 
-    test "preserves user-provided metadata alongside analyzer results" do
+    test "leaves the caller's metadata as it is" do
       post = create_post!()
 
       {:ok, %{blob: blob}} =
@@ -217,8 +239,35 @@ defmodule AshStorage.AnalyzerTest do
           metadata: %{"custom" => "value"}
         )
 
-      assert blob.metadata["custom"] == "value"
-      assert blob.metadata["line_count"] == 1
+      assert blob.metadata == %{"custom" => "value"}
+      assert blob.analysis["test_analyzer"]["line_count"] == 1
+    end
+
+    test "keeps each analyzer's result under its name, so equal keys do not collide" do
+      post = Ash.create!(FailurePost, %{})
+
+      {:ok, %{blob: blob}} =
+        Operations.attach(post, :counted, "one two\nthree",
+          filename: "c.txt",
+          content_type: "text/plain"
+        )
+
+      assert blob.analysis == %{
+               "lines" => %{"line_count" => 2},
+               "words" => %{"line_count" => 2, "word_count" => 3}
+             }
+
+      assert blob.metadata == %{}
+    end
+
+    test "stores a result with string keys" do
+      post = Ash.create!(FailurePost, %{})
+      {:ok, %{blob: blob}} = Operations.attach(post, :atoms, "x", filename: "a.txt")
+
+      assert blob.analysis["atom_keys_analyzer"] ==
+               %{"width" => 1, "nested" => %{"depth" => [%{"at" => 2}]}}
+
+      assert Ash.get!(AshStorage.Test.Blob, blob.id).analysis == blob.analysis
     end
 
     test "an entry holds the analyzer's status only, not its options" do
@@ -231,7 +280,7 @@ defmodule AshStorage.AnalyzerTest do
         )
 
       assert blob.ash_storage["analyzers"]["test_analyzer"] == %{"status" => "complete"}
-      assert blob.metadata["word_count"] == 1
+      assert blob.analysis["test_analyzer"]["word_count"] == 1
     end
   end
 
@@ -257,7 +306,7 @@ defmodule AshStorage.AnalyzerTest do
 
       stored = Ash.get!(AshStorage.Test.Blob, blob.id)
       assert stored.ash_storage == blob.ash_storage
-      assert stored.metadata == blob.metadata
+      assert stored.analysis == blob.analysis
     end
 
     test "refuses a status no outcome has", %{blob: blob} do
@@ -280,7 +329,9 @@ defmodule AshStorage.AnalyzerTest do
 
       assert updated.ash_storage["analyzers"]["a"] == %{"status" => "complete"}
       assert updated.ash_storage["analyzers"]["b"] == %{"status" => "error", "error" => "failed"}
-      assert updated.metadata["a"] == 1
+      assert updated.analysis["a"] == %{"a" => 1}
+      refute Map.has_key?(updated.analysis, "b")
+      refute Map.has_key?(updated.metadata, "a")
     end
   end
 end

@@ -34,7 +34,7 @@ The metadata map returned from `transform/3` can include:
 
 - `:content_type` — the MIME type of the output (defaults to the source blob's content type)
 - `:filename` — override the variant blob's filename (defaults to `"variant_name_original_filename"`)
-- Any other keys are stored in the variant blob's `metadata` map.
+- Any other keys are stored in the variant blob's `analysis`, under `"transform"`, with string keys.
 
 ## Adding variants to attachments
 

@@ -125,7 +125,7 @@ defmodule AshStorage.JobScopePgTest do
 
     blob = Ash.get!(Blob, blob.id, tenant: tenant, authorize?: false)
     assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
-    assert blob.metadata["line_count"] == 2
+    assert blob.analysis["test_analyzer"]["line_count"] == 2
   end
 
   test "the variant job creates its variant inside the tenant", %{post: post, tenant: tenant} do

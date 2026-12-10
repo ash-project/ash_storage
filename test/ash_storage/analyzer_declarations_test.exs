@@ -131,7 +131,7 @@ defmodule AshStorage.AnalyzerDeclarationsTest do
       end)
 
     assert_received {:rerun, blob}
-    {blob.metadata["opts"], log}
+    {blob.analysis["opts_analyzer"]["opts"], log}
   end
 
   test "a polymorphic row runs the declaration of the host its record_type names" do

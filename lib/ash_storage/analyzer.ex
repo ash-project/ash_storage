@@ -30,8 +30,9 @@ defmodule AshStorage.Analyzer do
   @doc """
   Analyze a file and return extracted metadata.
 
-  The file is available at the given path for analysis. Returns a map
-  of metadata keys and values that will be merged into the blob's metadata.
+  The file is available at the given path for analysis. Returns a map that
+  is stored, with string keys, under the analyzer's name in the blob's
+  `analysis`.
   """
   @callback analyze(path :: String.t(), opts :: keyword()) ::
               {:ok, map()} | {:error, term()}

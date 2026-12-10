@@ -23,10 +23,11 @@ defmodule AshStorage.AttributeVisibilityTest do
              }
     end
 
-    test "content_type and byte_size are public, not writable" do
-      assert visibility(Blob, [:content_type, :byte_size]) == %{
+    test "content_type, byte_size and analysis are public, not writable" do
+      assert visibility(Blob, [:content_type, :byte_size, :analysis]) == %{
                content_type: {true, false},
-               byte_size: {true, false}
+               byte_size: {true, false},
+               analysis: {true, false}
              }
     end
 
@@ -105,7 +106,7 @@ defmodule AshStorage.AttributeVisibilityTest do
     assert :create_attachment in checked
   end
 
-  test "no action takes ash_storage as input" do
+  test "no action takes ash_storage or analysis as input" do
     {:ok, %{blob: blob}} =
       AshStorage.Operations.attach(
         Ash.create!(AshStorage.Test.Post, %{title: "state"}),
@@ -114,15 +115,17 @@ defmodule AshStorage.AttributeVisibilityTest do
         filename: "x.txt"
       )
 
-    for action <- [:update_blob, :complete_analysis] do
-      assert {:error, %Ash.Error.Invalid{} = error} =
-               Ash.update(blob, %{ash_storage: %{"v" => 1}}, action: action)
+    for attribute <- [:ash_storage, :analysis] do
+      for action <- [:update_blob, :complete_analysis] do
+        assert {:error, %Ash.Error.Invalid{} = error} =
+                 Ash.update(blob, %{attribute => %{"v" => 1}}, action: action)
 
-      assert Exception.message(error) =~ "ash_storage"
+        assert Exception.message(error) =~ to_string(attribute)
+      end
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               Ash.create(Blob, %{attribute => %{"v" => 1}}, action: :create_blob)
     end
-
-    assert {:error, %Ash.Error.Invalid{}} =
-             Ash.create(Blob, %{ash_storage: %{"v" => 1}}, action: :create_blob)
   end
 
   describe "an action of the user's" do

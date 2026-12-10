@@ -118,7 +118,7 @@ defmodule AshStorage.AuthorizationGuideTest do
 
     blob = Ash.get!(StorageBlob, blob.id, authorize?: false)
     assert blob.ash_storage["analyzers"]["image_dimensions"]["status"] == "complete"
-    assert blob.metadata["width"] == 5
+    assert blob.analysis["image_dimensions"]["width"] == 5
   end
 
   test "a direct upload is prepared for whoever may attach it", %{post: post} do

@@ -1,7 +1,7 @@
 defmodule AshStorage.VariantGenerator do
   @moduledoc false
 
-  alias AshStorage.Pipeline.{BlobKey, Scope, Target}
+  alias AshStorage.Pipeline.{BlobKey, Scope, State, Target}
   alias AshStorage.Service.Context
   alias AshStorage.VariantDefinition
 
@@ -116,9 +116,12 @@ defmodule AshStorage.VariantGenerator do
     variant_filename =
       Map.get(transform_metadata, :filename, "#{variant_name}_#{source_blob.filename}")
 
-    extra_metadata =
-      transform_metadata
-      |> Map.drop([:content_type, :filename])
+    # the rest of what the transform returned
+    analysis =
+      case Map.drop(transform_metadata, [:content_type, :filename]) do
+        extra when extra == %{} -> %{}
+        extra -> %{"transform" => State.stringify_keys(extra)}
+      end
 
     # Mirrors what attach.ex and handle_file_argument.ex already do for the
     # primary upload: without this, ctx.content_type and ctx.filename are
@@ -141,7 +144,7 @@ defmodule AshStorage.VariantGenerator do
           checksum: checksum,
           service_name: service_mod,
           service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
-          metadata: extra_metadata,
+          analysis: analysis,
           variant_of_blob_id: BlobKey.value(source_blob),
           variant_name: to_string(variant_name),
           variant_digest: digest

@@ -160,7 +160,7 @@ defmodule AshStorage.AttachMatrixPgTest do
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
-          assert blob.metadata["line_count"] == 2
+          assert blob.analysis["test_analyzer"]["line_count"] == 2
           refute blob.pending_analyzers
         end)
       end

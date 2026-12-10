@@ -78,6 +78,9 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:service_name, :atom, [allow_nil?: false] ++ internal},
       {:service_opts, :map, [allow_nil?: true, default: %{}] ++ internal},
       {:metadata, :map, [allow_nil?: true, default: %{}] ++ public},
+      # what the analyzers found, by analyzer name, and on a variant's row
+      # what its transform returned, under "transform"
+      {:analysis, :map, [allow_nil?: false, default: %{}] ++ read_only},
       # the library's bookkeeping on the blob (`AshStorage.Pipeline.State`)
       {:ash_storage, :map, [allow_nil?: false, default: %{}] ++ internal},
       # Where the blob is in its life: `:pending` while an attach uploads its
