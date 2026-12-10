@@ -5,7 +5,7 @@ defmodule AshStorage.SweepTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureLog
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Context
@@ -55,7 +55,7 @@ defmodule AshStorage.SweepTest do
 
         update :set_cover_blob do
           require_atomic? false
-          argument :cover_blob_id, :uuid, allow_nil?: true
+          argument :cover_blob_id, :string, allow_nil?: true
 
           change attach_blob(:cover, argument: :cover_blob_id)
         end
@@ -130,7 +130,8 @@ defmodule AshStorage.SweepTest do
     end
 
     test "when it was prepared for a direct upload and never attached" do
-      {:ok, %{blob: blob}} = Operations.prepare_direct_upload(Post, :cover, filename: "d.txt")
+      {:ok, upload} = Operations.prepare_direct_upload(Post, :cover, filename: "d.txt")
+      blob = prepared_blob!(upload, @blob)
       aged!(blob)
 
       assert {:ok, %{unattached: 1, purged: 1}} = Operations.sweep(@blob)
@@ -142,7 +143,9 @@ defmodule AshStorage.SweepTest do
 
       assert {:error, _} =
                post!()
-               |> Ash.Changeset.for_update(:set_cover_blob, %{cover_blob_id: blob.id})
+               |> Ash.Changeset.for_update(:set_cover_blob, %{
+                 cover_blob_id: signed_id(blob, Post, :cover)
+               })
                |> Ash.Changeset.before_action(&Ash.Changeset.add_error(&1, "a later hook failed"))
                |> Ash.update()
 

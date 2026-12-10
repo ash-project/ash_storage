@@ -5,6 +5,9 @@ defmodule AshStorage.Test.Helpers do
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
 
+  @doc "The `signing_secret` of the test blob resources."
+  def signing_secret, do: "ash-storage-test-signing-secret-0123456789"
+
   @doc "A path named `name` in the test's temporary directory."
   def tmp_path(name), do: Path.join(Process.get(:ash_storage_tmp_dir), name)
 
@@ -25,21 +28,47 @@ defmodule AshStorage.Test.Helpers do
     {filename, opts} = Keyword.pop(opts, :filename, "#{name}.txt")
     {content_type, opts} = Keyword.pop(opts, :content_type, "text/plain")
 
-    {:ok, %{blob: blob}} =
+    {:ok, upload} =
       Operations.prepare_direct_upload(
         resource,
         name,
         [filename: filename, content_type: content_type, byte_size: byte_size(content)] ++ opts
       )
 
+    blob = prepared_blob!(upload, AshStorage.Info.storage_blob_resource!(resource), opts)
     :ok = Store.upload(blob.key, content, AshStorage.Service.Context.new([]))
     blob
   end
 
-  @doc "Runs `record`'s `update_<name>_blob` action with `blob`'s id."
+  @doc """
+  The blob of a prepared direct upload: verifies its signed id with the test
+  secret and reads the blob its `b` claim names, in the tenant of `opts`.
+  """
+  def prepared_blob!(%AshStorage.DirectUpload{signed_blob_id: id}, blob_resource, opts \\ []) do
+    {:ok, %{"b" => key}} = AshStorage.Token.verify(id, signing_secret(), purpose: :attach_blob)
+
+    Ash.get!(
+      blob_resource,
+      key,
+      [action: :read_blobs, authorize?: false] ++ Keyword.take(opts, [:tenant])
+    )
+  end
+
+  @doc """
+  A signed blob id for `blob`, for `resource`'s attachment `name`, from
+  `Operations.sign_blob_id/4` with `opts`.
+  """
+  def signed_id(blob, resource, name, opts \\ []) do
+    {:ok, signed_id} = Operations.sign_blob_id(blob, resource, name, opts)
+    signed_id
+  end
+
+  @doc "Runs `record`'s `update_<name>_blob` action with a signed id for `blob`."
   def update_with_blob(record, name, blob, opts \\ []) do
+    id = signed_id(blob, record.__struct__, name, Keyword.take(opts, [:tenant]))
+
     record
-    |> Ash.Changeset.for_update(:"update_#{name}_blob", %{:"#{name}_blob_id" => blob.id}, opts)
+    |> Ash.Changeset.for_update(:"update_#{name}_blob", %{:"#{name}_blob_id" => id}, opts)
     |> Ash.update()
   end
 

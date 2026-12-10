@@ -15,6 +15,11 @@ defmodule AshStorage.BlobResource.Info do
   def grace_period(blob_resource),
     do: Spark.Dsl.Extension.get_opt(blob_resource, [:blob], :grace_period, {48, :hour})
 
+  @doc "The blob resource's `signing_secret`, or `nil`."
+  @spec signing_secret(Ash.Resource.t()) :: AshStorage.Token.secret() | nil
+  def signing_secret(blob_resource),
+    do: Spark.Dsl.Extension.get_opt(blob_resource, [:blob], :signing_secret, nil)
+
   @doc "`grace_period` in seconds."
   @spec seconds({pos_integer(), atom()}) :: pos_integer()
   def seconds({amount, unit}) do

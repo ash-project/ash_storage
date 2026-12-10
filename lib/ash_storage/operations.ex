@@ -19,7 +19,7 @@ defmodule AshStorage.Operations do
   require Ash.Query
 
   alias AshStorage.Pipeline
-  alias AshStorage.Pipeline.{Scope, Target}
+  alias AshStorage.Pipeline.{Scope, SignedId, Target}
   alias AshStorage.Service.Context
 
   @doc """
@@ -78,11 +78,23 @@ defmodule AshStorage.Operations do
   end
 
   @doc """
-  Prepare a direct upload: create a blob record and return a signed upload target.
+  Prepare a direct upload: create a blob record and return a signed upload
+  target and a signed blob id, as an `AshStorage.DirectUpload`.
 
-  The returned target is service-specific, such as an S3 presigned URL/form or an
+  The upload target is service-specific, such as an S3 presigned URL/form or an
   Azure Blob SAS URL. This stays as a standalone function since no parent record
   is involved yet.
+
+  `:signed_blob_id` is the id the client sends to the host's action that
+  attaches it with `AshStorage.Changes.Builtins.attach_blob/2` once the file
+  is uploaded. It is signed for `resource` and `attachment_name` as
+  `sign_blob_id/4` signs one, and needs the blob resource's
+  `signing_secret`. The result does not hold the blob. An `:expires_in`
+  longer than the blob
+  resource's grace period is refused with
+  `{:error, {:expires_in_exceeds_grace_period, max_seconds}}`, and
+  `bind_actor?: true` without an actor that has an identity with
+  `{:error, :actor_not_bindable}`; in both cases no blob is created.
 
   The blob's key follows the attachment's `path`, called with a `nil` changeset.
   When the key breaks the rules in `AshStorage.Key`, the result is
@@ -105,6 +117,11 @@ defmodule AshStorage.Operations do
     refused with `{:error, :checksum_unverifiable}` and no blob is created:
     the attach confirms the upload against the MD5 the service reports.
   - `:metadata` - additional metadata map
+  - `:expires_in` - seconds the signed blob id is valid, a positive integer
+    (default: a day, or the blob resource's grace period when that is shorter)
+  - `:bind_actor?` - bind the signed blob id to the actor, which the attach
+    must then have: a record of an Ash resource whose primary key has no
+    `nil` or empty part, a non-empty string or an integer (default: `false`)
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
   - `:authorize?` - whether to run authorization
@@ -112,11 +129,16 @@ defmodule AshStorage.Operations do
   - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
     options above; options given explicitly win over the scope's
   """
+  @spec prepare_direct_upload(Ash.Resource.t(), atom(), keyword()) ::
+          {:ok, AshStorage.DirectUpload.t()} | {:error, term()} | :error
   def prepare_direct_upload(resource, attachment_name, opts \\ []) do
+    {sign_opts, opts} = Keyword.split(opts, [:expires_in, :bind_actor?])
     scope = Scope.from_opts(opts)
 
     with {:ok, target} <- resolve_for_direct_upload(resource, attachment_name),
-         {:ok, {service_mod, ctx}} <- Target.service_context(target, scope) do
+         {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
+         # Everything that refuses the id is checked before the row exists
+         {:ok, plan} <- SignedId.check(target, scope, sign_opts) do
       arg_opts = Keyword.take(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])
 
       filename = Keyword.fetch!(arg_opts, :filename)
@@ -148,7 +170,8 @@ defmodule AshStorage.Operations do
              ) do
         case service_mod.direct_upload(key, ctx) do
           {:ok, upload_info} ->
-            {:ok, Map.put(upload_info, :blob, blob)}
+            {:ok, signed_id, expires_at} = SignedId.sign(blob, target, scope, plan)
+            {:ok, AshStorage.DirectUpload.new(upload_info, signed_id, expires_at)}
 
           # nothing will be uploaded for the row
           {:error, _} = error ->
@@ -156,6 +179,65 @@ defmodule AshStorage.Operations do
             error
         end
       end
+    end
+  end
+
+  @doc """
+  Sign an id for `blob`, for the attachment `attachment_name` of `resource`.
+
+  A signed blob id is an `AshStorage.Token` of the purpose `attach_blob`,
+  signed with the blob resource's `signing_secret`. It names the blob, the
+  host resource, the attachment and the tenant of the call, and with
+  `bind_actor?: true` the actor of the call. It expires. Its claims are
+  readable by whoever holds it: the blob's key is in it, in clear.
+
+  The id names a kind of record, not a record, and can be used more than
+  once while it is valid. The function authorizes nobody: the code that
+  calls it decides who gets the id.
+
+  An id never outlives the blob resource's `grace_period`, counted from the
+  blob's `updated_at`, so that `sweep/2` keeps the blob while the id is
+  valid. For a blob that no attachment row references and whose grace period
+  would end first, the call stamps the blob's `updated_at`, as a detach does.
+  A blob that a row references is stamped by the detach that lets go of it.
+
+  Returns `{:ok, signed_id}`, or `{:error, reason}` with:
+
+  - `{:unknown_attachment, name}` - `resource` has no such attachment
+  - `:blob_not_attachable` - the blob is a variant or marked for purge
+  - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
+    longer than the grace period
+  - `:actor_not_bindable` - `bind_actor?: true` without an actor that has an
+    identity: a record of an Ash resource whose primary key has no `nil` or
+    empty part, a non-empty string or an integer
+
+  Raises `ArgumentError` when the blob resource has no `signing_secret`, when
+  `blob` is not a blob of `resource`'s blob resource, or when an option is
+  invalid.
+
+  ## Options
+
+  - `:expires_in` - seconds the id is valid, a positive integer (default: a
+    day, or the grace period when that is shorter)
+  - `:bind_actor?` - bind the id to the actor, which the attach must then
+    have: a record of an Ash resource whose primary key has no `nil` or empty
+    part, a non-empty string or an integer (default: `false`)
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+  """
+  @spec sign_blob_id(struct(), Ash.Resource.t(), atom(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def sign_blob_id(blob, resource, attachment_name, opts \\ []) do
+    {sign_opts, opts} = Keyword.split(opts, [:expires_in, :bind_actor?])
+
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name),
+         {:ok, signed_id, _expires_at} <-
+           SignedId.issue(blob, target, Scope.from_opts(opts), sign_opts) do
+      {:ok, signed_id}
     end
   end
 

@@ -1,9 +1,10 @@
 defmodule AshStorage.Changes.AttachBlob do
   @moduledoc """
-  An action change that attaches a pre-uploaded blob (by ID) to the record.
+  An action change that attaches a pre-uploaded blob, named by a signed blob
+  id, to the record.
 
   In a resource that uses the `AshStorage` extension, write it as
-  `change attach_blob(:cover_image, argument: :cover_image_blob_id)`; see
+  `change attach_blob(:cover_image, argument: :cover_image_signed_id)`; see
   `AshStorage.Changes.Builtins.attach_blob/2`. The module and its options below
   are what that call expands to.
 
@@ -13,10 +14,16 @@ defmodule AshStorage.Changes.AttachBlob do
 
       create :create do
         accept [:title]
-        argument :cover_image_blob_id, :uuid, allow_nil?: true
+        argument :cover_image_signed_id, :string, allow_nil?: true
 
-        change attach_blob(:cover_image, argument: :cover_image_blob_id)
+        change attach_blob(:cover_image, argument: :cover_image_signed_id)
       end
+
+  The argument holds a signed blob id from
+  `AshStorage.Operations.prepare_direct_upload/3` or
+  `AshStorage.Operations.sign_blob_id/4`, signed for this resource and
+  attachment. An id that cannot be used here is an
+  `Ash.Error.Changes.InvalidArgument` on the argument.
 
   The blob is confirmed with the service before the record is written. The
   attachment's analyzers and variants then run as for any other attach, which
@@ -27,7 +34,8 @@ defmodule AshStorage.Changes.AttachBlob do
 
   ## Options
 
-  - `:argument` - (required) the name of the blob ID argument on the action
+  - `:argument` - (required) the name of the signed blob id argument on the
+    action
   - `:attachment` - (required) the name of the attachment to attach to
   """
   use Ash.Resource.Change
@@ -56,8 +64,8 @@ defmodule AshStorage.Changes.AttachBlob do
       nil ->
         changeset
 
-      blob_id ->
-        Hooks.attach(changeset, context, attachment, {:blob, blob_id},
+      signed_id ->
+        Hooks.attach(changeset, context, attachment, {:blob, signed_id},
           argument: argument,
           metadata_keys: {:"#{attachment}_blob", :"#{attachment}_attachment"}
         )

@@ -26,6 +26,12 @@ defmodule AshStorage.AuthorizationGuideTest do
     end
   end
 
+  # The secret the guide's blob resource reads
+  defmodule Secrets do
+    @moduledoc false
+    def blob_signing_secret, do: AshStorage.Test.Helpers.signing_secret()
+  end
+
   # The analyzer the guide's host resource names
   defmodule ImageDimensions do
     @moduledoc false
@@ -118,12 +124,18 @@ defmodule AshStorage.AuthorizationGuideTest do
 
   test "a direct upload is prepared for whoever may attach it", %{post: post} do
     assert {:error, :forbidden} = Uploads.prepare_cover_image(post, @reader, "d.txt")
-    assert {:ok, %{blob: blob}} = Uploads.prepare_cover_image(post, @author, "d.txt")
+
+    assert {:ok, %{signed_blob_id: signed_id} = upload} =
+             Uploads.prepare_cover_image(post, @author, "d.txt")
+
+    blob = AshStorage.Test.Helpers.prepared_blob!(upload, StorageBlob)
 
     :ok = Store.upload(blob.key, "direct", AshStorage.Service.Context.new([]))
 
     post
-    |> Ash.Changeset.for_update(:set_cover_image, %{cover_image_blob_id: blob.id}, actor: @author)
+    |> Ash.Changeset.for_update(:set_cover_image, %{cover_image_signed_id: signed_id},
+      actor: @author
+    )
     |> Ash.update!()
 
     assert Ash.load!(post, [cover_image: :blob], actor: @reader).cover_image.blob.id == blob.id

@@ -147,7 +147,7 @@ defmodule AshStorage.Test.MatrixResources do
 
           create :create_with_doc_blob do
             accept [:slug]
-            argument :doc_blob_id, :uuid, allow_nil?: true
+            argument :doc_blob_id, :string, allow_nil?: true
 
             change attach_blob(:doc, argument: :doc_blob_id)
           end
@@ -156,7 +156,7 @@ defmodule AshStorage.Test.MatrixResources do
             accept [:slug]
             upsert? true
             upsert_identity :unique_slug
-            argument :doc_blob_id, :uuid, allow_nil?: true
+            argument :doc_blob_id, :string, allow_nil?: true
 
             change attach_blob(:doc, argument: :doc_blob_id)
           end
@@ -164,7 +164,7 @@ defmodule AshStorage.Test.MatrixResources do
           for name <- [:doc, :files, :fragile, :plain] do
             update :"update_#{name}_blob" do
               require_atomic? false
-              argument :"#{name}_blob_id", :uuid, allow_nil?: true
+              argument :"#{name}_blob_id", :string, allow_nil?: true
 
               change attach_blob(name, argument: :"#{name}_blob_id")
             end

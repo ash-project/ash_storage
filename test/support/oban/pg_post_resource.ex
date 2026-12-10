@@ -84,7 +84,7 @@ defmodule AshStorage.Test.PgPostResource do
 
           update :"update_#{name}_blob" do
             require_atomic? false
-            argument :"#{name}_blob_id", :uuid, allow_nil?: true
+            argument :"#{name}_blob_id", :string, allow_nil?: true
 
             change attach_blob(name, argument: :"#{name}_blob_id")
           end

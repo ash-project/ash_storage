@@ -35,7 +35,13 @@ defmodule AshStorage.Checks.AshStorageInteraction do
 
   `AshStorage.Operations.prepare_direct_upload/3` creates its blob as a
   marked call too, since there is no host action in front of it: authorize
-  the caller before you call it.
+  the caller before you call it. The same goes for
+  `AshStorage.Operations.sign_blob_id/4`, which can stamp the blob's
+  `updated_at`.
+
+  An action with `attach_blob/2` reads the blob a signed blob id names as a
+  marked call: with this bypass it finds the blob whatever the caller may
+  read, and the id is what entitles the caller to it.
 
   See [Authorization and multitenancy](authorization.md) for the policies to
   put on blob, attachment and host resources.

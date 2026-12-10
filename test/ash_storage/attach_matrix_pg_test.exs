@@ -20,7 +20,15 @@ defmodule AshStorage.AttachMatrixPgTest do
   require Ash.Query
 
   import AshStorage.Test.Helpers,
-    only: [direct_upload!: 4, drain: 2, drain: 3, plug_upload: 3, update_with_blob: 4, worker: 2]
+    only: [
+      direct_upload!: 4,
+      drain: 2,
+      drain: 3,
+      plug_upload: 3,
+      signed_id: 4,
+      update_with_blob: 4,
+      worker: 2
+    ]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
@@ -569,7 +577,7 @@ defmodule AshStorage.AttachMatrixPgTest do
           Ash.Changeset.for_update(
             record,
             :"update_#{name}_blob",
-            %{:"#{name}_blob_id" => blob.id},
+            %{:"#{name}_blob_id" => signed_id(blob, m.post, name, m.caller)},
             m.caller
           )
       end

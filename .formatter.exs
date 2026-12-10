@@ -19,6 +19,7 @@ spark_locals_without_parens = [
   host: 3,
   path: 1,
   service: 1,
+  signing_secret: 1,
   sort: 1,
   variant: 2,
   variant: 3,

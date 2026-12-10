@@ -5,7 +5,7 @@ defmodule AshStorage.BlobKeyNamePgTest do
   use AshStorage.RepoCase, async: false
   use Oban.Testing, repo: AshStorage.TestRepo
 
-  import AshStorage.Test.Helpers, only: [direct_upload!: 3, drain: 2, worker: 2]
+  import AshStorage.Test.Helpers, only: [direct_upload!: 3, drain: 2, signed_id: 3, worker: 2]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
@@ -142,7 +142,9 @@ defmodule AshStorage.BlobKeyNamePgTest do
     blob = direct_upload!(Post, :cover_image, "direct")
 
     post
-    |> Ash.Changeset.for_update(:update_cover_image_blob, %{cover_image_blob_id: blob.uid})
+    |> Ash.Changeset.for_update(:update_cover_image_blob, %{
+      cover_image_blob_id: signed_id(blob, Post, :cover_image)
+    })
     |> Ash.update!()
 
     assert Ash.load!(post, cover_image: :blob).cover_image.blob.uid == blob.uid

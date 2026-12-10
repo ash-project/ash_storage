@@ -60,7 +60,7 @@ defmodule AshStorage.Test.ConfigurablePost do
 
     update :attach_avatar_blob do
       require_atomic? false
-      argument :avatar_blob_id, :uuid, allow_nil?: true
+      argument :avatar_blob_id, :string, allow_nil?: true
 
       change attach_blob(:avatar, argument: :avatar_blob_id)
     end

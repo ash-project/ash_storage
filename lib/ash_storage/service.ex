@@ -138,6 +138,17 @@ defmodule AshStorage.Service do
   Returns a map with at minimum a `:url` key. Depending on the service,
   it may also include `:headers` (for signed PUT URLs such as S3 presigned
   URLs or Azure SAS URLs) or `:fields` (for S3 presigned POST/form uploads).
+
+  `AshStorage.Operations.prepare_direct_upload/3` reads these keys into an
+  `AshStorage.DirectUpload`, and ignores any other:
+
+  - `:url` - (required) where the client uploads the file
+  - `:method` - `:put` or `:post` (default: `:put`)
+  - `:headers` - a map, or a list of `{name, value}` pairs (default: none)
+  - `:fields` - the form fields of a `:post` upload, a map or a list of
+    `{name, value}` pairs (default: none)
+  - `:expires_at` - a `DateTime`, when the target stops accepting the upload
+    (default: `nil`, not reported)
   """
   @callback direct_upload(key(), Context.t()) ::
               {:ok, map()} | {:error, term()}
@@ -147,7 +158,8 @@ defmodule AshStorage.Service do
 
   Returns `{:ok, info}` with whichever of `:etag`, `:content_md5`, and
   `:byte_size` the service can provide; values the service cannot determine
-  are `nil`. Used by `AttachBlob` to confirm direct uploads before linking.
+  are `nil`. Used by `AshStorage.Changes.AttachBlob` to confirm direct
+  uploads before linking.
 
   Services that don't implement this callback skip auto-confirmation; the
   framework logs a warning once per such service module so the gap is visible.

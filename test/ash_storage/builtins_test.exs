@@ -19,8 +19,38 @@ defmodule AshStorage.BuiltinsTest do
         {"removed_tuple_post", AshStorage.BuiltinsTest.RemovedTuplePost},
         {"removed_module_post", AshStorage.BuiltinsTest.RemovedModulePost},
         {"validated_post", AshStorage.BuiltinsTest.ValidatedPost},
-        {"missing_argument_post", AshStorage.BuiltinsTest.MissingArgumentPost}
+        {"missing_argument_post", AshStorage.BuiltinsTest.MissingArgumentPost},
+        {"uuid_argument_post", AshStorage.BuiltinsTest.UuidArgumentPost},
+        {"atom_argument_post", AshStorage.BuiltinsTest.AtomArgumentPost},
+        {"array_argument_post", AshStorage.BuiltinsTest.ArrayArgumentPost},
+        {"string_argument_post", AshStorage.BuiltinsTest.StringArgumentPost}
       ]
+  end
+
+  # A blob resource without a `signing_secret`, with a host of its own
+  defmodule NoSecretStorage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      signing_secret: nil,
+      hosts: [
+        {"no_secret_blob_post", AshStorage.BuiltinsTest.NoSecretBlobPost},
+        {"no_secret_file_post", AshStorage.BuiltinsTest.NoSecretFilePost}
+      ]
+  end
+
+  defmodule SignedId do
+    @moduledoc false
+    use Ash.Type.NewType, subtype_of: :string
+  end
+
+  defmodule NestedSignedId do
+    @moduledoc false
+    use Ash.Type.NewType, subtype_of: AshStorage.BuiltinsTest.SignedId
+  end
+
+  defmodule Slug do
+    @moduledoc false
+    use Ash.Type.NewType, subtype_of: :ci_string
   end
 
   defmodule BuiltinPost do
@@ -56,7 +86,7 @@ defmodule AshStorage.BuiltinsTest do
       end
 
       create :create_from_blob do
-        argument :cover_blob_id, :uuid, allow_nil?: true
+        argument :cover_blob_id, :string, allow_nil?: true
         change attach_blob(:cover, argument: :cover_blob_id)
       end
     end
@@ -118,12 +148,14 @@ defmodule AshStorage.BuiltinsTest do
     end
 
     test "keeps a code interface function with the same name" do
-      {:ok, %{blob: blob}} =
+      {:ok, %{signed_blob_id: signed_id} = upload} =
         AshStorage.Operations.prepare_direct_upload(BuiltinPost, :cover, filename: "c.txt")
+
+      blob = AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)
 
       :ok = AshStorage.Service.Test.upload(blob.key, "c", AshStorage.Service.Context.new([]))
 
-      assert %BuiltinPost{} = post = BuiltinPost.attach_blob!(blob.id)
+      assert %BuiltinPost{} = post = BuiltinPost.attach_blob!(signed_id)
       assert post.__metadata__[:cover_blob].id == blob.id
     end
   end
@@ -183,6 +215,79 @@ defmodule AshStorage.BuiltinsTest do
       assert error.path == [:actions, :create]
       assert error.message =~ "argument :cover"
     end
+
+    test "rejects an attach_blob/2 argument that is not a string" do
+      for {name, type} <- [
+            uuid_argument: ":uuid",
+            atom_argument: ":atom",
+            array_argument: "{:array, :string}",
+            string_argument: inspect(Slug)
+          ] do
+        error =
+          verify_error(name, "change attach_blob(:cover, argument: :id)", "argument :id, #{type}")
+
+        assert error.path == [:actions, :create]
+        assert error.message =~ "takes one signed blob id, a string"
+        assert error.message =~ "argument :id, :string"
+      end
+
+      error =
+        verify_error(
+          :array_argument,
+          "change attach_blob(:cover, argument: :id)",
+          "argument :id, {:array, :string}"
+        )
+
+      assert error.message =~ "one id at a time"
+    end
+
+    test "passes an attach_blob/2 argument that is a string or a string type" do
+      for type <- [":string", inspect(SignedId), inspect(NestedSignedId)] do
+        module =
+          compile_post(:string_argument, """
+          create :create do
+            argument :id, #{type}
+            change attach_blob(:cover, argument: :id)
+          end
+          """)
+
+        assert :ok = ValidateAttachChanges.verify(module.spark_dsl_config()), type
+      end
+    end
+
+    test "rejects attach_blob/2 on a blob resource without a signing_secret" do
+      module =
+        compile_post(
+          :no_secret_blob,
+          """
+          create :create do
+            argument :id, :string
+            change attach_blob(:cover, argument: :id)
+          end
+          """,
+          NoSecretStorage
+        )
+
+      assert {:error, %Spark.Error.DslError{} = error} =
+               ValidateAttachChanges.verify(module.spark_dsl_config())
+
+      assert error.message =~ "AshStorage.BuiltinsTest.NoSecretStorage.Blob"
+      assert error.message =~ "signing_secret"
+
+      module =
+        compile_post(
+          :no_secret_file,
+          """
+          create :create do
+            argument :cover, :file
+            change attach_file(:cover)
+          end
+          """,
+          NoSecretStorage
+        )
+
+      assert :ok = ValidateAttachChanges.verify(module.spark_dsl_config())
+    end
   end
 
   # Compiles a resource whose create action has `change` and `argument`, and
@@ -204,8 +309,13 @@ defmodule AshStorage.BuiltinsTest do
     error
   end
 
-  defp compile_post(name, actions) do
+  defp compile_post(name, actions, storage \\ nil) do
     module = Module.concat(__MODULE__, Macro.camelize("#{name}_post"))
+
+    {blob, attachment} =
+      if storage,
+        do: {Module.concat(storage, Blob), Module.concat(storage, Attachment)},
+        else: {AshStorage.Test.Blob, AshStorage.BuiltinsTest.Storage.Attachment}
 
     capture_io(:stderr, fn ->
       Code.compile_string("""
@@ -217,8 +327,8 @@ defmodule AshStorage.BuiltinsTest do
 
         storage do
           service({AshStorage.Service.Test, []})
-          blob_resource(AshStorage.Test.Blob)
-          attachment_resource(AshStorage.BuiltinsTest.Storage.Attachment)
+          blob_resource(#{inspect(blob)})
+          attachment_resource(#{inspect(attachment)})
 
           has_one_attached(:cover)
         end

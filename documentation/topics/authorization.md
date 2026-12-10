@@ -47,6 +47,7 @@ defmodule MyApp.StorageBlob do
   end
 
   blob do
+    signing_secret {MyApp.Secrets, :blob_signing_secret, []}
   end
 
   oban do
@@ -185,8 +186,8 @@ defmodule MyApp.Post do
 
     update :set_cover_image do
       require_atomic? false
-      argument :cover_image_blob_id, :uuid, allow_nil?: true
-      change attach_blob(:cover_image, argument: :cover_image_blob_id)
+      argument :cover_image_signed_id, :string, allow_nil?: true, sensitive?: true
+      change attach_blob(:cover_image, argument: :cover_image_signed_id)
     end
   end
 end
@@ -261,15 +262,16 @@ defmodule MyApp.Uploads do
 end
 ```
 
-The blob is attached by `set_cover_image`, authorized as any update of the
-post. With the bypass, `attach_blob/2` finds a blob id taken from the caller's
-input whatever the caller could read, so a caller allowed to run the action can
-attach any blob whose id it knows, including another record's file. This is a
-known limit,
-[ash_storage#67](https://github.com/ash-project/ash_storage/issues/67); the
-proposal in [ash_storage#110](https://github.com/ash-project/ash_storage/issues/110)
-replaces plain blob ids with signed ids, so that only a caller who was handed a
-blob's signed id can attach it.
+The result carries a signed blob id, which the client sends to
+`set_cover_image` once the file is uploaded. The action is authorized as any
+update of the post. With the bypass, `attach_blob/2` reads the blob the id
+names whatever the caller could read: the id is what entitles the caller to
+the blob. It is signed for `MyApp.Post`'s `:cover_image` and expires, so a
+caller cannot attach a blob by its key, nor with an id signed for another
+attachment, and a caller who holds a valid id can attach the blob to any post
+it may update until the id expires. With `bind_actor?: true` the id also
+needs the actor it was prepared for. See
+[Direct uploads](direct-uploads.md#signed-blob-ids).
 
 ## Reads
 

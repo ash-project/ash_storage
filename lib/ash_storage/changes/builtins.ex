@@ -14,9 +14,9 @@ defmodule AshStorage.Changes.Builtins do
 
       create :create_from_upload do
         accept [:title]
-        argument :cover_image_blob_id, :uuid, allow_nil?: true
+        argument :cover_image_signed_id, :string, allow_nil?: true
 
-        change attach_blob(:cover_image, argument: :cover_image_blob_id)
+        change attach_blob(:cover_image, argument: :cover_image_signed_id)
       end
 
   Both work in create and update actions. An update action needs
@@ -45,10 +45,11 @@ defmodule AshStorage.Changes.Builtins do
   When the resource compiles, each create and update action's own `change`
   entries are checked: an attachment the resource does not declare, or an
   argument the action does not have, is reported as a warning. If it is left
-  in, an action with a wrong attachment fails when it is given a file or blob
-  id and attaches nothing when it is not; an action without the argument never
-  attaches anything. Changes in the resource's `changes` section are not
-  checked.
+  in, an action with a wrong attachment fails when it is given a file or a
+  signed blob id and attaches nothing when it is not; an action without the
+  argument never attaches anything. For `attach_blob/2`, an argument that is
+  not a string, and a blob resource without a `signing_secret`, are reported
+  too. Changes in the resource's `changes` section are not checked.
   """
 
   @doc """
@@ -74,20 +75,25 @@ defmodule AshStorage.Changes.Builtins do
 
   @doc """
   Attaches a blob that was uploaded directly to the storage service, by the
-  blob id passed in an action argument.
+  signed blob id passed in an action argument.
 
-  The blob comes from `AshStorage.Operations.prepare_direct_upload/3`. It is
+  The id comes from `AshStorage.Operations.prepare_direct_upload/3` or
+  `AshStorage.Operations.sign_blob_id/4`, signed for this resource and this
+  attachment. Declare the argument as `:string`. An id that is not valid
+  here, or names no blob that can be attached, fails the action with an
+  `Ash.Error.Changes.InvalidArgument` on the argument, "is not a valid signed
+  blob id"; an expired one with "is an expired signed blob id". The blob is
   confirmed with the service before the record is written; see the
   "Direct Uploads" guide.
 
   ## Options
 
-  - `:argument` - the name of the argument that holds the blob id. Defaults to
-    the attachment's name.
+  - `:argument` - the name of the argument that holds the signed blob id.
+    Defaults to the attachment's name.
 
   ## Examples
 
-      change attach_blob(:cover_image, argument: :cover_image_blob_id)
+      change attach_blob(:cover_image, argument: :cover_image_signed_id)
       change attach_blob(:cover_image)
   """
   @spec attach_blob(attachment :: atom(), opts :: keyword()) :: {module(), keyword()}

@@ -19,11 +19,12 @@ defmodule AshStorage.Pipeline.Hooks do
   Attaches a file to the record written by the action.
 
   `input` is `{:upload, io, source_opts}`, bytes to upload, or
-  `{:blob, blob_id}`, a blob uploaded directly to the service. Either is
-  stored or confirmed, analyzed, and its eager variants generated, before
-  the action's transaction, so that the analyzers' `write_attributes` are
-  part of the record's write and a bad blob id or a failing variant fails
-  before anything is written. An upload creates its blob row `:pending`
+  `{:blob, signed_id}`, a blob uploaded directly to the service, named by a
+  signed blob id. Either is stored or confirmed, analyzed, and its eager
+  variants generated, before the action's transaction, so that the
+  analyzers' `write_attributes` are part of the record's write and a signed
+  id that cannot be used or a failing variant fails before anything is
+  written. Such an id is an `InvalidArgument` error on `:argument`. An upload creates its blob row `:pending`
   first and makes it `:stored` once the file is in the service. The blob is
   linked to the record, and its background jobs started, after the write. A
   blob the record already has under this attachment is only linked again.
@@ -116,7 +117,7 @@ defmodule AshStorage.Pipeline.Hooks do
           |> Ash.Changeset.add_error(reason)
 
         {:error, reason} ->
-          Ash.Changeset.add_error(changeset, reason)
+          Ash.Changeset.add_error(changeset, input_error(reason, key))
       end
     else
       false ->
@@ -143,7 +144,7 @@ defmodule AshStorage.Pipeline.Hooks do
       %{blob: blob, target: target, origin: origin} ->
         scope = Scope.from_change(changeset, context)
 
-        with {:ok, linked} <- Pipeline.link(record, blob, target, scope),
+        with {:ok, linked} <- link_blob(record, blob, target, scope, origin, key),
              {:ok, blob} <- start_background(origin, linked, target, scope) do
           {:ok,
            record
@@ -156,6 +157,33 @@ defmodule AshStorage.Pipeline.Hooks do
         {:ok, record}
     end
   end
+
+  # A blob adopted from a signed id that was marked for purge after it was
+  # confirmed is refused as the id would have been refused a moment earlier
+  defp link_blob(record, blob, target, scope, origin, key) do
+    case Pipeline.link(record, blob, target, scope) do
+      {:error, :blob_not_found} when origin in [:adopted, :linked] ->
+        {:error, input_error(:invalid_signed_blob_id, key)}
+
+      other ->
+        other
+    end
+  end
+
+  # A signed blob id that cannot be used is an error in the argument it came
+  # from. One message covers everything up to reading the blob, so that the
+  # error does not tell which blobs exist or what an id was signed for; an
+  # expired id is told apart, so that the client knows to ask for a new one.
+  defp input_error(:invalid_signed_blob_id, {_attachment, argument}),
+    do: invalid_argument(argument, "is not a valid signed blob id")
+
+  defp input_error(:expired_signed_blob_id, {_attachment, argument}),
+    do: invalid_argument(argument, "is an expired signed blob id")
+
+  defp input_error(reason, _key), do: reason
+
+  defp invalid_argument(argument, message),
+    do: Ash.Error.Changes.InvalidArgument.exception(field: argument, message: message)
 
   defp prepare_input({:upload, io, source_opts}, target, scope, changeset) do
     source = Source.new(io, source_opts)
@@ -171,10 +199,10 @@ defmodule AshStorage.Pipeline.Hooks do
     end
   end
 
-  defp prepare_input({:blob, blob_id}, target, scope, changeset) do
+  defp prepare_input({:blob, signed_id}, target, scope, changeset) do
     record = if changeset.action_type == :create, do: nil, else: changeset.data
 
-    case Pipeline.adopt(blob_id, target, scope, record) do
+    case Pipeline.adopt(signed_id, target, scope, record) do
       {:ok, blob, :linked} ->
         {:ok, blob, :linked, %{}}
 

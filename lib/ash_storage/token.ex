@@ -1,9 +1,14 @@
 defmodule AshStorage.Token do
   @moduledoc """
-  Signed tokens for URLs.
+  Signed, time-limited tokens.
 
-  Used by `AshStorage.Service.Disk` and the serving plugs to create
-  time-limited, tamper-proof URLs.
+  A token is made for one purpose:
+
+  - `download` - a URL of a file. `AshStorage.Service.Disk` and the serving
+    plugs make and check them.
+  - `attach_blob` - a signed blob id, which names a blob that
+    `AshStorage.Operations.sign_blob_id/4` or a direct upload issued for one
+    attachment of one host resource.
 
   ## Format
 
@@ -32,6 +37,18 @@ defmodule AshStorage.Token do
   | `d` | `"attachment"` to force a download |
   | `f` | the download name, also used to guess the content type |
   | `t` | the content type |
+
+  The `attach_blob` purpose also takes:
+
+  | Claim | Meaning |
+  |---|---|
+  | `b` | the blob's primary key, as a string |
+  | `r` | the host resource, as `inspect/1` writes its module name |
+  | `a` | the attachment's name |
+  | `n` | the tenant, in the form the blob resource stores it, as a string; only for a tenant |
+  | `u` | a digest of the actor's identity; only for an id bound to its actor |
+
+  The payload is not encrypted: anyone who holds a token can read its claims.
 
   `verify/3` rejects a token with a claim that its purpose does not list. A
   claim added later can restrict what a token allows, and a verifier that
@@ -70,7 +87,7 @@ defmodule AshStorage.Token do
   # The claims each purpose accepts besides `p`, `i` and `e`. A new purpose, or a
   # new claim of an existing one, is added here; changing what an existing claim
   # means needs a new version.
-  @purposes %{download: ["s", "d", "f", "t"]}
+  @purposes %{download: ["s", "d", "f", "t"], attach_blob: ["b", "r", "a", "n", "u"]}
 
   @typedoc "A secret, or the secrets of a rotation. See \"Secrets\" above."
   @type secret ::
@@ -79,7 +96,7 @@ defmodule AshStorage.Token do
           | (-> String.t() | [String.t(), ...])
           | {module(), atom(), [term()]}
 
-  @type purpose :: :download
+  @type purpose :: :download | :attach_blob
 
   @typedoc "Claims by name. The names are strings, as in the payload."
   @type claims :: %{optional(String.t()) => term()}
@@ -95,7 +112,7 @@ defmodule AshStorage.Token do
 
   ## Options
 
-  - `:purpose` - (required) the purpose, `:download`
+  - `:purpose` - (required) the purpose, `:download` or `:attach_blob`
   - `:expires_in` - seconds until the token expires, a positive integer
     (default: `3600`)
   - `:issued_at` - the issue time in Unix seconds (default: now)
@@ -152,6 +169,7 @@ defmodule AshStorage.Token do
   ## Options
 
   - `:purpose` - (required) the purpose the token must have, `:download`
+    or `:attach_blob`
   - `:max_lifetime_seconds` - the longest lifetime a token may have been
     issued with, a positive integer (default: no limit)
 

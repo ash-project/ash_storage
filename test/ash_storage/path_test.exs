@@ -1,6 +1,8 @@
 defmodule AshStorage.PathTest do
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2]
+
   alias AshStorage.Info
   alias AshStorage.Operations
 
@@ -309,8 +311,10 @@ defmodule AshStorage.PathTest do
           tenant: "tenant-42"
         )
 
-      assert result.blob.filename == "photo.jpg"
-      assert String.starts_with?(result.blob.key, "org-42/")
+      blob = prepared_blob!(result, AshStorage.Test.Blob)
+
+      assert blob.filename == "photo.jpg"
+      assert String.starts_with?(blob.key, "org-42/")
       assert result.url =~ "/direct/org-42/"
     end
 
@@ -323,8 +327,10 @@ defmodule AshStorage.PathTest do
           tenant: "tenant-42"
         )
 
-      assert result.blob.filename == "photo.jpg"
-      assert String.starts_with?(result.blob.key, "tenant-42/")
+      blob = prepared_blob!(result, AshStorage.Test.Blob)
+
+      assert blob.filename == "photo.jpg"
+      assert String.starts_with?(blob.key, "tenant-42/")
     end
 
     test "without path or tenant" do
@@ -335,8 +341,10 @@ defmodule AshStorage.PathTest do
           byte_size: 12_345
         )
 
-      assert result.blob.filename == "photo.jpg"
-      refute String.contains?(result.blob.key, "/")
+      blob = prepared_blob!(result, AshStorage.Test.Blob)
+
+      assert blob.filename == "photo.jpg"
+      refute String.contains?(blob.key, "/")
     end
   end
 

@@ -2,6 +2,7 @@ defmodule AshStorage.BlobResourceTest do
   use ExUnit.Case, async: true
 
   alias AshStorage.Test.Blob
+  alias AshStorage.Token
 
   describe "attributes" do
     test "has key attribute" do
@@ -72,5 +73,71 @@ defmodule AshStorage.BlobResourceTest do
       assert Ash.Resource.Info.relationship(AshStorage.Test.Post, :cover_image).read_action ==
                :read_attachments
     end
+  end
+
+  describe "signing_secret" do
+    @doc false
+    def secret, do: "secret-from-a-function"
+
+    test "takes a string, a list, a function, a capture and an MFA" do
+      for {source, expected} <- [
+            {~s("literal-secret"), "literal-secret"},
+            {~s(["new-secret", "old-secret"]), "new-secret"},
+            {~s[fn -> "fn-secret" end], "fn-secret"},
+            {"&#{inspect(__MODULE__)}.secret/0", "secret-from-a-function"},
+            {"{#{inspect(__MODULE__)}, :secret, []}", "secret-from-a-function"}
+          ] do
+        module = compile_blob(source)
+        secret = AshStorage.BlobResource.Info.signing_secret(module)
+        token = Token.sign(%{"b" => "1"}, secret, purpose: :attach_blob)
+
+        assert {:ok, %{"b" => "1"}} = Token.verify(token, expected, purpose: :attach_blob),
+               source
+      end
+    end
+
+    test "is optional" do
+      assert AshStorage.BlobResource.Info.signing_secret(compile_blob(nil)) == nil
+    end
+
+    test "refuses other values without printing them" do
+      for source <- [
+            ~s(""),
+            "[]",
+            ~s(["REAL-SECRET-VALUE", :oops]),
+            ~s(["REAL-SECRET-VALUE", ""]),
+            "5",
+            ":REAL_SECRET_VALUE",
+            "fn REAL_SECRET_VALUE -> REAL_SECRET_VALUE end"
+          ] do
+        error = assert_raise Spark.Error.DslError, fn -> compile_blob(source) end
+        assert Exception.message(error) =~ "signing_secret", source
+        refute Exception.message(error) =~ ~r/REAL.SECRET.VALUE/, source
+      end
+    end
+  end
+
+  defp compile_blob(secret_source) do
+    module = Module.concat(__MODULE__, "Blob#{System.unique_integer([:positive])}")
+    option = if secret_source, do: "signing_secret #{secret_source}", else: ""
+
+    Code.compile_string("""
+    defmodule #{inspect(module)} do
+      use Ash.Resource,
+        domain: AshStorage.Test.OpenDomain,
+        data_layer: Ash.DataLayer.Ets,
+        extensions: [AshStorage.BlobResource]
+
+      blob do
+        #{option}
+      end
+
+      attributes do
+        uuid_primary_key :id
+      end
+    end
+    """)
+
+    module
   end
 end

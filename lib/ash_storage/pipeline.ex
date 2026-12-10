@@ -15,6 +15,7 @@ defmodule AshStorage.Pipeline do
     Purge,
     Rows,
     Scope,
+    SignedId,
     Source,
     Target,
     Triggers
@@ -147,19 +148,26 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
-  Takes a blob that was uploaded directly to the service.
+  Takes a blob that was uploaded directly to the service, named by a signed
+  blob id.
 
-  The blob must be readable with `scope`, and must be neither a variant nor
-  `:purging`. When `record` already links this blob under the target's
-  attachment it is `:linked`, and nothing else is asked. Otherwise the
-  service confirms the upload with `head/2`, when it has one: the blob's
-  checksum must match the service's, an empty one is filled in from it. A
-  `:pending` blob becomes `:stored` in the same update.
+  The id must have been signed for the target's attachment, in the scope's
+  tenant and, when it binds one, for the scope's actor, else the result is
+  `{:error, :invalid_signed_blob_id}`, or `{:error, :expired_signed_blob_id}`
+  for an id that is valid but expired. Nothing is read before the id is
+  verified. The blob must be readable with `scope`, and must be neither a
+  variant nor `:purging`, else the result is `:invalid_signed_blob_id` too.
+  When `record` already links this blob under the target's attachment it is
+  `:linked`, and nothing else is asked. Otherwise the service confirms the
+  upload with `head/2`, when it has one: the blob's checksum must match the
+  service's, an empty one is filled in from it. A `:pending` blob becomes
+  `:stored` in the same update.
   """
   @spec adopt(term(), Target.t(), Scope.t(), struct() | nil) ::
           {:ok, struct(), :adopted | :linked} | {:error, term()}
-  def adopt(blob_ref, %Target{} = target, %Scope{} = scope, record) do
-    with {:ok, blob} <- fetch_adoptable(blob_ref, target, scope) do
+  def adopt(signed_id, %Target{} = target, %Scope{} = scope, record) do
+    with {:ok, blob_ref} <- verify_signed_id(signed_id, target, scope),
+         {:ok, blob} <- fetch_adoptable(blob_ref, target, scope) do
       case linked?(blob, record, target, scope) do
         {:ok, true} ->
           {:ok, blob, :linked}
@@ -173,10 +181,18 @@ defmodule AshStorage.Pipeline do
     end
   end
 
+  defp verify_signed_id(signed_id, target, scope) do
+    case SignedId.verify(signed_id, target, scope) do
+      {:ok, blob_ref} -> {:ok, blob_ref}
+      {:error, :expired} -> {:error, :expired_signed_blob_id}
+      {:error, :invalid} -> {:error, :invalid_signed_blob_id}
+    end
+  end
+
   defp fetch_adoptable(blob_ref, target, scope) do
     case Ash.get(target.blob_resource, blob_ref, Scope.to_opts(scope, action: :read_blobs)) do
       {:ok, %{variant_of_blob_id: nil, state: state} = blob} when state != :purging -> {:ok, blob}
-      _ -> {:error, :blob_not_found}
+      _ -> {:error, :invalid_signed_blob_id}
     end
   end
 

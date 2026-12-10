@@ -12,7 +12,13 @@ defmodule AshStorage.AttachMatrixTest do
   require Ash.Query
 
   import AshStorage.Test.Helpers,
-    only: [direct_upload!: 4, plug_upload: 2, plug_upload: 3, update_with_blob: 4]
+    only: [
+      direct_upload!: 4,
+      plug_upload: 2,
+      plug_upload: 3,
+      signed_id: 4,
+      update_with_blob: 4
+    ]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
@@ -20,9 +26,7 @@ defmodule AshStorage.AttachMatrixTest do
 
   # Cells that fail today under every configuration, with the issue that
   # explains them. A listed cell fails the suite once it passes.
-  @gaps %{
-    {:direct_upload, :refuses_foreign_blob} => "#67"
-  }
+  @gaps %{}
 
   @entries [:action, :file_argument, :direct_upload]
   @analyzer to_string(AshStorage.Test.TestAnalyzer)
@@ -371,7 +375,7 @@ defmodule AshStorage.AttachMatrixTest do
 
           Ash.create!(
             m.post,
-            %{slug: slug, doc_blob_id: blob.id},
+            %{slug: slug, doc_blob_id: signed_id(blob, m.post, :doc, m.caller)},
             [action: :upsert_with_doc_blob] ++ m.caller
           )
         end
@@ -402,13 +406,16 @@ defmodule AshStorage.AttachMatrixTest do
         [variant] = Ash.load!(source, :variants, m.rows).variants
 
         post = post!(m)
-        assert {:error, error} = update_with_blob(post, :plain, variant, m.caller)
-        assert Exception.message(error) =~ "blob_not_found"
+        # No id is signed for a variant; this one is made with the secret
+        variant_id = resign(signed_id(source, m.post, :plain, m.caller), variant.id)
+        assert {:error, error} = update_with_raw_id(post, :plain, variant_id, m.caller)
+        assert Exception.message(error) =~ "is not a valid signed blob id"
 
         marked = direct_upload!(m.post, :plain, "marked", m.caller)
-        marked = Ash.Seed.update!(marked, %{state: :purging})
-        assert {:error, error} = update_with_blob(post, :plain, marked, m.caller)
-        assert Exception.message(error) =~ "blob_not_found"
+        marked_id = signed_id(marked, m.post, :plain, m.caller)
+        Ash.Seed.update!(marked, %{state: :purging})
+        assert {:error, error} = update_with_raw_id(post, :plain, marked_id, m.caller)
+        assert Exception.message(error) =~ "is not a valid signed blob id"
 
         assert attachments(m, post, :plain) == []
       end)
@@ -419,7 +426,8 @@ defmodule AshStorage.AttachMatrixTest do
         {:ok, %{blob: blob}} = attach(m, :direct_upload, post!(m), :plain, "theirs")
 
         post = post!(m)
-        assert {:error, _} = update_with_blob(post, :plain, blob, m.caller)
+        assert {:error, error} = update_with_raw_id(post, :plain, to_string(blob.id), m.caller)
+        assert Exception.message(error) =~ "is not a valid signed blob id"
         assert attachments(m, post, :plain) == []
       end)
     end
@@ -555,6 +563,25 @@ defmodule AshStorage.AttachMatrixTest do
 
   defp post!(m), do: Ash.create!(m.post, %{slug: slug()}, m.caller)
 
+  # Runs `update_<name>_blob` with `id` as it is
+  defp update_with_raw_id(record, name, id, opts) do
+    record
+    |> Ash.Changeset.for_update(:"update_#{name}_blob", %{:"#{name}_blob_id" => id}, opts)
+    |> Ash.update()
+  end
+
+  # The claims of `signed_id`, signed again with the test secret for the blob `key`
+  defp resign(signed_id, key) do
+    [_, payload, _] = String.split(signed_id, ".")
+
+    payload
+    |> Base.url_decode64!(padding: false)
+    |> Jason.decode!()
+    |> Map.drop(["p", "i", "e"])
+    |> Map.put("b", to_string(key))
+    |> AshStorage.Token.sign(AshStorage.Test.Helpers.signing_secret(), purpose: :attach_blob)
+  end
+
   # Attaches `content` to `record` through `entry`, as the configuration's
   # caller, and returns the record with the blob and attachment the entry point
   # reported.
@@ -600,7 +627,7 @@ defmodule AshStorage.AttachMatrixTest do
         record
         |> Ash.Changeset.for_update(
           :"update_#{name}_blob",
-          %{:"#{name}_blob_id" => blob.id},
+          %{:"#{name}_blob_id" => signed_id(blob, m.post, name, m.caller)},
           m.caller
         )
         |> with_hooks(hooks)
@@ -668,7 +695,7 @@ defmodule AshStorage.AttachMatrixTest do
     m.post
     |> Ash.Changeset.for_create(
       :create_with_doc_blob,
-      %{slug: slug(), doc_blob_id: blob.id},
+      %{slug: slug(), doc_blob_id: signed_id(blob, m.post, :doc, m.caller)},
       m.caller
     )
     |> Ash.create()

@@ -42,21 +42,21 @@ defmodule AshStorage.Test.Post do
 
     create :create_with_blob do
       accept [:title]
-      argument :cover_image_blob_id, :uuid, allow_nil?: true
+      argument :cover_image_blob_id, :string, allow_nil?: true
 
       change attach_blob(:cover_image, argument: :cover_image_blob_id)
     end
 
     update :attach_blob do
       require_atomic? false
-      argument :cover_image_blob_id, :uuid, allow_nil?: true
+      argument :cover_image_blob_id, :string, allow_nil?: true
 
       change attach_blob(:cover_image, argument: :cover_image_blob_id)
     end
 
     update :attach_document_blob do
       require_atomic? false
-      argument :document_blob_id, :uuid, allow_nil?: true
+      argument :document_blob_id, :string, allow_nil?: true
 
       change attach_blob(:documents, argument: :document_blob_id)
     end

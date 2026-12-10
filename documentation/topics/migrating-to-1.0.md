@@ -478,7 +478,8 @@ variant, before the action's transaction.
 The blob is also confirmed before the record is written, not after: an unknown
 blob id or a checksum mismatch now fails the action before anything is saved.
 A blob that is a variant of another blob, or that is marked for purge, is
-refused with `:blob_not_found`.
+refused like an id that is not valid; see "`attach_blob/2` takes a signed blob
+id" below.
 
 Who this affects: every attachment that is written through a direct upload and
 declares analyzers or variants. Analyzers are eager unless declared otherwise,
@@ -1560,3 +1561,93 @@ trigger :sweep_blob do
   scheduler_cron "0 * * * *"
 end
 ```
+
+## `attach_blob/2` takes a signed blob id
+
+What changed: the argument of `AshStorage.Changes.Builtins.attach_blob/2`
+holds a signed blob id, a string, instead of a blob's key. A direct upload
+returns one as `:signed_blob_id`, and `AshStorage.Operations.sign_blob_id/4`
+signs one for a blob that exists. The id is signed for the host resource and
+the attachment, in the tenant of the call, and with `bind_actor?: true` for
+its actor, and it expires after a day by default and never after the blob
+resource's grace period. A blob's key in the argument is refused. Before,
+anyone allowed to run the action could attach any blob whose key they knew,
+another record's file included
+([ash_storage#67](https://github.com/ash-project/ash_storage/issues/67)).
+
+Signing needs a secret: the blob resource's new `signing_secret` option.
+`prepare_direct_upload/3` and `sign_blob_id/4` raise without one, as does an
+action given an id; when the resource compiles, an action with
+`attach_blob/2` on a host whose blob resource has none is reported, and so
+is an `attach_blob/2` argument that is not a string.
+
+The errors change too. An id that cannot be used, a blob that does not exist,
+is a variant or is marked for purge included, fails the action with
+`Ash.Error.Invalid` holding an `Ash.Error.Changes.InvalidArgument` on the
+argument, "is not a valid signed blob id"; an expired id with "is an expired
+signed blob id". Before, an unknown blob was an `Ash.Error.Unknown` with
+`:blob_not_found`.
+
+Who this affects: every application with direct uploads, its clients, and
+API schemas built from the action, where the argument's type changes from a
+UUID (or the blob key's type) to a string; code that attached a blob by its
+key on the server; code that matched `Ash.Error.Unknown` or `:blob_not_found`.
+
+What to do:
+
+1. Add a `signing_secret` to the blob resource, read from your configuration:
+
+   ```elixir
+   blob do
+     signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+   end
+   ```
+
+2. Declare the argument of each `attach_blob/2` as a string:
+
+   ```elixir
+   # before
+   argument :cover_image_blob_id, :uuid, allow_nil?: true
+   # after
+   argument :cover_image_signed_id, :string, allow_nil?: true
+   ```
+
+3. Send the client `:signed_blob_id` from `prepare_direct_upload/3` instead of
+   the blob's key, and have it post that back.
+4. Where server code attached a blob by its key, sign an id for it with
+   `AshStorage.Operations.sign_blob_id/4` and pass that.
+5. Match `Ash.Error.Invalid` and the argument's `InvalidArgument` where you
+   matched `:blob_not_found`.
+6. Prepare the upload in the tenant the attach runs in. The id is signed for
+   the tenant of `prepare_direct_upload/3` and refused in any other. A blob
+   resource without multitenancy under a host with a tenant could prepare
+   without one until now; such an attach is now refused as "is not a valid
+   signed blob id", and the reason, that the tenant does not match, is only
+   in the debug log.
+7. Uploads in flight when you deploy hold a blob's key and no signed id, and
+   their attach is refused: those clients have to prepare the upload again.
+8. Expect the attach to have a day after the upload is prepared by default,
+   where it had the whole grace period before (48 hours by default). Pass
+   `:expires_in` to `prepare_direct_upload/3` to lengthen it, up to the blob
+   resource's grace period.
+
+## `prepare_direct_upload/3` returns a struct
+
+What changed: `AshStorage.Operations.prepare_direct_upload/3` returns
+`{:ok, %AshStorage.DirectUpload{}}` instead of the service's map with the blob
+put in it. The struct has `:signed_blob_id`, `:signed_blob_id_expires_at`,
+`:url`, `:method` (`:put` when the service names none), `:headers` and
+`:fields` (both maps, empty when the service sends none) and `:expires_at`
+(when the signed URL stops accepting the upload, or `nil`). It has no
+`:blob`, and keys a service returns beyond these are not in it. Before,
+`:fields` was a list of pairs for an S3 presigned POST.
+
+Who this affects: code that read `:blob` from the result, matched it as a
+plain map with keys it no longer has, or read `:fields` as a list.
+
+What to do: hand the struct, or the fields you need, to the client; it
+encodes to JSON as it is. Where server code needs the blob row, verify the
+signed blob id with `AshStorage.Token.verify/3`, the blob resource's
+`signing_secret` and `purpose: :attach_blob`, and read the blob whose key is
+in the `b` claim. Read `:fields` as a map. A service of your own can return
+`:expires_at`, a `DateTime`, for the struct to carry.

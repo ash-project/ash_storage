@@ -152,6 +152,17 @@ defmodule AshStorage.BlobResource do
   until `AshStorage.Operations.sweep/2` purges it, once its `updated_at` is
   older than the `grace_period`. See
   [Purging and cleanup](purging-and-cleanup.md).
+
+  ## Signed blob ids
+
+  A signed blob id names one blob for one attachment of one host resource,
+  and expires. `AshStorage.Operations.sign_blob_id/4` issues one. The blob
+  resource's `signing_secret` signs it, so a blob resource that hands out
+  signed ids needs one:
+
+      blob do
+        signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+      end
   """
 
   @blob %Spark.Dsl.Section{
@@ -165,11 +176,56 @@ defmodule AshStorage.BlobResource do
         How long a blob that no attachment row references is kept, counted
         from its `updated_at`, before `AshStorage.Operations.sweep/2` and the
         `:sweep_blob` action purge it. It has to outlast the upload URLs a
-        direct upload hands out and the attach that follows them.
+        direct upload hands out and the attach that follows them. It is also
+        the longest a signed blob id can be valid.
+        """
+      ],
+      signing_secret: [
+        type: {:custom, __MODULE__, :validate_signing_secret, []},
+        doc: """
+        The secret that signs the blob ids issued for this resource's blobs
+        (see `AshStorage.Operations.sign_blob_id/4`), and verifies them.
+
+        A non-empty string; a non-empty list of them, which signs with the
+        first and verifies with any, for rotating the secret; or a
+        zero-arity function or an `{module, function, args}` tuple that
+        returns one of the two, called each time an id is signed or verified.
+        A string written here ends up in the compiled module, so read the
+        secret from the environment or the application's configuration
+        through a function or a tuple instead.
+
+        When rotating, a secret that no longer signs can be dropped from the
+        list one `grace_period` later: no id lives longer than that. Use at
+        least 32 random bytes, as for `AshStorage.Token`.
         """
       ]
     ]
   }
+
+  @doc false
+  # Checks the form of `signing_secret` and never puts the value into the
+  # message, which Spark prints in the compile error.
+  def validate_signing_secret(value) when is_binary(value) and value != "", do: {:ok, value}
+
+  def validate_signing_secret([_ | _] = value) do
+    if Enum.all?(value, &(is_binary(&1) and &1 != "")),
+      do: {:ok, value},
+      else: signing_secret_error()
+  end
+
+  def validate_signing_secret(value) when is_function(value, 0), do: {:ok, value}
+
+  def validate_signing_secret({module, function, args} = value)
+      when is_atom(module) and is_atom(function) and is_list(args),
+      do: {:ok, value}
+
+  def validate_signing_secret(_value), do: signing_secret_error()
+
+  defp signing_secret_error do
+    {:error,
+     "expected a non-empty string, a non-empty list of non-empty strings, a zero-arity " <>
+       "function or a {module, function, args} tuple"}
+  end
 
   use Spark.Dsl.Extension,
     sections: [@blob],
