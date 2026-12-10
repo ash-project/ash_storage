@@ -28,8 +28,7 @@ defmodule AshStorage.BlobResource.Changes.CompleteAnalysis do
           current_analyzers,
           analyzer_key,
           status,
-          Ash.Changeset.get_argument(changeset, :error),
-          Ash.Changeset.get_argument(changeset, :write_error)
+          Ash.Changeset.get_argument(changeset, :error)
         )
 
       updated_metadata = Map.merge(current_metadata, metadata_to_merge)
@@ -73,8 +72,7 @@ defmodule AshStorage.BlobResource.Changes.CompleteAnalysis do
         current_analyzers,
         analyzer_key,
         status,
-        Ash.Changeset.get_argument(changeset, :error),
-        Ash.Changeset.get_argument(changeset, :write_error)
+        Ash.Changeset.get_argument(changeset, :error)
       )
 
     updated_metadata = Map.merge(current_metadata, metadata_to_merge)
@@ -127,25 +125,6 @@ defmodule AshStorage.BlobResource.Changes.CompleteAnalysis do
           )
       end
 
-    # The reason writing to the host failed, set or removed like `"error"`
-    analyzers_expr =
-      case Ash.Changeset.get_argument(changeset, :write_error) do
-        nil ->
-          Ash.Expr.expr(
-            fragment("? #- ?::text[]", ^analyzers_expr, ^[analyzer_key, "write_error"])
-          )
-
-        write_error ->
-          Ash.Expr.expr(
-            fragment(
-              "jsonb_set(?, ?::text[], to_jsonb(?::text))",
-              ^analyzers_expr,
-              ^[analyzer_key, "write_error"],
-              ^write_error
-            )
-          )
-      end
-
     atomics = %{analyzers: {:atomic, analyzers_expr}}
 
     atomics =
@@ -186,14 +165,12 @@ defmodule AshStorage.BlobResource.Changes.CompleteAnalysis do
     {:atomic, atomics}
   end
 
-  # An outcome without an error, or without a write error, clears the reason
-  # an earlier run left
-  defp put_entry(analyzers, analyzer_key, status, error, write_error) do
+  # An outcome without an error clears the reason an earlier run left
+  defp put_entry(analyzers, analyzer_key, status, error) do
     update_in(analyzers, [analyzer_key], fn entry ->
       entry
       |> Map.put("status", status)
       |> put_or_delete("error", error)
-      |> put_or_delete("write_error", write_error)
     end)
   end
 

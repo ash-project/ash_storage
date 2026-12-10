@@ -12,8 +12,6 @@ defmodule AshStorage.Checks.AshStorageInteraction do
   - its calls to blob and attachment rows: storing, analyzing, linking,
     replacing and purging a file, generating variants, and the background
     jobs;
-  - an analyzer job's write of its `write_attributes` to the host record, the
-    host read and the update;
   - on a read that generates a variant on demand for its URL, the create of
     that variant's blob, for whoever reads the host record.
 
@@ -44,7 +42,7 @@ defmodule AshStorage.Checks.AshStorageInteraction do
   read, and the id is what entitles the caller to it.
 
   See [Authorization and multitenancy](authorization.md) for the policies to
-  put on blob, attachment and host resources.
+  put on blob and attachment resources.
   """
   use Ash.Policy.SimpleCheck
 

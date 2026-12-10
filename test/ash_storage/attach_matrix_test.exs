@@ -69,16 +69,6 @@ defmodule AshStorage.AttachMatrixTest do
         end)
       end
 
-      test "4. write_attributes are on the host record after the same write", %{m: m} do
-        KnownGap.check(gaps(m), {@entry, :write_attributes}, fn ->
-          post = post!(m)
-          {:ok, %{record: record}} = attach(m, @entry, post, :doc, "one\ntwo\nthree")
-
-          assert record.lines == 3
-          assert Ash.get!(m.post, post.id, m.inspect).lines == 3
-        end)
-      end
-
       test "5. a failing analyzer is marked as error and the attach succeeds", %{m: m} do
         KnownGap.check(gaps(m), {@entry, :failing_analyzer}, fn ->
           assert {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :doc, "data")

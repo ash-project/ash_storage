@@ -41,13 +41,6 @@ defmodule AshStorage.Pipeline.OwnerTest do
     end
   end
 
-  test "write_target/2 names the host resource and record" do
-    post = %Post{id: Ash.UUID.generate()}
-
-    assert Owner.write_target(target!(Post, :cover_image), post) ==
-             %{"resource" => "Elixir.AshStorage.Test.Post", "id" => post.id}
-  end
-
   describe "Pipeline.attachments/4" do
     setup do
       post = Ash.create!(Post, %{title: "rows"})

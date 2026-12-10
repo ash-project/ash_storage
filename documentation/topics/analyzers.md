@@ -94,96 +94,198 @@ analyzers still run, and an `analyze: :oban` analyzer's job completes and is not
 analyzer that raises is different: the exception fails the attach, or fails the job, which Oban
 then retries.
 
-## Writing results to parent attributes
+## Using results on the host record
 
-Use `write_attributes` to map analyzer result keys to attributes on the parent record:
+An analyzer's result is on the blob, in its `metadata`. AshStorage does not
+copy it to the host record. Three ways to use it there, which the resources
+below show together: a calculation over the blob's result, a column set in
+the action that attaches the file, and a column set when a background
+analyzer completes.
 
 ```elixir
-storage do
-  has_one_attached :cover_image do
-    analyzer MyApp.ImageDimensions,
-      write_attributes: [width: :image_width, height: :image_height]
+defmodule MyApp.LineCount do
+  @behaviour AshStorage.Analyzer
+
+  @impl true
+  def accept?(_content_type), do: true
+
+  @impl true
+  def analyze(path, _opts) do
+    {:ok, %{"line_count" => path |> File.stream!() |> Enum.count()}}
   end
 end
-
-attributes do
-  attribute :image_width, :integer, public?: true
-  attribute :image_height, :integer, public?: true
-end
 ```
 
-When `ImageDimensions` returns `%{"width" => 1920, "height" => 1080}`, the values are written to `:image_width` and `:image_height` on the parent record as part of the same action — no extra update query.
-
-For eager analyzers, this happens before the action's transaction, once the
-file is uploaded, via `force_change_attributes`.
-
-For oban analyzers, the job writes the values through an update action that
-AshStorage generates on the parent resource, `:write_analyzer_attributes`. It
-exists when an analyzer on the resource declares `write_attributes`, accepts no
-input, and sets only the attributes those analyzers name. It is not public
-(`public?: false`), so API extensions do not expose it, and it is not meant to
-be called by the application. The resource's
-`:update` action is not involved, so its changes and validations do not run.
-The changes and validations in the resource's `changes` and `validations`
-blocks that apply to updates do run, and see the analyzer's values.
-
-The job reads and updates the parent record with the job's actor, which is `nil`
-unless the trigger restores one, in the tenant the attach was made in. A parent
-resource with policies has to allow that read and that update, for example
-with the `AshStorage.Checks.AshStorageInteraction` bypass (see
-[Authorization and multitenancy](authorization.md)):
-
 ```elixir
-policies do
-  bypass AshStorage.Checks.AshStorageInteraction do
-    authorize_if always()
+defmodule MyApp.Post do
+  use Ash.Resource,
+    domain: MyApp.Domain,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage]
+
+  postgres do
+    table "posts"
+    repo MyApp.Repo
   end
 
-  # the application's policies
+  storage do
+    service {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+    blob_resource MyApp.StorageBlob
+    attachment_resource MyApp.StorageAttachment
+
+    has_one_attached :report do
+      analyzer MyApp.LineCount
+    end
+
+    has_one_attached :transcript do
+      analyzer MyApp.LineCount, analyze: :oban
+    end
+  end
+
+  attributes do
+    uuid_primary_key :id
+    attribute :title, :string, allow_nil?: false, public?: true
+    attribute :line_count, :integer, public?: true
+  end
+
+  calculations do
+    # the report's line count, read from its blob
+    calculate :report_lines,
+              :integer,
+              expr(type(get_path(report.blob.metadata, ["line_count"]), :integer))
+  end
+
+  actions do
+    defaults [:read, create: [:title], update: [:line_count]]
+
+    # attaches the report and copies its line count to the post
+    update :set_report do
+      require_atomic? false
+      argument :report, :file, allow_nil?: false
+
+      change attach_file(:report)
+
+      change after_action(fn _changeset, post, _context ->
+               blob = post.__metadata__[:report_blob]
+
+               post
+               |> Ash.Changeset.for_update(:update, %{line_count: blob.metadata["line_count"]})
+               |> Ash.update()
+             end)
+    end
+  end
 end
 ```
 
-The outcome of the write is on the analyzer's entry, next to its status:
+**A calculation.** `report_lines` reads the result from the blob whenever it
+is loaded. It needs no column, is always the blob's current result, and runs
+in the database: a filter or a sort on it is SQL. The `type/2` cast is done in
+the query, so a value that is not a number in any row fails it.
 
-- written: no `"write_error"`, and one an earlier run left is removed;
-- the parent record is not found, or the job cannot read it: no
-  `"write_error"`, and a warning is logged;
-- the write fails before the parent's update opens its transaction, because a
-  policy refuses it, the changeset is invalid (a validation that runs before
-  the transaction fails, for example), or the entry is stale: it names a
-  resource that no longer exists, a resource without the action, or an
-  attribute no analyzer declares; or the write raises. The reason is kept as
-  text in `"write_error"`, and a warning is logged. When the result has a value
-  for an attribute no analyzer declares, none of the attributes are written.
+**A column set by the attaching action.** An eager analyzer has run when
+`attach_file/2`'s part of the action is done, and the blob, with its result,
+is in the record's metadata under `:<name>_blob`. A change declared after
+`attach_file/2` reads it and updates the record, in the same transaction.
 
-In these three cases the analysis itself has succeeded: the entry's status is
-`"complete"` and the result is in the blob's metadata. After a raise in an
-`after_action` hook of the parent's update, the attributes may have been
-written although an error is recorded.
-
-A write that fails inside the parent update's transaction, on a data layer with
-transactions, is not recorded: for example a `before_action` or
-`after_action` hook that returns an error, a validation declared with
-`before_action?: true`, or a database constraint such as `NOT NULL`. The job
-runs the analyzer in a transaction, and the failure rolls all of it back, the
-analyzer's outcome included. The job fails, as it did before the write-back
-had its dedicated action, and is retried as far as the trigger's
-`max_attempts` allows; the entry stays `"pending"` until a run succeeds.
+**A column set when a background analyzer completes.** The analyzer job
+records each analyzer's outcome through the blob resource's
+`:complete_analysis` action. A notifier on the blob resource sees that
+action, after its write, and finds the host records through the
+application's attachment rows:
 
 ```elixir
-blob.analyzers
-#=> %{
-#   "MyApp.ImageDimensions" => %{
-#     "status" => "complete",
-#     "write_error" => "...",
-#     "opts" => %{},
-#     ...
-#   }
-# }
+defmodule MyApp.LineCountNotifier do
+  use Ash.Notifier
+
+  require Ash.Query
+
+  @impl true
+  def notify(%Ash.Notifier.Notification{action: %{name: :complete_analysis}} = notification) do
+    changeset = notification.changeset
+
+    if Ash.Changeset.get_argument(changeset, :status) == "complete" do
+      lines = Ash.Changeset.get_argument(changeset, :metadata_to_merge)["line_count"]
+      blob_id = notification.data.id
+
+      MyApp.StorageAttachment
+      |> Ash.Query.filter(blob_id == ^blob_id and name == "transcript")
+      |> Ash.read!(authorize?: false)
+      |> Enum.each(fn attachment ->
+        MyApp.Post
+        |> Ash.get!(attachment.post_id, authorize?: false)
+        |> Ash.Changeset.for_update(:update, %{line_count: lines})
+        |> Ash.update!(authorize?: false)
+      end)
+    end
+
+    :ok
+  end
+
+  def notify(_notification), do: :ok
+end
 ```
 
-An application action named `:write_analyzer_attributes` on a resource whose
-analyzers write attributes is refused when the resource compiles.
+```elixir
+defmodule MyApp.StorageBlob do
+  use Ash.Resource,
+    domain: MyApp.Domain,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage.BlobResource, AshOban],
+    notifiers: [MyApp.LineCountNotifier]
+
+  postgres do
+    table "storage_blobs"
+    repo MyApp.Repo
+  end
+
+  blob do
+  end
+
+  oban do
+    triggers do
+      trigger :run_pending_analyzers do
+        action :run_pending_analyzers
+        read_action :read_blobs
+        where expr(pending_analyzers == true)
+        scheduler_cron "* * * * *"
+        scheduler_module_name MyApp.StorageBlob.RunPendingAnalyzersScheduler
+        worker_module_name MyApp.StorageBlob.RunPendingAnalyzersWorker
+      end
+    end
+  end
+
+  attributes do
+    uuid_primary_key :id
+  end
+end
+```
+
+```elixir
+defmodule MyApp.StorageAttachment do
+  use Ash.Resource,
+    domain: MyApp.Domain,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage.AttachmentResource]
+
+  postgres do
+    table "storage_attachments"
+    repo MyApp.Repo
+  end
+
+  attachment do
+    blob_resource MyApp.StorageBlob
+    belongs_to_resource :post, MyApp.Post
+  end
+
+  attributes do
+    uuid_primary_key :id
+  end
+end
+```
+
+A notifier runs after the analyzer's outcome is written, outside its
+transaction, and at most once: if the process stops between the write and
+the notifier, the column is not set.
 
 ## Background analysis with AshOban
 

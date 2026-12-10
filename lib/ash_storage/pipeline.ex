@@ -134,15 +134,13 @@ defmodule AshStorage.Pipeline do
 
   @doc """
   Records the target's analyzers on `blob` and runs the eager ones on
-  `source`. Returns the host attributes their `write_attributes` map to, for
-  the host action to write. `record` is the host record as the action sees
-  it before its write, so on a create its key is not known yet. With
-  `:remote` the bytes come from the blob's service, for a direct upload.
+  `source`. With `:remote` the bytes come from the blob's service, for a
+  direct upload.
   """
-  @spec analyze(struct(), Source.t() | :remote, Target.t(), Scope.t(), struct()) ::
-          {:ok, struct(), map()} | {:error, term()}
-  def analyze(blob, source, %Target{} = target, %Scope{} = scope, record) do
-    with {:ok, blob} <- Analysis.init(blob, target, scope, record) do
+  @spec analyze(struct(), Source.t() | :remote, Target.t(), Scope.t()) ::
+          {:ok, struct()} | {:error, term()}
+  def analyze(blob, source, %Target{} = target, %Scope{} = scope) do
+    with {:ok, blob} <- Analysis.init(blob, target, scope) do
       Analysis.run_eager(blob, source, target, scope)
     end
   end
@@ -283,8 +281,7 @@ defmodule AshStorage.Pipeline do
          blob_id = BlobKey.value(blob),
          {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
          {:ok, marked} <- replace(others, target, scope),
-         {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope),
-         {:ok, blob} <- Analysis.bind_write_target(blob, target, record, scope) do
+         {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope) do
       {:ok, %{attachment: attachment, blob: blob, marked: marked, kept?: linked != []}}
     end
   end

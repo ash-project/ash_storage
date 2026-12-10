@@ -35,7 +35,6 @@ defmodule AshStorage.Transformers.SetupStorage do
       |> add_relationships(attachments, attachment_resource, key, owner)
       |> add_url_calculations(attachments)
       |> add_attachment_actions(attachments, blob_key)
-      |> add_write_back_action(attachments)
     end
   end
 
@@ -171,14 +170,8 @@ defmodule AshStorage.Transformers.SetupStorage do
       end)
       |> Map.new()
 
-    write_back =
-      if Enum.any?(attachments, &write_back?/1),
-        do: [{:action, :write_analyzer_attributes, nil}],
-        else: []
-
     attachments
     |> Enum.flat_map(&reserved_names/1)
-    |> Kernel.++(write_back)
     |> Enum.find_value(:ok, fn {type, name, attachment} ->
       declared = if type == :action, do: actions, else: fields
 
@@ -187,26 +180,6 @@ defmodule AshStorage.Transformers.SetupStorage do
         :error -> nil
       end
     end)
-  end
-
-  defp write_back?(attachment_def) do
-    attachment_def.analyzers
-    |> List.wrap()
-    |> AshStorage.AttachmentDefinition.normalize_analyzers()
-    |> Enum.any?(fn {_module, _analyze, _opts, write_attributes} -> write_attributes != [] end)
-  end
-
-  defp clash(module, section, kind, name, nil) do
-    {:error,
-     Spark.Error.DslError.exception(
-       module: module,
-       path: [section, name],
-       message: """
-       #{inspect(module)} declares the #{kind} `#{inspect(name)}`. AshStorage adds an action of \
-       that name for the analyzers that write to the resource (`write_attributes`). Rename \
-       the #{kind}.
-       """
-     )}
   end
 
   defp clash(module, section, kind, name, attachment) do
@@ -603,44 +576,6 @@ defmodule AshStorage.Transformers.SetupStorage do
   end
 
   defp add_attachment_actions({:error, error}, _, _), do: {:error, error}
-
-  # The action a background analyzer writes its `write_attributes` through. It
-  # is not public, since only the job calls it. It accepts nothing, and its one
-  # change sets only the attributes the analyzers name, so the host's `:update`
-  # action is not involved; the resource's global
-  # changes and validations, and its policies, still apply. An action of the
-  # same name already on the resource is refused by `check_reserved_names/2`.
-  defp add_write_back_action({:ok, dsl_state}, attachments) do
-    attributes =
-      attachments
-      |> Enum.flat_map(fn attachment_def ->
-        attachment_def.analyzers
-        |> List.wrap()
-        |> AshStorage.AttachmentDefinition.normalize_analyzers()
-        |> Enum.flat_map(fn {_module, _analyze, _opts, write_attributes} ->
-          Keyword.values(write_attributes)
-        end)
-      end)
-      |> Enum.uniq()
-
-    if attributes == [] do
-      {:ok, dsl_state}
-    else
-      {:ok, change} =
-        Ash.Resource.Builder.build_action_change(
-          {AshStorage.Changes.WriteAnalyzerAttributes, attributes: attributes}
-        )
-
-      Ash.Resource.Builder.add_action(dsl_state, :update, :write_analyzer_attributes,
-        public?: false,
-        accept: [],
-        require_atomic?: false,
-        changes: [change]
-      )
-    end
-  end
-
-  defp add_write_back_action({:error, error}, _), do: {:error, error}
 
   # sobelow_skip ["DOS.BinToAtom"]
   defp add_attach_action(dsl_state, name) do

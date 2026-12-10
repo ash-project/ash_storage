@@ -17,8 +17,6 @@ the library's calls:
 
 - its calls to blob and attachment rows: storing, analyzing, linking,
   replacing and purging a file, generating variants, and the background jobs;
-- an analyzer job's read of the host record and its write of the analyzer's
-  `write_attributes`;
 - on a read that generates a variant on demand for its URL, the create of that
   variant's blob;
 - the blob that `AshStorage.Operations.prepare_direct_upload/3` creates.
@@ -124,9 +122,8 @@ defmodule MyApp.StorageAttachment do
 end
 ```
 
-The host resource authorizes the file operations like any other action. The
-bypass on the host resource is for the analyzer job's write-back, which is the
-only marked call to a host resource:
+The host resource authorizes the file operations like any other action, and
+needs no bypass: the library's calls are to blob and attachment rows.
 
 ```elixir
 defmodule MyApp.Post do
@@ -147,18 +144,11 @@ defmodule MyApp.Post do
     attachment_resource MyApp.StorageAttachment
 
     has_one_attached :cover_image do
-      analyzer MyApp.ImageDimensions,
-        analyze: :oban,
-        write_attributes: [width: :cover_width]
+      analyzer MyApp.ImageDimensions, analyze: :oban
     end
   end
 
   policies do
-    # the analyzer job's read of the post and its :write_analyzer_attributes update
-    bypass AshStorage.Checks.AshStorageInteraction do
-      authorize_if always()
-    end
-
     policy action_type(:read) do
       authorize_if always()
     end
@@ -178,7 +168,6 @@ defmodule MyApp.Post do
     uuid_primary_key :id
     attribute :title, :string, allow_nil?: false, public?: true
     attribute :author_id, :string, allow_nil?: false, public?: true
-    attribute :cover_width, :integer, public?: true
   end
 
   actions do
@@ -198,9 +187,7 @@ whoever can read the post can load `cover_image`, its blob and
 `cover_image_url`, and nobody can read or change blob and attachment rows
 directly.
 
-Leave out the `AshOban` parts of the blob resource if it has no triggers, and
-the host's bypass if none of its analyzers has `analyze: :oban` and
-`write_attributes`.
+Leave out the `AshOban` parts of the blob resource if it has no triggers.
 
 ## Why the bypass matters
 
@@ -217,14 +204,9 @@ caller may read.
 
 ## Generated actions
 
-On the host resource, AshStorage generates update actions:
-
-- `attach_<name>`, `detach_<name>` and `purge_<name>` for each attachment,
-  which the application calls and protects like any other actions;
-- `:write_analyzer_attributes` when one of its analyzers declares
-  `write_attributes`. It is not public (`public?: false`), so API extensions do
-  not expose it, and only the analyzer job is meant to call it. It accepts no
-  input and sets only the attributes those analyzers name.
+On the host resource, AshStorage generates the update actions `attach_<name>`,
+`detach_<name>` and `purge_<name>` for each attachment, which the application
+calls and protects like any other actions.
 
 On the blob and attachment resources, AshStorage generates the actions it calls
 itself, listed in `AshStorage.BlobResource` and
@@ -302,13 +284,6 @@ that enqueued them.
 - AshOban marks its read of the blob a trigger runs on, and
   `AshOban.Checks.AshObanInteraction` matches that mark; the library's calls in
   the job carry AshStorage's marker.
-- An analyzer with `write_attributes` writes to the host record through
-  `:write_analyzer_attributes`, as the job's actor. A host with policies has
-  to allow the job's read and that update, with the bypass above or with
-  policies for that action and the read. A write the policies refuse is
-  recorded in the analyzer entry's `"write_error"`;
-  [Analyzers](analyzers.md) lists which failures are recorded and which fail
-  the job.
 
 ## Multitenancy
 

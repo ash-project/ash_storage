@@ -84,7 +84,7 @@ defmodule AshStorage.Test.MatrixResources do
           attachment_resource(unquote(attachment))
 
           has_one_attached :doc do
-            analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])
+            analyzer(AshStorage.Test.TestAnalyzer)
             analyzer(AshStorage.Test.FailingAnalyzer)
             variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
           end
@@ -109,7 +109,6 @@ defmodule AshStorage.Test.MatrixResources do
         attributes do
           uuid_primary_key :id
           attribute :slug, :string, allow_nil?: false, public?: true
-          attribute :lines, :integer, public?: true
           unquote(org_id)
         end
 
