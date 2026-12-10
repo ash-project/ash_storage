@@ -26,6 +26,7 @@ defmodule AshStorage.Transformers.SetupStorage do
     with :ok <- check_oban_triggers(dsl_state, attachments),
          :ok <- check_reserved_names(dsl_state, attachments),
          :ok <- check_analyzer_names(dsl_state, attachments),
+         :ok <- check_variant_data(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource),
          :ok <- check_blob_resource(dsl_state, attachments, attachment_resource),
@@ -164,6 +165,36 @@ defmodule AshStorage.Transformers.SetupStorage do
        An analyzer's name is unique within its attachment. An analyzer without a name is \
        named after its module's last segment; name the others differently, as in \
        `analyzer :other_name, Module`.
+       """
+     )}
+  end
+
+  # A variant's options and `version` are part of its digest, which encodes
+  # data only, the same on every OTP release
+  defp check_variant_data(dsl_state, attachments) do
+    Enum.find_value(attachments, :ok, fn attachment_def ->
+      Enum.find_value(attachment_def.variants || [], fn variant ->
+        case AshStorage.VariantDefinition.check_data(variant) do
+          :ok -> nil
+          {:error, value} -> variant_data_error(dsl_state, attachment_def, variant, value)
+        end
+      end)
+    end)
+  end
+
+  defp variant_data_error(dsl_state, attachment_def, variant, value) do
+    module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+
+    {:error,
+     Spark.Error.DslError.exception(
+       module: module,
+       path: [:storage, entity(attachment_def), attachment_def.name, :variant, variant.name],
+       message: """
+       The variant #{inspect(variant.name)} of #{inspect(module)}'s attachment \
+       #{inspect(attachment_def.name)} has #{inspect(value)} in its options or `version`. A \
+       variant's options and `version` make its digest, and may hold only atoms, strings, \
+       numbers, and tuples, lists and maps of them: no functions, pids, references, ports or \
+       structs.
        """
      )}
   end

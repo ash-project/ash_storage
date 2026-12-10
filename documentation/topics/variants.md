@@ -104,7 +104,7 @@ Variant blobs are stored in the same blob resource as source blobs, with three a
 
 - `variant_of_blob_id` — references the source blob
 - `variant_name` — e.g. `"thumbnail"`
-- `variant_digest` — a hash of `{module, opts}` for cache invalidation
+- `variant_digest` — the variant's digest (below)
 
 The blob resource has a self-referential `:variants` relationship, so you can load them:
 
@@ -122,7 +122,29 @@ blob's variant rows before its own row, and delete the variants' files with the 
 
 ## Cache invalidation via digest
 
-Each variant definition produces a digest from its module and opts. If you change the opts (e.g. resize from 200x200 to 300x300), the digest changes. On-demand variants with stale digests are regenerated automatically — the URL calculation looks for a matching `variant_digest` and generates a new one if not found.
+Each variant definition has a digest, `"v1:"` and 16 hex digits, computed
+from its name, its options and its `version`. Change the options (resize
+from 200x200 to 300x300) and the digest changes, so the URL calculation no
+longer finds the old row and generates the variant again.
+
+The module is not part of the digest. When a module changes what it makes
+from the same options, give the variant a `version`, an integer or a string,
+and change it with the module:
+
+```elixir
+variant :thumbnail, {MyApp.Thumbnail, width: 200}, version: 2
+```
+
+For the same reason, two attachments that hold the same blob and declare a
+variant with the same name, options and `version` share one variant row,
+whatever their modules. Give variants that differ different names or
+versions.
+
+The digest encodes the options as data, the same way on every OTP release:
+their top-level keys in sorted order, nested lists in the order given, maps
+sorted by key. Options and `version` may hold atoms, strings, numbers, and
+tuples, lists and maps of them; a variant with a function, pid, reference,
+port or struct in them does not compile.
 
 Old variant blobs with outdated digests are not automatically cleaned up. You can query for orphaned variants and delete them periodically if needed.
 

@@ -33,7 +33,8 @@ defmodule AshStorage.BlobResource.Changes.RunPendingVariants do
         variant_def = %AshStorage.VariantDefinition{
           name: String.to_existing_atom(variant_name),
           module: if(opts == [], do: module, else: {module, opts}),
-          generate: :oban
+          generate: :oban,
+          version: info["version"]
         }
 
         new_status =

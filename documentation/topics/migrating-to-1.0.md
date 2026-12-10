@@ -994,6 +994,108 @@ What to do:
 4. Rename a field of the blob resource named `analysis`, such as a
    calculation over `analyzers` an earlier version of this guide suggested.
 
+## Variant digests are computed differently
+
+What changed:
+
+- A variant's digest, stored in `variant_digest`, is `"v1:"` and 16 hex
+  digits computed from the variant's name, its options and a new `version`
+  option. Before, it was 16 hex digits over the module and the options as
+  `:erlang.term_to_binary/1` encoded them, which differed between modules
+  and between OTP releases.
+- `variant` takes `version`, an integer or a string, to change the digest
+  when the module changes what it makes from the same options.
+- A variant's options and `version` may hold only atoms, strings, numbers,
+  and tuples, lists and maps of them. A function, pid, reference, port or
+  struct in them is a compile error naming the variant.
+- Two attachments that hold one blob and declare a variant with the same
+  name, options and `version` share one variant row, whatever their modules.
+
+Who this affects: every application with variant rows, and variants whose
+options hold structs or functions.
+
+What to do:
+
+1. Replace a struct or function in a variant's options with plain data the
+   module turns into what it needs.
+2. Rewrite the digests of the variant rows you have, once, with the new code
+   loaded and after the database migrations of the sections below: the
+   module reads the rows through the blob resource's `:read_blobs` action,
+   which selects the columns those sections add. It computes each declared
+   variant's old digest and its new one, and updates the rows with that name
+   and old digest. Where two rows of one source blob get the same new digest
+   (the same name and options under different modules, or a variant
+   generated again between the deploy and this run), it keeps the row with
+   the new digest and purges the other with its file. Pass your blob
+   resource and every resource that declares variants with it, and the
+   tenant on a multitenant blob resource:
+
+   ```elixir
+   defmodule MyApp.Release.VariantDigests do
+     require Ash.Query
+
+     def run(blob_resource, hosts, opts \\ []) do
+       opts = Keyword.put_new(opts, :authorize?, false)
+
+       for host <- hosts,
+           attachment <- AshStorage.Info.attachments(host),
+           variant <- attachment.variants || [] do
+         new = AshStorage.VariantDefinition.digest(variant)
+         rewrite(blob_resource, to_string(variant.name), old_digest(variant), new, opts)
+       end
+
+       AshStorage.Operations.purge_marked(blob_resource, opts)
+     end
+
+     # The digest before 1.0
+     defp old_digest(variant) do
+       {module, options} = AshStorage.VariantDefinition.normalize(variant)
+
+       :crypto.hash(:sha256, :erlang.term_to_binary({module, options}))
+       |> Base.encode16(case: :lower)
+       |> binary_part(0, 16)
+     end
+
+     defp rewrite(blob_resource, name, old, new, opts) do
+       blob_resource
+       |> Ash.Query.filter(variant_name == ^name and variant_digest == ^old)
+       |> Ash.read!(Keyword.put(opts, :action, :read_blobs))
+       |> Enum.each(fn row ->
+         source = row.variant_of_blob_id
+
+         taken? =
+           blob_resource
+           |> Ash.Query.filter(
+             variant_of_blob_id == ^source and variant_name == ^name and
+               variant_digest == ^new
+           )
+           |> Ash.exists?(Keyword.put(opts, :action, :read_blobs))
+
+         {action, attribute, value} =
+           if taken?,
+             do: {:mark_for_purge, :state, :purging},
+             else: {:update_blob, :variant_digest, new}
+
+         row
+         |> Ash.Changeset.for_update(action, %{}, opts)
+         |> Ash.Changeset.force_change_attribute(attribute, value)
+         |> Ash.update!(opts)
+       end)
+     end
+   end
+   ```
+
+   ```elixir
+   MyApp.Release.VariantDigests.run(MyApp.StorageBlob, [MyApp.Post, MyApp.User])
+   ```
+
+   Skipping this step costs only work: a variant whose row keeps its old
+   digest is not found, and is generated again the first time its URL is
+   read. The old row stays until you remove it. The same happens to rows the
+   module does not match: those of variants you no longer declare, and rows
+   written on an OTP release before 26, whose `term_to_binary/1` encoded
+   atoms differently.
+
 ## A warning for a host without multitenancy over tenant-scoped storage
 
 What changed: a host resource without a multitenancy strategy, whose blob
