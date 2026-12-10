@@ -93,7 +93,24 @@ defmodule AshStorage.Test.Helpers do
     end)
   end
 
-  defp pending_entry, do: %{"status" => "pending", "opts" => %{}}
+  defp pending_entry, do: %{"status" => "pending"}
+
+  @doc """
+  Seeds an attachment row that ties `blob` to `record` under the attachment
+  `name`, without running anything an attach runs. A background analyzer
+  finds its declaration through such a row.
+  """
+  def link!(blob, %resource{} = record, name, opts \\ []) do
+    {:ok, target} = AshStorage.Pipeline.resolve(resource, name)
+
+    params =
+      target
+      |> AshStorage.Pipeline.Owner.keys(record)
+      |> Map.new()
+      |> Map.put(:blob_id, AshStorage.Pipeline.BlobKey.value(blob))
+
+    Ash.Seed.seed!(target.attachment_resource, params, opts)
+  end
 
   @doc "Replaces `blob`'s analyzer entries."
   def put_analyzers!(blob, analyzers) do

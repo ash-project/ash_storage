@@ -1,6 +1,6 @@
 # Analyzers
 
-Analyzers extract metadata from uploaded files — image dimensions, line counts, file hashes, etc. Results are stored on the blob's `analyzers` map and can optionally be written back to attributes on the parent record.
+Analyzers extract metadata from uploaded files — image dimensions, line counts, file hashes, etc. Results are stored on the blob.
 
 ## Defining an analyzer
 
@@ -66,7 +66,7 @@ post = Ash.load!(post, cover_image: :blob)
 
 post.cover_image.blob.analyzers
 #=> %{
-#   "MyApp.ImageDimensions" => %{"status" => "complete", "opts" => %{}}
+#   "MyApp.ImageDimensions" => %{"status" => "complete"}
 # }
 
 post.cover_image.blob.metadata
@@ -74,6 +74,20 @@ post.cover_image.blob.metadata
 ```
 
 If multiple analyzers return overlapping keys, later results overwrite earlier ones in the metadata map.
+
+An entry holds the analyzer's status, and for a failure its reason; its
+statuses are `"pending"`, `"complete"`, `"error"`, `"skipped"` (the analyzer
+does not accept the blob's content type) and `"stale"` (below). The module
+and options an analyzer runs with are not stored: they come from the
+declaration.
+
+## A blob attached more than once
+
+Attaching a blob that already has entries, to a second record or again to
+the same one, adds entries for the analyzers the blob has none for, and
+leaves the others as they are: an analyzer that has completed, failed or
+been skipped on the blob does not run again. To run one again, call
+`AshStorage.Operations.run_analyzer/3`.
 
 ## When an analyzer fails
 
@@ -85,7 +99,7 @@ the analyzer runs again on the blob and does not fail, its `"error"` is removed.
 ```elixir
 post.cover_image.blob.analyzers
 #=> %{
-#   "MyApp.ImageDimensions" => %{"status" => "error", "error" => ":unsupported_format", "opts" => %{}}
+#   "MyApp.ImageDimensions" => %{"status" => "error", "error" => ":unsupported_format"}
 # }
 ```
 
@@ -327,7 +341,21 @@ defmodule MyApp.StorageBlob do
 end
 ```
 
-The `where` clause ensures only blobs with pending analyzers are picked up. When the trigger fires, the `:run_pending_analyzers` action downloads the file from storage and runs each pending analyzer. The library enqueues the job on the trigger named `:run_pending_analyzers`, which must run the action of that name. `read_action :read_blobs` is optional: without it the trigger reads through the primary read, which works for the `:read` AshStorage adds and for `defaults [:read]`, but fails to compile once you declare a primary read without keyset pagination, and skips the blobs that read filters out.
+An attach marks the blob, and records its `analyze: :oban` analyzers as pending, when it writes the attachment row, in the same transaction: the job finds each analyzer's declaration through that row. The `where` clause ensures only blobs with pending analyzers are picked up. When the trigger fires, the `:run_pending_analyzers` action downloads the file from storage and runs each pending analyzer.
+
+The job runs an analyzer as it is declared when the job runs, not as it was
+when the file was attached. It finds the declarations through the blob's
+attachment rows: those of every attachment that holds the blob. A pending
+analyzer that none of them declares any more, because it was removed from the
+attachment or the blob was detached, is marked `"stale"` and does not run; a
+later attach that declares it makes it pending again. When two attachments
+that hold one blob declare the same analyzer with different options, the
+first declaration found is used and a warning is logged; declare an
+analyzer the same way on every attachment that can hold the same blob. A job
+that runs without a tenant, such as a scheduler run over a blob resource with
+attribute multitenancy, runs in the tenant of the blob's row.
+
+The library enqueues the job on the trigger named `:run_pending_analyzers`, which must run the action of that name. `read_action :read_blobs` is optional: without it the trigger reads through the primary read, which works for the `:read` AshStorage adds and for `defaults [:read]`, but fails to compile once you declare a primary read without keyset pagination, and skips the blobs that read filters out.
 
 A job carries the actor of the call that enqueued it only when the trigger, or
 the `:ash_oban` application config, has an actor persister. Otherwise it runs

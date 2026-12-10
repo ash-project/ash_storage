@@ -212,11 +212,16 @@ defmodule AshStorage.ChecksumTest do
       analyzers = AshStorage.Test.Helpers.pending_analyzers([AshStorage.Test.TestAnalyzer])
       key = to_string(AshStorage.Test.TestAnalyzer)
 
+      # the analyzer is declared by the attachment that holds the blob
+      post = Ash.create!(AshStorage.Test.AnalyzablePost, %{title: "p"})
+
       blob = Ash.Seed.update!(stored_blob(@md5), %{analyzers: analyzers})
+      AshStorage.Test.Helpers.link!(blob, post, :document)
       assert {:ok, analyzed} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
       assert analyzed.analyzers[key]["status"] == "complete"
 
       tampered = Ash.Seed.update!(stored_blob(@md5), %{analyzers: analyzers})
+      AshStorage.Test.Helpers.link!(tampered, post, :document)
       tamper(tampered)
 
       result = Operations.run_analyzer(tampered, AshStorage.Test.TestAnalyzer)

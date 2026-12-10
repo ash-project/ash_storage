@@ -794,6 +794,47 @@ bypass on a host resource can go. Analyzer entries that a job wrote before
 the upgrade may still have `"write_attributes"`, `"write_target"` and
 `"write_error"` keys; nothing reads them.
 
+## Analyzer jobs run the analyzer as it is declared now
+
+What changed:
+
+- The analyzer job, and `AshStorage.Operations.run_analyzer/3`, run an
+  analyzer with the module and options of its declaration when they run,
+  found through the attachment rows that hold the blob. Before, they used
+  the options stored on the analyzer's entry at attach time, as JSON, so an
+  option whose value was an atom or a tuple reached the analyzer changed.
+- An analyzer entry holds its status and, for a failure, its reason. It no
+  longer stores `"opts"` or `"tenant"`.
+- A pending entry that no attachment holding the blob declares any more is
+  marked `"stale"` and not run. Before, the job ran the module the entry
+  named, whatever the attachment declared.
+- A job, or a `run_analyzer/3` call, without a tenant runs in the tenant of
+  the blob's row on a blob resource with attribute multitenancy. Before, it
+  used the tenant stored on the entry.
+- Attaching a blob that already has analyzer entries adds entries for the
+  analyzers it has none for, or a `"stale"` one, and keeps the others. An
+  analyzer that completed, failed or was skipped does not run again, eager
+  or in the background, and the job is enqueued only when the blob has
+  pending analyzers. Before, every attach replaced the entries and ran every
+  analyzer again.
+- An attach records the pending entries of `analyze: :oban` analyzers, and
+  sets `pending_analyzers`, when it writes the attachment row, in the same
+  transaction, so that a job never starts before the row it resolves the
+  analyzer through is there. Before, both were written before the action's
+  transaction, with the eager analyzers' entries.
+
+Who this affects: applications whose analyzers take options that are not
+plain JSON values, that read `"opts"` or `"tenant"` from an entry, that rely
+on a second attach of a blob running its analyzers again, or that keep
+blob and attachment resources in different repos.
+
+What to do: nothing for stored data: entries written before keep their
+`"opts"` and `"tenant"` keys, which nothing reads. To run an analyzer on a
+blob again, call `AshStorage.Operations.run_analyzer/3`. Keep blob and
+attachment resources in one repo: a job finds an analyzer through the
+attachment rows, and the attach's write of the row and its mark on the blob
+commit together only when both are in one transaction.
+
 ## A warning for a host without multitenancy over tenant-scoped storage
 
 What changed: a host resource without a multitenancy strategy, whose blob

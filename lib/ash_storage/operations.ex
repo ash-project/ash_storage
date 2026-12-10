@@ -565,8 +565,12 @@ defmodule AshStorage.Operations do
   @doc """
   Run a specific analyzer on a blob, downloading the file from storage if needed.
 
-  This is intended for async analysis via AshOban jobs. It downloads the blob's file,
-  runs the analyzer, and updates the blob's metadata and analyzer status.
+  It runs the analyzer whatever the status of its entry: it downloads the
+  blob's file, runs the analyzer with the options its declaration has now, and
+  updates the blob's metadata and analyzer status. An analyzer that no
+  attachment holding the blob declares any more is marked `"stale"` instead.
+  A blob without an entry for the analyzer gives
+  `{:error, :analyzer_not_configured}`.
 
   ## Options
 
@@ -577,7 +581,8 @@ defmodule AshStorage.Operations do
   - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
     options above; options given explicitly win over the scope's
 
-  Without a tenant, the tenant recorded on the analyzer's entry is used.
+  Without a tenant, a blob resource with attribute multitenancy runs in the
+  tenant of the blob's row.
   """
   def run_analyzer(blob, analyzer_module, opts \\ []) do
     AshStorage.Pipeline.Analysis.run_pending(blob, analyzer_module, opts)

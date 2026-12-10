@@ -148,11 +148,11 @@ defmodule AshStorage.AnalyzerTest do
 
       blob =
         Ash.Seed.update!(blob, %{
-          analyzers: %{key => %{"status" => "error", "error" => ":earlier", "opts" => %{}}}
+          analyzers: %{key => %{"status" => "error", "error" => ":earlier"}}
         })
 
       assert {:ok, blob} = Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer)
-      assert blob.analyzers[key] == %{"status" => "complete", "opts" => %{}}
+      assert blob.analyzers[key] == %{"status" => "complete"}
     end
 
     test "keeps a reason given as text as it is" do
@@ -221,7 +221,7 @@ defmodule AshStorage.AnalyzerTest do
       assert blob.metadata["line_count"] == 1
     end
 
-    test "stores analyzer opts in the analyzers map" do
+    test "an entry holds the analyzer's status only, not its options" do
       post = create_post!()
 
       {:ok, %{blob: blob}} =
@@ -230,8 +230,8 @@ defmodule AshStorage.AnalyzerTest do
           content_type: "text/plain"
         )
 
-      analyzer_entry = blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]
-      assert analyzer_entry["opts"] == %{"include_word_count" => true}
+      assert blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)] == %{"status" => "complete"}
+      assert blob.metadata["word_count"] == 1
     end
   end
 end

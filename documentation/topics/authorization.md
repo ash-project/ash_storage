@@ -284,6 +284,10 @@ that enqueued them.
 - AshOban marks its read of the blob a trigger runs on, and
   `AshOban.Checks.AshObanInteraction` matches that mark; the library's calls in
   the job carry AshStorage's marker.
+- The analyzer job reads the attachment rows that hold its blob, to find the
+  analyzers' declarations, without authorization, as purging does when it
+  looks for rows that still reference a blob: what a policy hides from the
+  job's actor still decides which analyzers run.
 
 ## Multitenancy
 
