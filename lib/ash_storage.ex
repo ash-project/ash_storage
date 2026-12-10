@@ -20,7 +20,7 @@ defmodule AshStorage do
 
         storage do
           has_one_attached :cover_image do
-            analyzer {MyApp.ImageDimensions, format: :png}, analyze: :oban
+            analyzer :dimensions, {MyApp.ImageDimensions, format: :png}, analyze: :oban
           end
 
           has_many_attached :documents
@@ -50,14 +50,19 @@ defmodule AshStorage do
 
   @analyzer %Spark.Dsl.Entity{
     name: :analyzer,
-    args: [:module],
-    describe: "Declares an analyzer to run on uploaded files for this attachment.",
+    args: [:name, {:optional, :module}],
+    describe: """
+    Declares an analyzer to run on uploaded files for this attachment. An
+    analyzer has a name, unique within the attachment; without one it is
+    named after its module's last segment.
+    """,
     examples: [
       "analyzer MyApp.FileInfo",
-      "analyzer {MyApp.ImageDimensions, format: :png}, analyze: :oban"
+      "analyzer :dimensions, {MyApp.ImageDimensions, format: :png}, analyze: :oban"
     ],
     schema: AnalyzerDefinition.schema(),
-    target: AnalyzerDefinition
+    target: AnalyzerDefinition,
+    transform: {AnalyzerDefinition, :transform, []}
   }
 
   @variant %Spark.Dsl.Entity{
