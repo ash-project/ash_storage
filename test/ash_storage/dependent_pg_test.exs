@@ -625,6 +625,6 @@ defmodule AshStorage.DependentPgTest do
     {:ok, _} = Operations.attach(post, :cover_image, "gone", filename: "gone.bin")
 
     assert {:ok, destroyed} = Ash.destroy(post, return_destroyed?: true)
-    refute Map.has_key?(destroyed.__metadata__, :__ash_storage_deletions__)
+    refute Map.has_key?(destroyed.__metadata__, :__ash_storage_marked__)
   end
 end

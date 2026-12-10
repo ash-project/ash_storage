@@ -348,27 +348,97 @@ removes the old file the same way `purge_<name>` does.
   action remove a blob's variants before the blob. On Postgres a blob with a
   variant could not be purged or replaced at all; on data layers without
   foreign keys the variant rows and files were left behind.
-- `purge_<name>`, a replacement and the `dependent` option remove a blob only
-  when no other attachment row references it. The `:purge_blob` action does
-  not check: it removes the blob it is given. The check counts every row in
-  the caller's tenant, also rows the caller's read policies would hide.
+- `purge_<name>`, a replacement, the `dependent` option and the `:purge_blob`
+  action remove a blob only when no other attachment row references it. The
+  `:purge_blob` action refuses a blob in use with an error; before, it removed
+  the blob it was given, which only data layers without foreign keys allowed.
+  The check counts every row in the caller's tenant, also rows the caller's
+  read policies would hide. A blob found `:purging` while an attachment row
+  references it is put back to `:stored` and logged, so `:purging` is no
+  longer one-way.
+- `AshStorage.Operations.purge_marked/2` purges the blobs of a blob resource
+  that are `:purging`, such as those whose job ran out of attempts. It returns
+  three counts: `purged`, `restored` (blobs in use, put back to `:stored`)
+  and `errors`, one `{blob_id, reason}` per blob that stays `:purging`.
+- The check reads every attachment resource of the blob resource, on every
+  data layer: a blob attached through two attachment resources is kept until
+  its last attachment row goes. Before, only the purged record's attachment
+  resource was read; on Postgres the other row's foreign key then refused the
+  purge, and elsewhere the blob and its file were removed under that row.
+  Each attachment resource now defines a module
+  `AshStorage.Registry.Attachments.<YourResource>` in your application, which
+  tools that list modules will show. A host's `blob_resource` has to be the one
+  its `attachment_resource` names: a host with another one no longer
+  compiles, and the error names the blob resource to use.
 - `purge_<name>` and a replacement delete the files after the transaction
-  commits, as the `dependent` option already did. A failure later in the same
-  action no longer leaves rows that point at deleted files. Inside a
-  transaction the caller opened, files are still deleted before it commits.
+  commits, as the `dependent` option already did, or leave them to the
+  trigger's job; see the next section. A failure later in the same action no
+  longer leaves rows that point at deleted files.
 - A file that cannot be deleted no longer fails `purge_<name>` or a
-  replacement: the rows are gone, and a warning names the service and the
-  key.
+  replacement: the attachment row is gone, the blob stays `:purging` with its
+  file, and a warning names the blob, the service and the key.
 
 Who this affects: code that relied on `purge_<name>` or a replacement failing
 when the service could not delete the file. It now succeeds and logs a
-warning, and the object stays in the store. Code that expects the file to be
-gone when the action returns inside its own transaction is not affected: there
-the file is still deleted before the action returns.
+warning, and the object stays in the store until a later purge deletes it.
 
 What to do: nothing, for most applications. Watch the logs for the warning if
 you need to know about objects left behind. An application that attaches one
 blob to several records should know that purging one of them keeps the file.
+
+## A purge marks the blob; the file goes after the commit or in the job
+
+What changed: a blob that loses its last attachment row, through
+`purge_<name>`, a replacement or a `dependent: :purge` host destroy, is
+marked `:purging` in that action. Only the blob resource's `:purge_blob`
+action destroys blob rows and deletes files.
+
+- With an AshOban trigger named `:purge_blob`, `purge_<name>` and a
+  replacement leave the file to the trigger's job, as `dependent: :purge`
+  already did. The job is enqueued in the transaction that marks the blob.
+- Without the trigger the action runs `:purge_blob` once its transaction has
+  ended. Inside a transaction the caller opened nothing is deleted before it
+  commits, and a rollback keeps the rows and the file; the blob stays
+  `:purging` after a commit. Call `AshStorage.Operations.purge_marked/2` for
+  those blobs, for example from a scheduled job.
+- A file that cannot be deleted keeps its blob row in `:purging`, and a
+  later purge tries again, instead of losing the row and leaving the object
+  in the store. On data layers without transactions each file is deleted
+  before its row for the same reason.
+- A fixed key stays taken until its blob is purged.
+- A purge that starts from the blob row, the trigger's job or
+  `purge_marked/2`, has only the service options stored on the row:
+  `AshStorage.Service.Mirror` (#78) and credentials passed as values are not
+  there. With the trigger this now covers `purge_<name>` and replacements
+  too, which used to delete with the host's options. A purge that the host's
+  action runs itself, without the trigger, still has them.
+
+Who this affects: code that expects the file to be gone when `purge_<name>`
+or a replacement returns, with the trigger or inside its own transaction;
+applications without the trigger that purge inside their own transactions;
+applications that store files through `Service.Mirror` or pass credentials as
+values and have the trigger; applications without the trigger that purge
+`Service.Mirror` blobs inside their own transactions.
+
+What to do: with the trigger, nothing, if every option your service's
+`delete/2` needs is stored on the blob row. Without it, call
+`AshStorage.Operations.purge_marked/2` from a scheduled job if you purge or
+replace attachments, or destroy records, inside your own transactions.
+
+- `AshStorage.Service.Mirror` stores none of its `:services`, however they
+  are configured
+  ([ash_storage#78](https://github.com/ash-project/ash_storage/issues/78)).
+  Leave the `:purge_blob` trigger off and do not purge inside your own
+  transactions; or configure a module of yours as the service that calls
+  `Mirror` with the `:services` from your configuration on every call, as
+  the `AshStorage.Service.S3` docs show for credentials.
+- S3 and Azure: pass `:access_key_id_env` and `:secret_access_key_env`, or
+  `:account_key_env` or `:sas_token_env`, instead of the values. The names
+  are stored, and the job reads the variables.
+- A service of your own: list every option `delete/2` needs in
+  `service_opts_fields/0`, or read it when the service is called. A
+  `delete/2` that does not fail without an option deletes in the wrong place
+  and reports success.
 
 ## File arguments run the whole attachment declaration
 
@@ -403,7 +473,7 @@ recorded and enqueued. Before, a directly uploaded file got none of them.
 The eager steps need the file's bytes, which the server never had, so the
 action downloads the object from the service: once for all eager analyzers,
 when one of them accepts the content type, and once more for each eager
-variant, inside the action and its transaction.
+variant, before the action's transaction.
 
 The blob is also confirmed before the record is written, not after: an unknown
 blob id or a checksum mismatch now fails the action before anything is saved.
@@ -940,7 +1010,9 @@ analyzers or `generate: :oban` variants.
 
 What changed: AshStorage enqueues its jobs on the triggers named
 `:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, as
-before. The names are now documented, and each of these triggers must run the
+before, and on the new `:sweep_blob` (see
+[Unattached blobs are swept after a grace period](#unattached-blobs-are-swept-after-a-grace-period)).
+The names are now documented, and each of these triggers must run the
 action of its name. Other triggers on these actions, under other names, are
 yours: AshStorage does not enqueue on them.
 
@@ -948,19 +1020,24 @@ yours: AshStorage does not enqueue on them.
   compile:
 
   ```text
-  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:purge_blob`, `:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
   ```
 
 - The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
-  action purges any blob it is given, so without a `where` the trigger's
-  scheduler would purge every blob, including blobs kept after a detach and
-  direct uploads not yet attached. Such a trigger does not compile:
+  action purges any blob it is given that no attachment row references, so
+  without a `where` the trigger's scheduler would purge every unattached
+  blob, including blobs kept after a detach and direct uploads not yet
+  attached. Such a trigger does not compile:
 
   ```text
-  The AshOban trigger `:purge_blob` on MyApp.StorageBlob has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob has no `where`. The `:purge_blob` action purges any blob it is given that no attachment row references, so without a `where` the trigger's scheduler would purge every unattached blob, not only those awaiting a purge. Add this line to the trigger:
 
       where expr(state == :purging)
   ```
+
+- The trigger named `:sweep_blob` must have a `where` too, `sweepable`;
+  without it its scheduler would enqueue a job for every blob. Such a trigger
+  does not compile, with a message of the same form.
 
 - A `dependent: :purge` destroy leaves the files to a job only when the blob
   resource has a trigger named `:purge_blob`; otherwise it purges at once.
@@ -998,7 +1075,7 @@ yours: AshStorage does not enqueue on them.
 
 Who this affects: blob resources with AshOban but without a trigger named
 `:purge_blob`, blob resources with a trigger of one of these names on another
-action or a `:purge_blob` trigger without a `where`, and hosts with `:oban` analyzers or variants whose blob resource lacks
+action, a `:purge_blob` or `:sweep_blob` trigger without a `where`, and hosts with `:oban` analyzers or variants whose blob resource lacks
 the trigger for them.
 
 What to do: add the trigger or the `where` the error shows, or rename a
@@ -1179,24 +1256,32 @@ indexes on Postgres:
   and the second upload overwrites the first tenant's file. Under
   multitenancy a `path` has to put the tenant in the key, as the default
   key does.
-- Another upload under the same key can still come between the lookup and
-  the insert. Then the attach fails with the identity's error on `key`,
-  "is already used by another file on this service", not with `:taken`, and
-  the file it uploaded has already replaced the other blob's: that row keeps
-  its size and checksum while the file holds the other bytes, until uploads
-  happen outside the transaction
-  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- Another attach under the same key can still come between the lookup and
+  the insert. The blob row is inserted before the upload, so that attach is
+  refused with `:taken` too, before anything is uploaded. Inside a
+  transaction you opened, the refused insert rolls that transaction back
+  instead, with the identity's error on `key`, "is already used by another
+  file on this service".
 - A variant is generated once per source, name and definition; a second call
   returns the first one's row without generating anything. When two calls
   generate one variant at once outside a transaction, the second deletes its
-  upload and returns the first's row; inside a transaction, such as an attach
-  with eager variants, the second fails and its upload stays.
-- Two attaches to one `has_one_attached` at the same moment: at least one
-  succeeds, and each of the others fails with "already has a file attached
-  under this name" (both inserted a row) or "Attempted to update stale
-  record" (it found the other's row and tried to replace it). One row is
-  left. The files the failed attaches uploaded stay in the service
-  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+  upload and returns the first's row, also for the eager variants of an
+  attach; inside a transaction you opened, the second fails and its upload
+  stays.
+- Two attaches to one `has_one_attached` of a record at the same moment: on
+  a data layer with row locks each attach takes the lock on the record's
+  row, so they replace one another in turn and all succeed; without row
+  locks (ETS) at least one succeeds and each of the others fails with
+  "already has a file attached under this name" (both inserted a row) or
+  "Attempted to update stale record" (it found the other's row and tried to
+  replace it), leaving one row. A failed attach removes the blob and the
+  file it uploaded. The lock is read through the record's primary read: a
+  host without one, or whose primary read needs an argument, gets no lock,
+  and its attaches race as they do without row locks. An attach and a
+  `dependent` destroy of the same record at the same moment take their locks
+  in opposite orders and can deadlock: Postgres aborts one of them, which
+  returns an `Ash.Error.Unknown` with "deadlock detected" and can be
+  retried.
 - On a data layer without unique indexes (ETS, Mnesia), Ash checks the
   identities in a `before_action` hook of every create and update, through
   the resource's primary read. A primary read of yours that hides rows, with
@@ -1366,3 +1451,112 @@ ALTER TABLE storage_blobs ADD CONSTRAINT storage_blobs_variant_of_blob_id_fkey
 
 See [Database](database.md#deletion-rules) for the deletion rules and the
 indexes to add.
+
+## Files are uploaded before the action's transaction
+
+This affects `attach_file/2`, `attach_blob/2` and `Operations.attach/4`.
+
+What changed: an attach creates its blob row `:pending`, uploads the file
+and makes the row `:stored`, or confirms a direct upload, and then runs the
+eager analyzers, all before the action's transaction, so that no
+transaction stays open while the service works. Before, all of it ran in a
+`before_action` hook, inside the transaction.
+
+- A `path` function and the analyzers run before the action's
+  `before_action` hooks, and no longer see what those hooks change on the
+  changeset.
+- A blob row exists before the record is written. When the action fails,
+  the upload included, the blob the attach created is purged again at once,
+  with whatever the service stored, also where a `:purge_blob` trigger would
+  leave other purges to the job. If that file cannot be deleted either, the
+  blob stays `:purging`, and a fixed key stays taken, until
+  `AshStorage.Operations.purge_marked/2` or the job purges it. A blob from a
+  direct upload stays `:stored` and unattached, and can be attached again.
+- A key that another file takes between the lookup and the insert is
+  refused with `{:invalid_storage_key, :taken, key}`, and nothing is
+  uploaded; before, the attach failed with the identity's error after it had
+  overwritten the other file
+  ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
+- Inside a transaction you opened, the upload still happens inside it. If
+  the attach fails in its own hooks, it deletes the file before it returns
+  the error; if you roll the transaction back, the file stays in the
+  service.
+- `prepare_direct_upload/3` removes the blob row it created when the service
+  refuses to sign the upload.
+
+Who this affects: `path` functions and analyzers that read what a
+`before_action` hook of the action sets; code that counts or reads blob rows
+while an attach runs; applications that attach inside their own
+transactions and roll them back.
+
+What to do: set what a `path` function or an analyzer needs in the body of a
+`change` of the action, which runs when the changeset is built, not in a
+`before_action` hook. Attach outside your own transactions where you can.
+
+## Eager variants are generated before the record is written
+
+This affects attachments with `generate: :eager` variants.
+
+What changed: an attach generates the eager variants after the eager
+analyzers, before the action's transaction, for an upload and for a direct
+upload. Before, they were generated after the record was written, inside the
+transaction.
+
+- Variant rows and files exist before the record is written. A failing
+  variant still fails the attach; an uploaded file is then removed with the
+  variants made so far, and a direct upload keeps them, to be attached
+  again.
+- A variant that another call generates at the same moment is found, and the
+  attach goes on with it, instead of failing.
+- Inside a transaction you opened, the variants are generated in it, as
+  before.
+
+Who this affects: code that reads blob rows while an attach runs and does
+not expect variant rows before the record exists.
+
+What to do: nothing, unless such code needs to skip the variants of a blob
+that is not attached yet.
+
+## Unattached blobs are swept after a grace period
+
+This affects every blob resource, and `AshStorage.Operations.detach/3`.
+
+What changed: `AshStorage.Operations.sweep/2` purges blobs that no
+attachment row references once their `updated_at` is older than the blob
+resource's new `grace_period` option, `{48, :hour}` by default. Before,
+nothing removed such blobs: a detached blob, a direct upload that was never
+attached, or the blob of a direct upload whose attach failed stayed in the
+table and its file in the service.
+
+- `detach` removes the attachment row and stamps the blob's `updated_at`.
+  The blob and its file are kept for the grace period, and then purged by
+  the sweep. The sweep runs only when the application schedules it; until
+  then, a detached blob stays as it did before.
+- The sweep first purges the blobs already marked `:purging`, then marks
+  the unattached ones and purges them, or leaves them to the `:purge_blob`
+  trigger's job where there is one. Variants go with their source blob.
+- Blob resources get an update action `:sweep_blob`, which marks one blob if
+  it still qualifies when it runs, and a private calculation `sweepable`,
+  which says whether a blob qualifies. Both names are generated: a blob
+  resource that declares an action or calculation of either name no longer
+  compiles.
+
+Who this affects: blob resources with an action or calculation named
+`:sweep_blob` or `sweepable`; applications that detach a blob and attach it
+again later than the grace period; applications that read old unattached
+blobs.
+
+What to do: rename an action or calculation of either name. Raise
+`grace_period` where a blob may stay unattached longer on purpose. Nothing
+needs to be added to a resource; to run the sweep, call
+`AshStorage.Operations.sweep/2` on a schedule, or add an AshOban trigger
+named `:sweep_blob` to the blob resource:
+
+```elixir
+trigger :sweep_blob do
+  action :sweep_blob
+  read_action :read_blobs
+  where expr(sweepable)
+  scheduler_cron "0 * * * *"
+end
+```

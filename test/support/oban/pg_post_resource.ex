@@ -39,7 +39,8 @@ defmodule AshStorage.Test.PgPostResource do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        # the test service, which refuses to upload the content "REFUSE"
+        service({AshStorage.Test.RefusingUploadService, []})
         blob_resource(unquote(blob))
         attachment_resource(unquote(attachment))
 
@@ -56,7 +57,9 @@ defmodule AshStorage.Test.PgPostResource do
           variant(:oban_upper, AshStorage.Test.UppercaseVariant, generate: :oban)
         end
 
+        # the first variant is made before the second fails
         has_one_attached :fragile do
+          variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
           variant(:checked, AshStorage.Test.FailOnMarkerVariant, generate: :eager)
         end
       end

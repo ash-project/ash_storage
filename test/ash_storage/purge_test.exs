@@ -52,7 +52,7 @@ defmodule AshStorage.PurgeTest do
 
     assert [%{id: id}] = record.__metadata__[:cover_image_purged]
     assert id == attachment.id
-    refute Map.has_key?(record.__metadata__, :__ash_storage_deletions__)
+    refute Map.has_key?(record.__metadata__, :__ash_storage_marked__)
   end
 
   test "the returned record carries the detached attachments" do
@@ -68,5 +68,48 @@ defmodule AshStorage.PurgeTest do
 
     assert [%{id: id}] = record.__metadata__[:documents_detached]
     assert id == attachment.id
+  end
+
+  # `Post` attaches through `Attachment`, `ConfigurablePost` through
+  # `PolymorphicAttachment`, both over `Blob`
+  describe "a blob attached through two attachment resources" do
+    setup do
+      post = Ash.create!(Post, %{title: "one"})
+      other = Ash.create!(AshStorage.Test.ConfigurablePost, %{title: "two"})
+      {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "shared", filename: "s")
+
+      Ash.Seed.seed!(AshStorage.Test.PolymorphicAttachment, %{
+        name: "avatar",
+        record_type: AshStorage.Info.record_type(AshStorage.Test.ConfigurablePost),
+        record_id: other.id,
+        blob_id: blob.id,
+        single: true
+      })
+
+      %{post: post, other: other, blob: blob}
+    end
+
+    test "is kept by a purge at one host and removed with its last attachment",
+         %{post: post, other: other, blob: blob} do
+      assert {:ok, [_]} = Operations.purge(post, :cover_image)
+      assert {:ok, _} = Ash.get(Blob, blob.id)
+      assert Store.exists?(blob.key)
+
+      assert {:ok, [_]} = Operations.purge(other, :avatar)
+      assert {:error, _} = Ash.get(Blob, blob.id)
+      refute Store.exists?(blob.key)
+    end
+
+    test "is kept by a replacement", %{post: post, blob: blob} do
+      assert {:ok, _} = Operations.attach(post, :cover_image, "new", filename: "n")
+      assert {:ok, _} = Ash.get(Blob, blob.id)
+      assert Store.exists?(blob.key)
+    end
+
+    test "is kept by a host destroy", %{post: post, blob: blob} do
+      assert :ok = Ash.destroy(post)
+      assert {:ok, _} = Ash.get(Blob, blob.id)
+      assert Store.exists?(blob.key)
+    end
   end
 end

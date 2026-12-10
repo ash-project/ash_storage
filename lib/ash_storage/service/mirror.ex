@@ -33,10 +33,12 @@ defmodule AshStorage.Service.Mirror do
 
   ## Partial-failure cleanup
 
-  If `upload/3` fails on a non-first child, the bytes written to earlier
-  children are **not** cleaned up. The strict fail-fast model keeps the runtime
-  semantics simple; orphan cleanup (a separate roadmap item) is responsible for
-  reaping leftovers.
+  If `upload/3` fails on a non-first child, it does **not** delete the bytes
+  written to earlier children; the strict fail-fast model keeps the runtime
+  semantics simple. An attach whose upload fails removes its blob again with
+  the host's service options, and that delete goes to every child, so the
+  earlier children's copies go with it. A `delete/2` that fails on a child
+  leaves the blob marked for purge; see below for what a later purge has.
 
   ## Runtime-config requirement
 
@@ -47,9 +49,9 @@ defmodule AshStorage.Service.Mirror do
 
   - Synchronous attach/upload/url/download/delete work normally — the live
     config is in scope.
-  - Async paths that rebuild a context purely from `blob.parsed_service_opts`
-    (e.g. AshOban purge jobs) will get a clear error. Such jobs need to
-    re-resolve the Mirror config from app config before invoking the service.
+  - A purge that starts from the blob row has only the stored options and
+    fails with a clear error: with a `:purge_blob` trigger that is every
+    purge, and `AshStorage.Operations.purge_marked/2` always (#78).
 
   ## Limitations
 
@@ -204,8 +206,8 @@ defmodule AshStorage.Service.Mirror do
         raise ArgumentError,
               "AshStorage.Service.Mirror was invoked without a :services list in service_opts. " <>
                 "Mirror requires runtime configuration via the resource's `storage` DSL or app " <>
-                "config; it is not persisted on the blob row. If you are running an async/Oban " <>
-                "job, re-resolve the Mirror config from app config before invoking the service."
+                "config; it is not persisted on the blob row, so a purge that starts from the " <>
+                "row (the :purge_blob job, purge_marked/2) does not have it (#78)."
     end
   end
 

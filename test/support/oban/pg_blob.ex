@@ -44,6 +44,16 @@ defmodule AshStorage.Test.PgBlob do
         scheduler_module_name(AshStorage.Test.PgBlob.RunPendingAnalyzersScheduler)
         worker_module_name(AshStorage.Test.PgBlob.RunPendingAnalyzersWorker)
       end
+
+      trigger :sweep_blob do
+        action :sweep_blob
+        read_action :read_blobs
+        where expr(sweepable)
+        scheduler_cron("0 * * * *")
+        max_attempts(3)
+        scheduler_module_name(AshStorage.Test.PgBlob.SweepBlobScheduler)
+        worker_module_name(AshStorage.Test.PgBlob.SweepBlobWorker)
+      end
     end
   end
 

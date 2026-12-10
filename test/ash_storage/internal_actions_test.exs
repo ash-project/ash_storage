@@ -138,6 +138,7 @@ defmodule AshStorage.InternalActionsTest do
                {:read_blobs, :read, false},
                {:run_pending_analyzers, :update, false},
                {:run_pending_variants, :update, false},
+               {:sweep_blob, :update, false},
                {:update_blob, :update, false}
              ]
 
@@ -294,7 +295,7 @@ defmodule AshStorage.InternalActionsTest do
   end
 
   describe "an AshOban trigger named after a generated action" do
-    for name <- [:purge_blob, :run_pending_analyzers, :run_pending_variants] do
+    for name <- [:purge_blob, :run_pending_analyzers, :run_pending_variants, :sweep_blob] do
       test "#{inspect(name)}, on another action, does not compile" do
         name = unquote(name)
         module = Module.concat(__MODULE__, Macro.camelize("misnamed_#{name}_blob"))
@@ -311,7 +312,8 @@ defmodule AshStorage.InternalActionsTest do
         assert error.message ==
                  "The AshOban trigger `#{inspect(name)}` on #{inspect(module)} runs `:touch`. " <>
                    "AshStorage enqueues its jobs on the triggers named `:purge_blob`, " <>
-                   "`:run_pending_analyzers` and `:run_pending_variants`, and each must run " <>
+                   "`:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and " <>
+                   "each must run " <>
                    "the action of its name. Set `action #{inspect(name)}` on this trigger, or " <>
                    "give the trigger another name.\n"
       end
@@ -330,9 +332,28 @@ defmodule AshStorage.InternalActionsTest do
       assert error.path == [:oban, :triggers, :purge_blob]
 
       assert error.message == """
-             The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The `:purge_blob` action purges any blob it is given, so without a `where` the trigger's scheduler would purge every blob, not only those awaiting a purge. Add this line to the trigger:
+             The AshOban trigger `:purge_blob` on #{inspect(module)} has no `where`. The `:purge_blob` action purges any blob it is given that no attachment row references, so without a `where` the trigger's scheduler would purge every unattached blob, not only those awaiting a purge. Add this line to the trigger:
 
                  where expr(state == :purging)
+             """
+    end
+
+    test ":sweep_blob without a where does not compile" do
+      module = Module.concat(__MODULE__, UnboundSweepTrigger)
+
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_string(
+            trigger_blob(module, "read_action :read_blobs", "", {:sweep_blob, :sweep_blob, ""})
+          )
+        end
+
+      assert error.path == [:oban, :triggers, :sweep_blob]
+
+      assert error.message == """
+             The AshOban trigger `:sweep_blob` on #{inspect(module)} has no `where`. The `:sweep_blob` action checks each blob it is given again, but without a `where` the trigger's scheduler would enqueue a job for every blob, not only those the sweep purges. Add this line to the trigger:
+
+                 where expr(sweepable)
              """
     end
 

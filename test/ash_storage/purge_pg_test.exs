@@ -131,7 +131,7 @@ defmodule AshStorage.PurgePgTest do
       {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
 
-      # The attachment still references the blob, so the foreign key rejects the delete
+      # The attachment still references the blob, so the purge refuses it
       assert {:error, _} = Ash.destroy(blob, action: :purge_blob)
 
       assert AshStorage.Service.Test.exists?(blob.key)
@@ -162,7 +162,7 @@ defmodule AshStorage.PurgePgTest do
       {:ok, _} = AshStorage.Operations.attach(post, :cover_image, "x", filename: "x.bin")
 
       assert {:ok, destroyed} = Ash.destroy(post, return_destroyed?: true)
-      refute Map.has_key?(destroyed.__metadata__, :__ash_storage_deletions__)
+      refute Map.has_key?(destroyed.__metadata__, :__ash_storage_marked__)
     end
 
     test "detach-dependent attachments still work (documents)" do
@@ -182,7 +182,7 @@ defmodule AshStorage.PurgePgTest do
   end
 
   describe "purge action" do
-    test "inside the caller's transaction, deletes the file before it commits" do
+    test "inside the caller's transaction that rolls back, keeps the rows and the file" do
       post = create_post!()
 
       {:ok, %{blob: blob}} =
@@ -197,9 +197,56 @@ defmodule AshStorage.PurgePgTest do
         end)
 
       refute log =~ "after_transaction"
-      # The rows come back with the rollback; the file does not (#66)
-      assert {:ok, _} = Ash.get(PgBlob, blob.id)
-      refute AshStorage.Service.Test.exists?(blob.key)
+      # Nothing is deleted before the transaction ends, so the rollback
+      # brings back rows that still have their file
+      assert Ash.get!(PgBlob, blob.id).state == :stored
+      assert AshStorage.Service.Test.exists?(blob.key)
+    end
+  end
+
+  # `PgPost` attaches through `PgAttachment`, `PgPolymorphicPost` through
+  # `PgPolymorphicAttachment`, both over `PgBlob`. Before, the blob's delete
+  # was refused by the other row's foreign key and the action failed.
+  describe "a blob attached through two attachment resources" do
+    setup do
+      post = create_post!()
+      other = Ash.create!(AshStorage.Test.PgPolymorphicPost, %{title: "other"})
+
+      {:ok, %{blob: blob}} =
+        AshStorage.Operations.attach(post, :cover_image, "shared", filename: "s")
+
+      Ash.Seed.seed!(AshStorage.Test.PgPolymorphicAttachment, %{
+        name: "cover_image",
+        record_type: AshStorage.Info.record_type(AshStorage.Test.PgPolymorphicPost),
+        record_id: other.id,
+        blob_id: blob.id,
+        single: true
+      })
+
+      %{post: post, other: other, blob: blob}
+    end
+
+    test "is kept by a purge at one host and removed with its last attachment",
+         %{post: post, other: other, blob: blob} do
+      assert {:ok, [_]} = AshStorage.Operations.purge(post, :cover_image)
+      assert Ash.get!(PgBlob, blob.id).state == :stored
+      assert AshStorage.Service.Test.exists?(blob.key)
+
+      # gone, or marked for the `:purge_blob` job to remove
+      assert {:ok, [_]} = AshStorage.Operations.purge(other, :cover_image)
+      refute match?({:ok, %{state: :stored}}, Ash.get(PgBlob, blob.id))
+    end
+
+    test "is kept by a replacement", %{post: post, blob: blob} do
+      assert {:ok, _} = AshStorage.Operations.attach(post, :cover_image, "new", filename: "n")
+      assert Ash.get!(PgBlob, blob.id).state == :stored
+      assert AshStorage.Service.Test.exists?(blob.key)
+    end
+
+    test "is kept by a host destroy", %{post: post, blob: blob} do
+      assert :ok = Ash.destroy(post)
+      assert Ash.get!(PgBlob, blob.id).state == :stored
+      assert AshStorage.Service.Test.exists?(blob.key)
     end
   end
 end

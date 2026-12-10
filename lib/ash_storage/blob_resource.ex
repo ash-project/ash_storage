@@ -33,6 +33,9 @@ defmodule AshStorage.BlobResource do
     `variant_name` and `variant_digest`;
   - the identities `:unique_key` and `:unique_variant`;
   - the relationships `source_blob` and `variants`;
+  - the private calculation `sweepable`, true for a source blob that is not
+    `:purging`, whose `updated_at` is older than the `grace_period`, and that
+    no attachment row references;
   - the actions below, and a primary `:read` when the resource declares none.
 
   [Database](database.md) describes each attribute and identity, the primary
@@ -61,10 +64,20 @@ defmodule AshStorage.BlobResource do
   - `:run_pending_variants` (update) - generates the
     `generate: :oban` variants
   - `:purge_blob` (destroy) - destroys the blob's variants and then the
-    record, and deletes their files from storage
+    record, and deletes their files from storage. It refuses a blob that an
+    attachment row still references, and puts such a blob back to `:stored`
+    if it was `:purging`
+  - `:sweep_blob` (update) - marks the blob for purge if it is still
+    `sweepable` when the action runs, whoever chose it, and otherwise
+    leaves it as it is
 
   None of them is primary. Declare create, update and destroy actions as you
   need them.
+
+  A blob resource can have any number of attachment resources. It finds them
+  through a module each of them defines (see `AshStorage.AttachmentResource`),
+  so nothing about them is declared here, and a blob is kept while a row of
+  any of them still references it.
 
   ## AshOban integration
 
@@ -89,16 +102,31 @@ defmodule AshStorage.BlobResource do
       end
 
   AshStorage enqueues its jobs on the triggers named `:purge_blob`,
-  `:run_pending_analyzers` and `:run_pending_variants`, and each must run the
-  action of its name: a trigger with one of these names that runs another
-  action does not compile. A trigger's `where` picks the blobs its job is for:
-  `state == :purging` for `:purge_blob`, `pending_analyzers == true` for
-  `:run_pending_analyzers` and `pending_variants == true` for
-  `:run_pending_variants`. The `:purge_blob` action purges any blob it is given,
-  so the `where` of the `:purge_blob` trigger is required: without it the
-  trigger's scheduler would purge every blob, and the resource does not
-  compile. Other triggers on these actions, under other names, are the
+  `:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and
+  each must run the action of its name: a trigger with one of these names
+  that runs another action does not compile. A trigger's `where` picks the
+  blobs its job is for: `state == :purging` for `:purge_blob`,
+  `pending_analyzers == true` for `:run_pending_analyzers`,
+  `pending_variants == true` for `:run_pending_variants` and `sweepable` for
+  `:sweep_blob`. The `:purge_blob` action purges any blob it is given that no
+  attachment row references, so the `where` of the `:purge_blob` trigger is
+  required: without it the trigger's scheduler would purge every unattached
+  blob, and the resource does not compile. The `where` of the `:sweep_blob`
+  trigger is required too, or its scheduler would enqueue a job for every
+  blob. Other triggers on these actions, under other names, are the
   application's: AshStorage does not enqueue on them.
+
+  To sweep unattached blobs on a schedule rather than through
+  `AshStorage.Operations.sweep/2`, add a trigger named `:sweep_blob`. Its job
+  marks the blob, and the `:purge_blob` trigger's job, or the action itself
+  without that trigger, purges it:
+
+      trigger :sweep_blob do
+        action :sweep_blob
+        read_action :read_blobs
+        where expr(sweepable)
+        scheduler_cron "0 * * * *"
+      end
 
   `read_action :read_blobs` is optional: without it a trigger reads through
   the primary read, which works for the fallback `:read` and for
@@ -106,16 +134,41 @@ defmodule AshStorage.BlobResource do
   without keyset pagination, and skips the blobs that read filters out. A
   `read_action` that names no read action of the resource does not compile.
 
-  With the `:purge_blob` trigger, dependent attachment purging on record
-  destroy moves blobs to `state: :purging` instead of deleting files
-  synchronously. The trigger then picks them up and runs `:purge_blob`, which
-  removes the blob's variants first and then the blob, with their files.
+  A blob that loses its last attachment row, through `purge_<name>`, a
+  replacement or a `dependent: :purge` host destroy, is marked for purge
+  (`state: :purging`) in that action. With the `:purge_blob` trigger its job
+  is enqueued there, and the job runs `:purge_blob`, which removes the blob's
+  variants first and then the blob, with their files. Without the trigger
+  the action runs `:purge_blob` itself once its transaction has ended, with
+  the host's service options; inside a transaction the caller opened it
+  leaves the blob `:purging`.
+
+  `AshStorage.Operations.purge_marked/2` purges the `:purging` blobs no job
+  took care of, with or without the trigger. It and the job have only the
+  service options stored on the blob row.
+
+  A blob that no attachment row references and that was never marked, such
+  as a detached blob or a direct upload that was never attached, is kept
+  until `AshStorage.Operations.sweep/2` purges it, once its `updated_at` is
+  older than the `grace_period`. See
+  [Purging and cleanup](purging-and-cleanup.md).
   """
 
   @blob %Spark.Dsl.Section{
     name: :blob,
     describe: "Configuration for the blob resource.",
-    schema: []
+    schema: [
+      grace_period: [
+        type: {:tuple, [:pos_integer, {:one_of, [:second, :minute, :hour, :day, :week]}]},
+        default: {48, :hour},
+        doc: """
+        How long a blob that no attachment row references is kept, counted
+        from its `updated_at`, before `AshStorage.Operations.sweep/2` and the
+        `:sweep_blob` action purge it. It has to outlast the upload URLs a
+        direct upload hands out and the attach that follows them.
+        """
+      ]
+    ]
   }
 
   use Spark.Dsl.Extension,

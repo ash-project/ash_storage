@@ -11,9 +11,9 @@ defmodule AshStorage.Pipeline.Rows do
   @changeset_opts [:actor, :tenant, :authorize?, :tracer, :context]
 
   # What a new blob row may be given besides its `state`. A service's extra
-  # attributes from `upload/3` are merged into it, so they are held to the
-  # same list; the state is the library's alone and is added after the check,
-  # so a service cannot, say, mark a new blob for purge.
+  # attributes from `upload/3`, written when the upload is done, are held to
+  # the same list; the state is the library's alone and is added after the
+  # check, so a service cannot, say, mark a new blob for purge.
   @blob_attributes [
     :key,
     :filename,
@@ -42,19 +42,59 @@ defmodule AshStorage.Pipeline.Rows do
   ]
 
   @doc """
-  Creates a blob row in `state` with `attrs`: the stored file's attributes,
-  and any extra attributes its service returned from `upload/3`.
+  Creates a blob row in `state` with `attrs`, the attributes of the file it
+  stands for.
   """
   @spec create_blob(Ash.Resource.t(), map(), :pending | :stored, keyword()) ::
           {:ok, struct()} | {:error, term()}
   def create_blob(blob_resource, attrs, state, opts) when state in [:pending, :stored] do
-    with :ok <- check_new_blob(attrs, @blob_attributes),
+    with :ok <- check_new_blob(attrs, @blob_attributes, attrs[:service_name]),
          {:ok, attrs} <- normalize_checksum(attrs) do
       case create(blob_resource, :create_blob, Map.put(attrs, :state, state), opts) do
         {:error, error} -> {:error, key_taken(error, attrs[:key])}
         created -> created
       end
     end
+  end
+
+  @doc """
+  Moves a `:pending` blob to `:stored` once its file is in the service,
+  with the extra attributes the service returned from `upload/3`. They are
+  held to what a new blob takes, since the row was created without them.
+  """
+  @spec store_blob(struct(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def store_blob(blob, extra, opts) do
+    with :ok <- check_new_blob(extra, @blob_attributes, blob.service_name),
+         {:ok, extra} <- normalize_checksum(extra) do
+      blob
+      |> Ash.Changeset.for_update(:update_blob, %{}, Keyword.take(opts, @changeset_opts))
+      |> Ash.Changeset.force_change_attributes(Map.put(extra, :state, :stored))
+      |> Ash.update(opts)
+      |> case do
+        {:error, error} -> {:error, key_taken(error, Map.get(extra, :key, blob.key))}
+        stored -> stored
+      end
+    end
+  end
+
+  @doc """
+  Stamps `updated_at` on `blob`, so that its age counts from now.
+  """
+  @spec touch_blob(struct(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def touch_blob(blob, opts) do
+    blob
+    |> Ash.Changeset.for_update(:update_blob, %{}, Keyword.take(opts, @changeset_opts))
+    |> Ash.Changeset.force_change_attribute(:updated_at, DateTime.utc_now())
+    |> Ash.update(opts)
+  end
+
+  @doc """
+  Destroys a blob row whose file never reached the service: the `:pending`
+  row of a direct upload the service refused to sign.
+  """
+  @spec destroy_pending(struct(), keyword()) :: :ok | {:error, term()}
+  def destroy_pending(blob, opts) do
+    Ash.destroy(blob, Keyword.put(opts, :action, :destroy_blob))
   end
 
   # An identity on `key` refused the row: the key is another file's. It is
@@ -88,7 +128,7 @@ defmodule AshStorage.Pipeline.Rows do
   @doc "Creates the blob row of a variant, which is stored when it is created."
   @spec create_variant(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
   def create_variant(blob_resource, attrs, opts) do
-    with :ok <- check_new_blob(attrs, @variant_attributes),
+    with :ok <- check_new_blob(attrs, @variant_attributes, attrs[:service_name]),
          {:ok, attrs} <- normalize_checksum(attrs) do
       create(
         blob_resource,
@@ -99,14 +139,14 @@ defmodule AshStorage.Pipeline.Rows do
     end
   end
 
-  defp check_new_blob(attrs, allowed) do
+  defp check_new_blob(attrs, allowed, service_mod) do
     case Map.keys(attrs) -- allowed do
       [] ->
         :ok
 
       other ->
         {:error,
-         "#{inspect(attrs[:service_name])} returned attributes from upload/3 that a new " <>
+         "#{inspect(service_mod)} returned attributes from upload/3 that a new " <>
            "blob does not take: #{Enum.map_join(other, ", ", &inspect/1)}. It may return " <>
            Enum.map_join(allowed, ", ", &inspect/1) <> "."}
     end

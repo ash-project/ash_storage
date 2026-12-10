@@ -122,8 +122,8 @@ defmodule AshStorage.DependentTest do
   describe "without transactions" do
     # ETS has no transactions: the attachments are unlinked before the
     # record's delete, so a destroy that fails after that leaves the record
-    # without them. The blob row goes with a purge; its file stays, since files
-    # are deleted only when the destroy succeeds.
+    # without them, and the blob marked for purge with its file, since the
+    # purge runs only when the destroy succeeds. `purge_marked/2` collects it.
     test "a destroy that fails after the unlink leaves the record without its attachments" do
       post = Ash.create!(AshStorage.Test.Post, %{title: "kept"})
       {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "cover", filename: "c.txt")
@@ -136,8 +136,10 @@ defmodule AshStorage.DependentTest do
 
       assert {:ok, post} = Ash.get(AshStorage.Test.Post, post.id)
       assert Ash.load!(post, :cover_image).cover_image == nil
-      assert {:error, _} = Ash.get(AshStorage.Test.Blob, blob.id)
+      assert Ash.get!(AshStorage.Test.Blob, blob.id).state == :purging
       assert AshStorage.Service.Test.exists?(blob.key)
+
+      assert {:ok, %{purged: 1}} = Operations.purge_marked(AshStorage.Test.Blob)
     end
   end
 end

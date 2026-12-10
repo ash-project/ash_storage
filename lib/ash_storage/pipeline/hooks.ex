@@ -1,28 +1,40 @@
 defmodule AshStorage.Pipeline.Hooks do
   @moduledoc false
-  # Which step runs in which changeset hook. What `before_action` found
-  # travels to `after_action` in the changeset's context. Files that a
-  # replacement or a removal makes obsolete travel from `after_action` to
+  # Which step runs in which changeset hook. The file is uploaded, or a
+  # direct upload confirmed, before the action's transaction, so that no
+  # transaction is held open for the service; what that step found travels
+  # to the later hooks in the changeset's context. Blobs that a replacement
+  # or a removal marks for purge travel from `after_action` to
   # `after_transaction` on the record's metadata: an `after_action` hook
   # cannot change the changeset, and on failure `after_transaction` receives
   # the changeset from before the transaction.
 
   alias AshStorage.Pipeline
-  alias AshStorage.Pipeline.{Purge, Scope, Source}
+  alias AshStorage.Pipeline.{Lock, Purge, Scope, Source, Triggers}
 
   @state :__ash_storage__
-  @deletions :__ash_storage_deletions__
+  @marked :__ash_storage_marked__
 
   @doc """
   Attaches a file to the record written by the action.
 
   `input` is `{:upload, io, source_opts}`, bytes to upload, or
   `{:blob, blob_id}`, a blob uploaded directly to the service. Either is
-  stored or confirmed, and analyzed, before the action writes the record, so
-  that the analyzers' `write_attributes` are part of that write and a bad
-  blob id fails before anything is written. The blob is linked to the record,
-  and its variants and background jobs started, after the write. A blob the
-  record already has under this attachment is only linked again.
+  stored or confirmed, analyzed, and its eager variants generated, before
+  the action's transaction, so that the analyzers' `write_attributes` are
+  part of the record's write and a bad blob id or a failing variant fails
+  before anything is written. An upload creates its blob row `:pending`
+  first and makes it `:stored` once the file is in the service. The blob is
+  linked to the record, and its background jobs started, after the write. A
+  blob the record already has under this attachment is only linked again.
+
+  When the action fails, a blob this attach created is purged after the
+  transaction, with its variants, and a blob adopted from a direct upload
+  stays `:stored`, to be attached again. Inside a transaction someone else
+  opened the action has no "before" or "after" of its transaction: the first
+  step runs before the action instead, and an attach that fails in its own
+  hooks deletes the files it uploaded before it returns the error. A
+  rollback of that transaction leaves them.
 
   Options:
 
@@ -42,61 +54,124 @@ defmodule AshStorage.Pipeline.Hooks do
     key = {attachment_name, Keyword.fetch!(opts, :argument)}
     {blob_key, attachment_key} = Keyword.fetch!(opts, :metadata_keys)
     nested? = nested?(changeset)
+    prepare = &prepare(&1, context, key, attachment_name, input)
+    link = &link(&1, &2, context, key, {blob_key, attachment_key}, nested?)
 
-    changeset
-    |> Ash.Changeset.before_action(fn changeset ->
-      scope = Scope.from_change(changeset, context)
-
-      with {:ok, target} <- Pipeline.resolve(changeset.resource, attachment_name),
-           {:ok, blob, origin, attributes} <- prepare(input, target, scope, changeset) do
-        state =
-          Map.put(changeset.context[@state] || %{}, key, %{
-            blob: blob,
-            target: target,
-            origin: origin
-          })
-
-        changeset
-        |> Ash.Changeset.force_change_attributes(attributes)
-        |> Ash.Changeset.put_context(@state, state)
-      else
-        {:error, reason} -> fail(:before_action, changeset, reason)
-      end
-    end)
-    |> Ash.Changeset.after_action(fn changeset, record ->
-      case changeset.context[@state][key] do
-        %{blob: blob, target: target, origin: origin} ->
-          scope = Scope.from_change(changeset, context)
-
-          with {:ok, linked} <- Pipeline.link(record, blob, target, scope),
-               {:ok, blob} <- derive(origin, linked, target, scope) do
-            {:ok,
-             record
-             |> Ash.Resource.put_metadata(blob_key, blob)
-             |> Ash.Resource.put_metadata(attachment_key, linked.attachment)
-             |> defer_deletions(linked.deletions, nested?)}
-          else
-            {:error, reason} -> fail(:after_action, changeset, reason)
-          end
-
-        nil ->
-          {:ok, record}
-      end
-    end)
-    |> delete_after_transaction(nested?)
-  end
-
-  defp prepare({:upload, io, source_opts}, target, scope, changeset) do
-    source = Source.new(io, source_opts)
-
-    with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset),
-         {:ok, blob, attributes} <-
-           Pipeline.analyze(blob, source, target, scope, changeset.data) do
-      {:ok, blob, :stored, attributes}
+    if nested? do
+      changeset
+      |> Ash.Changeset.before_action(fn changeset ->
+        changeset |> prepare.() |> discard_files_unless_valid(context)
+      end)
+      |> lock_record(context, attachment_name)
+      |> Ash.Changeset.after_action(fn changeset, record ->
+        with {:error, _} = error <- link.(changeset, record) do
+          discard_files(changeset, context)
+          error
+        end
+      end)
+    else
+      changeset
+      |> Ash.Changeset.before_transaction(prepare)
+      |> lock_record(context, attachment_name)
+      |> Ash.Changeset.after_action(link)
+      |> compensate_after_transaction(context, key)
+      |> purge_after_transaction(context)
     end
   end
 
-  defp prepare({:blob, blob_id}, target, scope, changeset) do
+  # Attaches to one `has_one_attached` of a record replace one another. Each
+  # takes the lock on the record's row before the write, so that the next one
+  # waits, and finds the row this one links once it has committed.
+  defp lock_record(%{action_type: :update} = changeset, context, attachment_name) do
+    Ash.Changeset.before_action(changeset, fn changeset ->
+      with {:ok, %{attachment: %{type: :one}}} <-
+             Pipeline.resolve(changeset.resource, attachment_name),
+           {:error, error} <- Lock.record(changeset.data, Scope.from_change(changeset, context)) do
+        Ash.Changeset.add_error(changeset, error)
+      else
+        _ -> changeset
+      end
+    end)
+  end
+
+  defp lock_record(changeset, _context, _attachment_name), do: changeset
+
+  # Refuses by adding an error to the changeset: a `before_transaction` hook
+  # has to return one. A blob created before the failure is kept in the
+  # context, for the compensation to find.
+  defp prepare(changeset, context, key, attachment_name, input) do
+    scope = Scope.from_change(changeset, context)
+
+    with true <- changeset.valid?,
+         {:ok, target} <- Pipeline.resolve(changeset.resource, attachment_name) do
+      case prepare_input(input, target, scope, changeset) do
+        {:ok, blob, origin, attributes} ->
+          changeset
+          |> Ash.Changeset.force_change_attributes(attributes)
+          |> put_state(key, %{blob: blob, target: target, origin: origin})
+
+        {:error, reason, blob} ->
+          changeset
+          |> put_state(key, %{blob: blob, target: target, origin: :stored})
+          |> Ash.Changeset.add_error(reason)
+
+        {:error, reason} ->
+          Ash.Changeset.add_error(changeset, reason)
+      end
+    else
+      false ->
+        changeset
+
+      {:error, {:unknown_attachment, name}} ->
+        Ash.Changeset.add_error(
+          changeset,
+          "#{inspect(changeset.resource)} has no attachment named #{inspect(name)}"
+        )
+    end
+  end
+
+  defp put_state(changeset, key, entry) do
+    Ash.Changeset.put_context(
+      changeset,
+      @state,
+      Map.put(changeset.context[@state] || %{}, key, entry)
+    )
+  end
+
+  defp link(changeset, record, context, key, {blob_key, attachment_key}, nested?) do
+    case changeset.context[@state][key] do
+      %{blob: blob, target: target, origin: origin} ->
+        scope = Scope.from_change(changeset, context)
+
+        with {:ok, linked} <- Pipeline.link(record, blob, target, scope),
+             {:ok, blob} <- start_background(origin, linked, target, scope) do
+          {:ok,
+           record
+           |> Ash.Resource.put_metadata(blob_key, blob)
+           |> Ash.Resource.put_metadata(attachment_key, linked.attachment)
+           |> keep_marked(Enum.map(linked.marked, &{&1, target}), nested?)}
+        end
+
+      nil ->
+        {:ok, record}
+    end
+  end
+
+  defp prepare_input({:upload, io, source_opts}, target, scope, changeset) do
+    source = Source.new(io, source_opts)
+
+    with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
+      with {:ok, blob, attributes} <-
+             Pipeline.analyze(blob, source, target, scope, changeset.data),
+           :ok <- Pipeline.generate_eager(blob, target, scope) do
+        {:ok, blob, :stored, attributes}
+      else
+        {:error, reason} -> {:error, reason, blob}
+      end
+    end
+  end
+
+  defp prepare_input({:blob, blob_id}, target, scope, changeset) do
     record = if changeset.action_type == :create, do: nil, else: changeset.data
 
     case Pipeline.adopt(blob_id, target, scope, record) do
@@ -105,7 +180,8 @@ defmodule AshStorage.Pipeline.Hooks do
 
       {:ok, blob, :adopted} ->
         with {:ok, blob, attributes} <-
-               Pipeline.analyze(blob, :remote, target, scope, changeset.data) do
+               Pipeline.analyze(blob, :remote, target, scope, changeset.data),
+             :ok <- Pipeline.generate_eager(blob, target, scope) do
           {:ok, blob, :adopted, attributes}
         end
 
@@ -114,21 +190,54 @@ defmodule AshStorage.Pipeline.Hooks do
     end
   end
 
-  # A blob this record already had was derived when it came. On a create the
-  # record is unknown before the write, as on an upsert, so only `link/4` can
-  # tell that the row was there already.
-  defp derive(:linked, %{blob: blob}, _target, _scope), do: {:ok, blob}
-  defp derive(_origin, %{kept?: true, blob: blob}, _target, _scope), do: {:ok, blob}
-  defp derive(_origin, %{blob: blob}, target, scope), do: Pipeline.derive(blob, target, scope)
+  # Once the action has failed: a blob this attach uploaded is purged, a blob
+  # adopted from a direct upload is left as it is. A transaction that is
+  # still open (the changeset was built outside it) decides about the rows,
+  # so only the files are deleted.
+  defp compensate_after_transaction(changeset, context, key) do
+    Ash.Changeset.after_transaction(changeset, fn
+      changeset, {:error, _} = error ->
+        with %{blob: blob, target: target, origin: :stored} <- changeset.context[@state][key] do
+          scope = Scope.from_change(changeset, context)
 
-  @doc """
-  Turns a step's error into the failure of the hook it ran in: an error on
-  the changeset before the action, the hook's `{:error, reason}` after it.
-  """
-  @spec fail(:before_action | :after_action, Ash.Changeset.t(), term()) ::
-          Ash.Changeset.t() | {:error, term()}
-  def fail(:before_action, changeset, reason), do: Ash.Changeset.add_error(changeset, reason)
-  def fail(:after_action, _changeset, reason), do: {:error, reason}
+          if Ash.DataLayer.in_transaction?(changeset.resource),
+            do: Purge.discard_files(blob, scope, target),
+            else: Purge.discard(blob, scope, target)
+        end
+
+        error
+
+      _changeset, result ->
+        result
+    end)
+  end
+
+  # Nested, the failure rolls the transaction back and no hook runs after
+  # it: the failing hook deletes the files of every blob the action's
+  # attaches uploaded
+  defp discard_files_unless_valid(%{valid?: true} = changeset, _context), do: changeset
+
+  defp discard_files_unless_valid(changeset, context) do
+    discard_files(changeset, context)
+    changeset
+  end
+
+  defp discard_files(changeset, context) do
+    scope = Scope.from_change(changeset, context)
+
+    for {_key, %{blob: blob, target: target, origin: :stored}} <- changeset.context[@state] || %{} do
+      Purge.discard_files(blob, scope, target)
+    end
+  end
+
+  # A blob this record already had started its background work when it
+  # came. On a create the record is unknown before the write, as on an
+  # upsert, so only `link/4` can tell that the row was there already.
+  defp start_background(:linked, %{blob: blob}, _target, _scope), do: {:ok, blob}
+  defp start_background(_origin, %{kept?: true, blob: blob}, _target, _scope), do: {:ok, blob}
+
+  defp start_background(_origin, %{blob: blob}, target, scope),
+    do: Pipeline.start_background(blob, target, scope)
 
   @doc """
   Whether the action runs inside a transaction someone else opened. Then
@@ -140,33 +249,56 @@ defmodule AshStorage.Pipeline.Hooks do
   @spec nested?(Ash.Changeset.t()) :: boolean()
   def nested?(changeset), do: Ash.DataLayer.in_transaction?(changeset.resource)
 
-  @doc "Hands `deletions` to the `after_transaction` hook, or deletes them now when nested."
-  @spec defer_deletions(struct(), [Purge.deletion()], boolean()) :: struct()
-  def defer_deletions(record, [], _nested?), do: record
+  @doc """
+  Hands the blobs `marked` for purge, each with the target it was attached
+  through, to `purge_after_transaction/2` on the record's metadata. When
+  nested there is no such hook: the blobs are left to the `:purge_blob` job
+  or to `AshStorage.Operations.purge_marked/2`.
+  """
+  @spec keep_marked(struct(), [{struct(), AshStorage.Pipeline.Target.t()}], boolean()) ::
+          struct()
+  def keep_marked(record, [], _nested?), do: record
+  def keep_marked(record, _marked, true), do: record
 
-  def defer_deletions(record, deletions, true) do
-    Purge.delete_files(deletions)
-    record
-  end
-
-  def defer_deletions(record, deletions, false) do
-    metadata = Map.update(record.__metadata__, @deletions, deletions, &(&1 ++ deletions))
+  def keep_marked(record, marked, false) do
+    metadata = Map.update(record.__metadata__, @marked, marked, &(&1 ++ marked))
     %{record | __metadata__: metadata}
   end
 
-  @doc "Registers the hook that deletes the deferred files once the transaction committed."
-  @spec delete_after_transaction(Ash.Changeset.t(), boolean()) :: Ash.Changeset.t()
-  def delete_after_transaction(changeset, true), do: changeset
+  @doc """
+  Registers the hook that purges the blobs `keep_marked/3` handed over, once
+  the action's transaction has ended, through the `:purge_blob` action, with
+  the target each was attached through, so that its files are deleted with
+  the host's live service options. A blob resource with an AshOban trigger
+  named `:purge_blob` leaves them to its job, and nothing is purged while a
+  transaction is open. A purge that fails is logged and leaves the blob
+  `:purging`. Not registered when nested.
+  """
+  @spec purge_after_transaction(Ash.Changeset.t(), map()) :: Ash.Changeset.t()
+  def purge_after_transaction(changeset, context) do
+    if nested?(changeset) do
+      changeset
+    else
+      Ash.Changeset.after_transaction(changeset, fn
+        changeset, {:ok, record} ->
+          {marked, metadata} = Map.pop(record.__metadata__, @marked, [])
 
-  def delete_after_transaction(changeset, false) do
-    Ash.Changeset.after_transaction(changeset, fn
-      _changeset, {:ok, record} ->
-        {deletions, metadata} = Map.pop(record.__metadata__, @deletions, [])
-        Purge.delete_files(deletions)
-        {:ok, %{record | __metadata__: metadata}}
+          unless Ash.DataLayer.in_transaction?(changeset.resource) do
+            purge(marked, Scope.from_change(changeset, context))
+          end
 
-      _changeset, result ->
-        result
-    end)
+          {:ok, %{record | __metadata__: metadata}}
+
+        _changeset, result ->
+          result
+      end)
+    end
+  end
+
+  defp purge(marked, scope) do
+    marked
+    |> Enum.reject(fn {blob, _target} -> Triggers.declared?(blob.__struct__, :purge_blob) end)
+    |> Enum.group_by(fn {_blob, target} -> target end, fn {blob, _target} -> blob end)
+    |> Enum.each(fn {target, blobs} -> Purge.execute(blobs, scope, target) end)
   end
 end

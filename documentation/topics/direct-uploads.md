@@ -113,6 +113,15 @@ The returned map contains:
 
 For S3 presigned POST (multipart form uploads), you also get `:fields` — a list of form fields to include.
 
+When the service refuses to sign the upload, `prepare_direct_upload/3` returns
+its error and removes the blob record again.
+
+A blob that is never attached, because the client gave up or its attach
+failed, stays until `AshStorage.Operations.sweep/2` purges it, once the blob
+resource's grace period (48 hours by default) has passed. The grace period
+has to outlast the signed URL and the attach that follows it; see
+[Purging and cleanup](purging-and-cleanup.md).
+
 ### Presigned PUT vs POST
 
 By default, S3 uses presigned PUT URLs. To use presigned POST forms instead:
@@ -159,24 +168,30 @@ for purge fails the action before anything is saved. Sending back the blob the
 record already has, as a form that re-submits its current value does, changes
 nothing and asks the service nothing.
 
+This happens before the action's transaction, as the upload of a file argument
+does. When the action fails after it, the blob keeps what was confirmed,
+analyzed and generated and stays unattached: the client can send the same
+blob id again.
+
 ## Analyzers and variants
 
 A directly uploaded file gets everything its attachment declares, as a file
 attached any other way does:
 
-- eager analyzers run inside the action, and their `write_attributes` are part
-  of the record's write;
-- eager variants are generated after the record is written;
+- eager analyzers run before the action's transaction, and their
+  `write_attributes` are part of the record's write;
+- eager variants are generated after the analyzers, also before the
+  transaction;
 - `analyze: :oban` analyzers and `generate: :oban` variants are recorded on the
   blob and their jobs enqueued.
 
 The server never had the bytes of a direct upload, so the eager steps download
 them: once for all eager analyzers, when at least one of them accepts the
-file's content type, and once more for each eager variant. That happens inside
-the action and its database transaction. Analyzers are eager unless declared
-otherwise. Files large enough to be worth uploading directly are usually too
-large for that, so for those attachments declare `analyze: :oban` and
-`generate: :oban`, or leave variants on demand:
+file's content type, and once more for each eager variant. That happens before
+the action's database transaction, but while the action runs. Analyzers are
+eager unless declared otherwise. Files large enough to be worth uploading
+directly are usually too large for that, so for those attachments declare
+`analyze: :oban` and `generate: :oban`, or leave variants on demand:
 
 ```elixir
 has_one_attached :video do

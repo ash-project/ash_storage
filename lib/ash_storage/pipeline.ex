@@ -6,7 +6,20 @@ defmodule AshStorage.Pipeline do
   require Ash.Query
 
   alias AshStorage.Info
-  alias AshStorage.Pipeline.{Analysis, BlobKey, Owner, Purge, Rows, Scope, Source, Target}
+
+  alias AshStorage.Pipeline.{
+    Analysis,
+    BlobKey,
+    Lock,
+    Owner,
+    Purge,
+    Rows,
+    Scope,
+    Source,
+    Target,
+    Triggers
+  }
+
   alias AshStorage.Service.Context
 
   @doc "Resolves an attachment of `resource` by name."
@@ -39,28 +52,26 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
-  Uploads `source` under the target's attachment and creates its blob row.
-  The key comes from the attachment's `path`, called with `changeset`; an
-  invalid key fails before anything is uploaded.
+  Creates the blob row of `source` under the target's attachment, `:pending`,
+  uploads the file, and moves the row to `:stored`. The key comes from the
+  attachment's `path`, called with `changeset`. A key that breaks the rules
+  or that another file has fails before anything is uploaded.
+
+  A failure once the row exists, a failed upload included, returns the blob
+  as well, for the caller to remove with whatever the service stored: a
+  service can store the file, or part of it, and still return an error.
   """
   @spec store(Source.t(), Target.t(), Scope.t(), Ash.Changeset.t() | nil) ::
-          {:ok, struct(), :stored} | {:error, term()}
+          {:ok, struct(), :stored} | {:error, term()} | {:error, term(), struct()}
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
     with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
          {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
          :ok <- check_key_free(target, service_mod, key, scope),
-         # The service sees what the bytes are, so that it can record it on the
-         # object (the S3 service sends the content type as `Content-Type`)
-         ctx =
-           ctx
-           |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
-           |> Context.put_blob_metadata(
-             content_type: source.content_type,
-             filename: source.filename
-           ),
-         {:ok, extra_attrs} <- normalize_upload(service_mod.upload(key, source.data, ctx)),
-         attrs =
-           Map.merge(
+         # The row comes first, so that an object in the service always has
+         # one and a key the insert refuses has uploaded nothing
+         {:ok, blob} <-
+           Rows.create_blob(
+             target.blob_resource,
              %{
                key: key,
                filename: source.filename,
@@ -71,19 +82,39 @@ defmodule AshStorage.Pipeline do
                service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
                metadata: source.metadata
              },
-             extra_attrs
-           ),
-         # the file is in the service before the row exists
-         {:ok, blob} <-
-           Rows.create_blob(target.blob_resource, attrs, :stored, Scope.to_opts(scope)) do
-      {:ok, blob, :stored}
+             :pending,
+             Scope.to_opts(scope)
+           ) do
+      upload(blob, source, service_mod, ctx, scope)
+    end
+  end
+
+  defp upload(blob, source, service_mod, ctx, scope) do
+    # The service sees what the bytes are, so that it can record it on the
+    # object (the S3 service sends the content type as `Content-Type`)
+    ctx =
+      ctx
+      |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
+      |> Context.put_blob_metadata(content_type: source.content_type, filename: source.filename)
+
+    case normalize_upload(service_mod.upload(blob.key, source.data, ctx)) do
+      {:ok, extra_attrs} ->
+        case Rows.store_blob(blob, extra_attrs, Scope.to_opts(scope)) do
+          {:ok, blob} -> {:ok, blob, :stored}
+          {:error, reason} -> {:error, reason, blob}
+        end
+
+      {:error, reason} ->
+        {:error, reason, blob}
     end
   end
 
   # A key from the attachment's `path` can be one another file already has.
-  # Uploading under it would overwrite that file before the insert is refused,
-  # so it is refused first. Generated keys are random and skip the query. The
-  # read sees every row in the scope's tenant, whatever the caller may read.
+  # The insert would refuse it too, but inside a transaction the caller
+  # opened the refused insert aborts that transaction, and the action fails
+  # with the identity's error instead of `:taken`. So it is looked up first.
+  # Generated keys are random and skip the query. The read sees every row in
+  # the scope's tenant, whatever the caller may read.
   defp check_key_free(%Target{attachment: %{path: path}}, _service_mod, _key, _scope)
        when path in [nil, ""],
        do: :ok
@@ -214,26 +245,42 @@ defmodule AshStorage.Pipeline do
   @doc """
   Links `blob` to `record`. A row that already links them is kept, and
   `kept?` says so. For a `has_one` the other rows are removed through
-  `unlink/4`, and the files they leave behind are returned as deletions. When the action has just
-  created `record`, its analyzers learn the record's key here.
+  `unlink/4`, and the blobs that marks for purge are returned as `marked`. When the action has
+  just created `record`, its analyzers learn the record's key here.
   """
   @spec link(struct(), struct(), Target.t(), Scope.t()) ::
           {:ok,
            %{
              attachment: struct(),
              blob: struct(),
-             deletions: [Purge.deletion()],
+             marked: [struct()],
              kept?: boolean()
            }}
           | {:error, term()}
   def link(record, blob, %Target{} = target, %Scope{} = scope) do
-    with {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
+    # A row written through an attachment resource that its blob resource
+    # cannot find would not keep its blob
+    AshStorage.Registry.ensure!(target.attachment_resource, target.blob_resource)
+
+    with :ok <- lock_stored(blob, scope),
+         {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
          blob_id = BlobKey.value(blob),
          {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
-         {:ok, deletions} <- replace(others, target, scope),
+         {:ok, marked} <- replace(others, target, scope),
          {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope),
          {:ok, blob} <- Analysis.bind_write_target(blob, target, record, scope) do
-      {:ok, %{attachment: attachment, blob: blob, deletions: deletions, kept?: linked != []}}
+      {:ok, %{attachment: attachment, blob: blob, marked: marked, kept?: linked != []}}
+    end
+  end
+
+  # A blob whose last attachment a concurrent action is removing may be gone
+  # or marked for purge once that action commits. The lock waits for it, and
+  # only a blob still `:stored` is linked.
+  defp lock_stored(blob, scope) do
+    case Lock.blob(blob, scope) do
+      {:ok, %{state: :stored}} -> :ok
+      {:ok, _} -> {:error, :blob_not_found}
+      {:error, _} = error -> error
     end
   end
 
@@ -244,8 +291,8 @@ defmodule AshStorage.Pipeline do
     do: [blob_id: BlobKey.value(blob)]
 
   defp replace(others, %Target{attachment: %{type: :one}} = target, scope) do
-    with {:ok, %{deletions: deletions}} <- unlink(others, :purge, target, scope) do
-      {:ok, deletions}
+    with {:ok, %{marked: marked}} <- unlink(others, :purge, target, scope) do
+      {:ok, marked}
     end
   end
 
@@ -257,20 +304,14 @@ defmodule AshStorage.Pipeline do
     do: insert_attachment(record, blob, target, scope)
 
   @doc """
-  Starts what the attachment's variants and background analyzers need:
-  generates the eager variants, records the `generate: :oban` ones as
-  pending, and enqueues the jobs.
+  Generates the attachment's eager variants of `blob`, in the order they are
+  declared, and stops at the first that fails. A variant that does not accept
+  the blob's content type is skipped. Runs before the action's transaction,
+  so that a variant generated at the same moment by another call is found
+  instead of failing the attach.
   """
-  @spec derive(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
-  def derive(blob, %Target{} = target, %Scope{} = scope) do
-    with :ok <- generate_eager(blob, target, scope),
-         {:ok, blob} <- record_pending_variants(blob, target, scope) do
-      enqueue(blob, target, scope)
-      {:ok, blob}
-    end
-  end
-
-  defp generate_eager(blob, target, scope) do
+  @spec generate_eager(struct(), Target.t(), Scope.t()) :: :ok | {:error, term()}
+  def generate_eager(blob, %Target{} = target, %Scope{} = scope) do
     target
     |> variants(:eager)
     |> Enum.reduce_while(:ok, fn variant, :ok ->
@@ -280,6 +321,19 @@ defmodule AshStorage.Pipeline do
         {:error, _} = error -> {:halt, error}
       end
     end)
+  end
+
+  @doc """
+  Starts what the attachment's background work needs once the blob is
+  linked: records the `generate: :oban` variants as pending, and enqueues
+  the jobs of those variants and of the `analyze: :oban` analyzers.
+  """
+  @spec start_background(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
+  def start_background(blob, %Target{} = target, %Scope{} = scope) do
+    with {:ok, blob} <- record_pending_variants(blob, target, scope) do
+      enqueue(blob, target, scope)
+      {:ok, blob}
+    end
   end
 
   defp record_pending_variants(blob, target, scope) do
@@ -372,30 +426,23 @@ defmodule AshStorage.Pipeline do
   @doc """
   Removes attachment rows, and with them each blob no other row references.
 
-  - `:detach` removes the attachment rows only.
-  - `:purge` also destroys each blob's variant rows, then the blob row, and
-    returns a deletion per destroyed row. The files are not touched.
-  - `:mark` moves each blob to `:purging` instead and enqueues the
-    `:purge_blob` job for it.
+  - `:detach` removes the attachment rows only, and stamps each blob's
+    `updated_at`, so that the blob's age counts from its detach.
+  - `:purge` also marks each blob that no row references any more for purge
+    (`:purging`). With an AshOban trigger named `:purge_blob` the trigger's
+    job is enqueued for it; otherwise the caller runs the purge after its
+    transaction (see `AshStorage.Pipeline.Hooks.purge_after_transaction/2`).
   """
-  @spec unlink([struct()], :detach | :purge | :mark, Target.t(), Scope.t()) ::
-          {:ok, %{attachments: [struct()], deletions: [Purge.deletion()], marked: [struct()]}}
-          | {:error, term()}
+  @spec unlink([struct()], :detach | :purge, Target.t(), Scope.t()) ::
+          {:ok, %{attachments: [struct()], marked: [struct()]}} | {:error, term()}
   def unlink(attachments, mode, %Target{} = target, %Scope{} = scope)
-      when mode in [:detach, :purge, :mark] do
-    result = %{attachments: [], deletions: [], marked: []}
-
+      when mode in [:detach, :purge] do
     attachments
-    |> Enum.reduce_while({:ok, result}, fn attachment, {:ok, acc} ->
-      case unlink_one(attachment, mode, target, scope) do
-        {:ok, destroyed, deletions, marked} ->
+    |> Enum.reduce_while({:ok, %{attachments: [], marked: []}}, fn attachment, {:ok, acc} ->
+      case unlink_one(attachment, mode, scope) do
+        {:ok, destroyed, marked} ->
           {:cont,
-           {:ok,
-            %{
-              attachments: [destroyed | acc.attachments],
-              deletions: acc.deletions ++ deletions,
-              marked: acc.marked ++ marked
-            }}}
+           {:ok, %{attachments: [destroyed | acc.attachments], marked: acc.marked ++ marked}}}
 
         {:error, _} = error ->
           {:halt, error}
@@ -403,7 +450,10 @@ defmodule AshStorage.Pipeline do
     end)
     |> case do
       {:ok, %{marked: [_ | _] = marked}} = ok ->
-        AshOban.run_triggers(marked, :purge_blob, Scope.job_opts(scope, target.blob_resource))
+        if Triggers.declared?(target.blob_resource, :purge_blob) do
+          AshOban.run_triggers(marked, :purge_blob, Scope.job_opts(scope, target.blob_resource))
+        end
+
         ok
 
       other ->
@@ -411,39 +461,35 @@ defmodule AshStorage.Pipeline do
     end
   end
 
-  defp unlink_one(attachment, mode, target, scope) do
+  defp unlink_one(attachment, mode, scope) do
     destroy_opts = Scope.to_opts(scope, action: :destroy_attachment, return_destroyed?: true)
 
     with {:ok, destroyed} <- Ash.destroy(attachment, destroy_opts) do
       if mode == :detach do
-        {:ok, destroyed, [], []}
+        stamp(destroyed, attachment.blob, scope)
       else
-        remove_blob(destroyed, attachment.blob, mode, target, scope)
+        release(destroyed, attachment.blob, scope)
       end
     end
   end
 
+  # A detached blob's age counts from its detach, however long ago it was
+  # created
+  defp stamp(destroyed, nil, _scope), do: {:ok, destroyed, []}
+
+  defp stamp(destroyed, blob, scope) do
+    with {:ok, _blob} <- Rows.touch_blob(blob, Scope.to_opts(scope)), do: {:ok, destroyed, []}
+  end
+
   # The blob row can already be gone, for example after a manual delete; then
   # there is nothing left to remove.
-  defp remove_blob(destroyed, nil, _mode, _target, _scope), do: {:ok, destroyed, [], []}
+  defp release(destroyed, nil, _scope), do: {:ok, destroyed, []}
 
-  defp remove_blob(destroyed, blob, mode, target, scope) do
-    case Purge.referenced?(blob, target, scope) do
-      {:ok, true} ->
-        {:ok, destroyed, [], []}
-
-      {:ok, false} when mode == :purge ->
-        with {:ok, deletions} <- Purge.destroy_blob(blob, scope, target) do
-          {:ok, destroyed, deletions, []}
-        end
-
-      {:ok, false} ->
-        with {:ok, marked} <- Purge.mark(blob, scope) do
-          {:ok, destroyed, [], [marked]}
-        end
-
-      {:error, _} = error ->
-        error
+  defp release(destroyed, blob, scope) do
+    case Purge.release(blob, scope) do
+      {:ok, :marked, blob} -> {:ok, destroyed, [blob]}
+      {:ok, :kept} -> {:ok, destroyed, []}
+      {:error, _} = error -> error
     end
   end
 

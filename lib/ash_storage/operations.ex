@@ -11,7 +11,12 @@ defmodule AshStorage.Operations do
   - `:attach_<name>` — upload file, create blob + attachment, run analyzers
   - `:detach_<name>` — remove attachment record(s) without deleting files
   - `:purge_<name>` — remove attachment + blob records and delete files
+
+  `purge_marked/2` and `sweep/2` clean up what those actions leave; see
+  [Purging and cleanup](purging-and-cleanup.md).
   """
+
+  require Ash.Query
 
   alias AshStorage.Pipeline
   alias AshStorage.Pipeline.{Scope, Target}
@@ -81,7 +86,9 @@ defmodule AshStorage.Operations do
 
   The blob's key follows the attachment's `path`, called with a `nil` changeset.
   When the key breaks the rules in `AshStorage.Key`, the result is
-  `{:error, {:invalid_storage_key, reason, key}}` and no blob is created.
+  `{:error, {:invalid_storage_key, reason, key}}` and no blob is created. When
+  the service refuses to sign the upload, its error is returned and the blob
+  row is removed again.
 
   There is no host record and no host action to authorize the upload, so the
   blob is created as one of the library's own calls, which
@@ -138,9 +145,16 @@ defmodule AshStorage.Operations do
                # No host action authorizes this, so the blob is created as one
                # of the library's calls; the caller authorizes beforehand
                Scope.to_opts(scope)
-             ),
-           {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do
-        {:ok, Map.put(upload_info, :blob, blob)}
+             ) do
+        case service_mod.direct_upload(key, ctx) do
+          {:ok, upload_info} ->
+            {:ok, Map.put(upload_info, :blob, blob)}
+
+          # nothing will be uploaded for the row
+          {:error, _} = error ->
+            AshStorage.Pipeline.Rows.destroy_pending(blob, Scope.to_opts(scope))
+            error
+        end
       end
     end
   end
@@ -165,7 +179,10 @@ defmodule AshStorage.Operations do
   @doc """
   Detach an attachment from a record without deleting the blob or file.
 
-  Calls the `:detach_<name>` action on the parent resource.
+  Calls the `:detach_<name>` action on the parent resource. The blob and its
+  file are kept, and the blob's `updated_at` is stamped: `sweep/2` purges the
+  blob once the blob resource's grace period has passed, unless an attachment
+  row references it again by then.
 
   ## Options
 
@@ -200,7 +217,8 @@ defmodule AshStorage.Operations do
   @doc """
   Detach all attachments for a given name from a record.
 
-  Calls the `:detach_<name>` action with `all: true`.
+  Calls the `:detach_<name>` action with `all: true`. The blobs are kept as
+  `detach/3` keeps them.
 
   ## Options
 
@@ -270,6 +288,119 @@ defmodule AshStorage.Operations do
   defp metadata(record, attachment_name, suffix) do
     record.__metadata__[String.to_existing_atom("#{attachment_name}_#{suffix}")]
   end
+
+  @doc """
+  Purge the blobs of `blob_resource` that are marked for purge (`:purging`),
+  their variants and their files, through the blob resource's `:purge_blob`
+  action, one blob at a time and in the order of their primary keys.
+
+  Blobs are marked when their last attachment is removed. With an AshOban
+  trigger named `:purge_blob` its jobs purge them; this function is for
+  blobs no job took care of, such as blobs marked inside a transaction the
+  caller opened, or whose jobs ran out of attempts. Call it from your
+  scheduler.
+
+  Returns `{:ok, %{purged: n, restored: n, errors: [{blob_id, reason}]}}`.
+  A blob still referenced by an attachment row is not purged but put back
+  to `:stored` and counted in `restored`. A blob that could not be purged,
+  for example because its file could not be deleted, stays `:purging`, is
+  logged, and is listed in `errors`; a later call tries it again.
+
+  ## Options
+
+  - `:limit` - how many blobs to purge in this call (default: 1000)
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+  """
+  @spec purge_marked(Ash.Resource.t(), keyword()) ::
+          {:ok,
+           %{
+             purged: non_neg_integer(),
+             restored: non_neg_integer(),
+             errors: [{term(), term()}]
+           }}
+          | {:error, term()}
+  def purge_marked(blob_resource, opts \\ []) do
+    {limit, opts} = Keyword.pop(opts, :limit, 1_000)
+    scope = Scope.from_opts(opts)
+    key = AshStorage.Pipeline.BlobKey.name(blob_resource)
+
+    blob_resource
+    |> Ash.Query.filter(state == :purging)
+    |> Ash.Query.sort([{key, :asc}])
+    |> Ash.Query.limit(limit)
+    |> Ash.read(Scope.to_opts(scope, action: :read_blobs))
+    |> case do
+      {:ok, blobs} -> {:ok, AshStorage.Pipeline.Purge.execute(blobs, scope)}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Sweep the blobs of `blob_resource` that no attachment row references once
+  their grace period has passed, with their variants and their files.
+
+  A blob qualifies when it is a source blob (not a variant), is not marked
+  for purge, no row of any attachment resource of `blob_resource`
+  references it, and its `updated_at` is older than the blob resource's
+  `grace_period` (48 hours unless the `blob` section sets another). A
+  detach stamps `updated_at`, so a detached blob is kept for the whole grace
+  period; a direct upload that was prepared and never attached counts from
+  when it was prepared.
+
+  The call first purges the blobs already marked, as `purge_marked/2` does.
+  Then it reads up to `:limit` qualifying blobs, oldest first, and runs the
+  blob resource's `:sweep_blob` action on each, which checks the blob again
+  under the lock on its row and marks it for purge. With an AshOban trigger
+  named `:purge_blob` the marked blobs are left to its jobs; without it
+  they are purged in this call.
+
+  Returns `{:ok, counts}` with:
+
+  - `:purging` - blobs found marked for purge
+  - `:unattached` - blobs found that qualify
+  - `:marked` - blobs this call marked for purge
+  - `:purged` - blobs this call removed
+  - `:restored` - blobs this call found marked while an attachment row
+    references them, and put back to `:stored`
+  - `:errors` - `{blob_id, reason}` for each blob that could not be marked
+    or purged; a failed purge is also logged. A later call tries both again
+
+  With `dry_run?: true` only `:purging` and `:unattached` are counted, and
+  nothing is changed.
+
+  One call sweeps one tenant, the one in its options. A blob resource whose
+  multitenancy differs from one of its attachment resources' is refused with
+  an error. `mix ash_storage.sweep` runs it from a shell; see
+  [Purging and cleanup](purging-and-cleanup.md).
+
+  ## Options
+
+  - `:limit` - how many blobs each of the two passes takes (default: 1000)
+  - `:dry_run?` - count without changing anything (default: `false`)
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the actions the call runs
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+  """
+  @spec sweep(Ash.Resource.t(), keyword()) ::
+          {:ok,
+           %{
+             purging: non_neg_integer(),
+             unattached: non_neg_integer(),
+             marked: non_neg_integer(),
+             purged: non_neg_integer(),
+             restored: non_neg_integer(),
+             errors: [{term(), term()}]
+           }}
+          | {:error, term()}
+  def sweep(blob_resource, opts \\ []), do: AshStorage.Pipeline.Sweep.run(blob_resource, opts)
 
   @doc """
   Delete a file from a storage service.

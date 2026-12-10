@@ -7,7 +7,8 @@ defmodule AshStorage.Test.MatrixResources do
   # Options:
   #
   #   * `:storage` - `{blob, attachment}` to use instead of defining them
-  #   * `:service` - the host's service (default the test service)
+  #   * `:service` - the host's service (default the test service, which
+  #     refuses to upload the content "REFUSE")
   #   * `:domain` - default `AshStorage.Test.Domain`
   #   * `:multitenancy` - `nil`, `:context`, or `:attribute` (on `:org_id`, on
   #     all three resources)
@@ -28,7 +29,7 @@ defmodule AshStorage.Test.MatrixResources do
     multitenancy = Keyword.get(opts, :multitenancy)
     policies = Keyword.get(opts, :policies)
     primary_read = Keyword.get(opts, :primary_read)
-    service = Keyword.get(opts, :service, quote(do: {AshStorage.Service.Test, []}))
+    service = Keyword.get(opts, :service, quote(do: {AshStorage.Test.RefusingUploadService, []}))
 
     {blob, attachment, storage} =
       case Keyword.fetch(opts, :storage) do
@@ -92,7 +93,9 @@ defmodule AshStorage.Test.MatrixResources do
             variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
           end
 
+          # the first variant is made before the second fails
           has_one_attached :fragile do
+            variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
             variant(:checked, AshStorage.Test.FailOnMarkerVariant, generate: :eager)
           end
 

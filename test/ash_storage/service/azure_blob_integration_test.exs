@@ -472,6 +472,10 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       parsed = blob.parsed_service_opts || []
       refute Keyword.has_key?(parsed, :account_key)
 
+      # :purge_blob refuses a blob an attachment still references, so detach
+      # first; that leaves the blob and its file in place.
+      {:ok, _} = AshStorage.Operations.detach(post, :avatar)
+
       # Calling :purge_blob directly drives the same code path AshOban would:
       # without an env-backed credential it cannot resolve the account key.
       assert {:error, error} = Ash.destroy(blob, action: :purge_blob, return_destroyed?: true)

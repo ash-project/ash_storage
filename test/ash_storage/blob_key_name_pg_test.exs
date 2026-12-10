@@ -75,6 +75,8 @@ defmodule AshStorage.BlobKeyNamePgTest do
       Operations.attach(post, :cover_image, "new", filename: "n.txt", content_type: "text/plain")
 
     assert Ash.load!(post, cover_image: :blob).cover_image.blob.uid == new.uid
+    assert Ash.get!(Blob, old.uid).state == :purging
+    assert %{failure: 0} = drain(Blob, :purge_blob)
 
     for blob <- [old | variants] do
       assert {:error, _} = Ash.get(Blob, blob.uid)
@@ -109,6 +111,8 @@ defmodule AshStorage.BlobKeyNamePgTest do
     assert {:ok, _} = Ash.get(Blob, one.uid)
 
     assert {:ok, [_]} = Operations.purge(post, :documents, blob_id: to_string(two.uid))
+    assert Ash.get!(Blob, two.uid).state == :purging
+    assert %{failure: 0} = drain(Blob, :purge_blob)
     assert {:error, _} = Ash.get(Blob, two.uid)
     refute Store.exists?(two.key)
     assert Ash.load!(post, :documents).documents == []
