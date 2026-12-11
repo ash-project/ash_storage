@@ -119,6 +119,7 @@ defmodule AshStorage.MixProject do
           AshStorage.Service,
           AshStorage.Services,
           AshStorage.Service.AzureBlob,
+          AshStorage.Service.Conformance,
           AshStorage.Service.Disk,
           AshStorage.Service.S3,
           AshStorage.Service.Source,

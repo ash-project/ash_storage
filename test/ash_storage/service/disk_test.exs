@@ -280,10 +280,6 @@ defmodule AshStorage.Service.DiskTest do
       assert Enum.to_list(stream) == []
     end
 
-    test "returns not_found for a missing file", %{ctx: ctx} do
-      assert {:error, %Error.NotFound{}} = Disk.stream("nonexistent.txt", ctx, [])
-    end
-
     test "returns not_found for a directory key", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
       assert {:error, %Error.NotFound{}} = Disk.stream("a", ctx, [])
@@ -297,10 +293,6 @@ defmodule AshStorage.Service.DiskTest do
 
       assert :ok = Disk.delete("test.txt", ctx)
       refute File.exists?(path)
-    end
-
-    test "returns ok for missing file", %{ctx: ctx} do
-      assert :ok = Disk.delete("nonexistent.txt", ctx)
     end
   end
 
@@ -607,15 +599,5 @@ defmodule AshStorage.Service.DiskTest do
       "escape/outside.txt",
       outside
     ]
-  end
-
-  describe "upload then download round-trip" do
-    test "binary data survives round-trip", %{ctx: ctx} do
-      content = :crypto.strong_rand_bytes(1024)
-      key = "round-trip-#{System.unique_integer([:positive])}"
-
-      assert {:ok, %{}} = Disk.upload(key, source(content), ctx)
-      assert {:ok, ^content} = read(Disk, key, ctx)
-    end
   end
 end

@@ -33,6 +33,11 @@ defmodule AshStorage.Service.S3IntegrationTest do
     endpoint_url: "http://localhost:#{@port}"
   ]
 
+  use AshStorage.Service.Conformance,
+    service: {S3, Keyword.put(@service_opts, :presigned, true)},
+    fetch: &__MODULE__.fetch/1,
+    tags: [:s3_integration]
+
   setup_all do
     # Stop any leftover container from a previous run
     System.cmd("docker", ["rm", "-f", @container_name], stderr_to_stdout: true)
@@ -72,6 +77,14 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
   defp ctx(extra_opts \\ []) do
     Context.new(Keyword.merge(@service_opts, extra_opts))
+  end
+
+  # The conformance suite's `fetch`: a URL's status, headers and raw body
+  def fetch(url) do
+    with {:ok, response} <- Req.get(url, decode_body: false, retry: false) do
+      headers = for {name, values} <- response.headers, value <- values, do: {name, value}
+      {:ok, %{status: response.status, headers: headers, body: response.body}}
+    end
   end
 
   describe "keys that a URL would read otherwise" do

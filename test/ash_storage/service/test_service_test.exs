@@ -64,18 +64,6 @@ defmodule AshStorage.Service.TestServiceTest do
     end
   end
 
-  describe "delete/2" do
-    test "removes a stored file", %{ctx: ctx} do
-      TestService.upload("file.txt", source("data"), ctx)
-      assert :ok = TestService.delete("file.txt", ctx)
-      assert {:error, %AshStorage.Error.NotFound{}} = read(TestService, "file.txt", ctx)
-    end
-
-    test "succeeds for missing key", %{ctx: ctx} do
-      assert :ok = TestService.delete("missing", ctx)
-    end
-  end
-
   describe "list_keys/1" do
     test "returns all stored keys" do
       opts = [name: @table]
@@ -147,14 +135,6 @@ defmodule AshStorage.Service.TestServiceTest do
                TestService.direct_upload("my-key", ctx, %AshStorage.DirectUpload.Request{})
 
       assert headers["content-type"] == "image/png"
-    end
-  end
-
-  describe "round-trip" do
-    test "binary data survives round-trip", %{ctx: ctx} do
-      content = :crypto.strong_rand_bytes(1024)
-      assert {:ok, %{}} = TestService.upload("random", source(content), ctx)
-      assert {:ok, ^content} = read(TestService, "random", ctx)
     end
   end
 
