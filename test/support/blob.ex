@@ -26,27 +26,29 @@ defmodule AshStorage.Test.Blob do
     service :archive, {AshStorage.Service.Test, []}
     service :variant, {AshStorage.Service.Test, []}
 
+    # Mirrors between the default test store and named ones
+    service :mirror_integration_primary,
+            {AshStorage.Service.Test, name: :mirror_integration_primary}
+
+    service :mirror_integration_secondary,
+            {AshStorage.Service.Test, name: :mirror_integration_secondary}
+
+    service :documents_mirror_a, {AshStorage.Service.Test, name: :documents_mirror_a}
+    service :documents_mirror_b, {AshStorage.Service.Test, name: :documents_mirror_b}
+    service :legacy_mirror_a, {AshStorage.Service.Test, name: :legacy_mirror_a}
+    service :legacy_mirror_b, {AshStorage.Service.Test, name: :legacy_mirror_b}
+
     service :mirrored,
-            {AshStorage.Service.Test,
-             mirrors: [
-               {AshStorage.Service.Test, name: :mirror_integration_primary},
-               {AshStorage.Service.Test, name: :mirror_integration_secondary}
-             ]}
+            {AshStorage.Service.Mirror,
+             primary: :test, mirrors: [:mirror_integration_primary, :mirror_integration_secondary]}
 
     service :mirrored_documents,
-            {AshStorage.Service.Test,
-             mirrors: [
-               {AshStorage.Service.Test, name: :documents_mirror_a},
-               {AshStorage.Service.Test, name: :documents_mirror_b}
-             ]}
+            {AshStorage.Service.Mirror,
+             primary: :test, mirrors: [:documents_mirror_a, :documents_mirror_b]}
 
     service :legacy_mirror,
             {AshStorage.Service.Mirror,
-             services: [
-               {AshStorage.Service.Test, []},
-               {AshStorage.Service.Test, name: :legacy_mirror_a},
-               {AshStorage.Service.Test, name: :legacy_mirror_b}
-             ]}
+             primary: :test, mirrors: [:legacy_mirror_a, :legacy_mirror_b]}
 
     service :no_head, {AshStorage.Test.NoHeadService, []}
     service :multipart_etag, {AshStorage.Test.MultipartEtagService, []}

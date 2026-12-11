@@ -8,8 +8,52 @@ defmodule AshStorage.BlobResource.Verifiers.ValidateServices do
   use Spark.Dsl.Verifier
 
   def verify(dsl_state) do
-    with :ok <- verify_defined(dsl_state) do
-      verify_tenant_opts(dsl_state)
+    with :ok <- verify_defined(dsl_state),
+         :ok <- verify_tenant_opts(dsl_state) do
+      verify_mirrors(dsl_state)
+    end
+  end
+
+  # A Mirror defined here names declared services that are neither itself
+  # nor Mirrors, each once, and no other service carries a Mirror's options.
+  # A child defined only in the configuration is checked by
+  # `AshStorage.Services.validate!/1`.
+  defp verify_mirrors(dsl_state) do
+    module = Spark.Dsl.Verifier.get_persisted(dsl_state, :module)
+    services = AshStorage.BlobResource.Info.services(dsl_state)
+    names = Enum.map(services, & &1.name)
+
+    module_of = fn child ->
+      case Enum.find(services, &(&1.name == child)) do
+        %{definition: {child_module, _opts}} -> child_module
+        _ -> nil
+      end
+    end
+
+    mirror_problems =
+      for %{name: name, definition: {AshStorage.Service.Mirror, opts}} <- services,
+          problem <- AshStorage.Service.Mirror.problems(name, opts, names, module_of),
+          do: problem
+
+    # A Mirror's options on another service would be ignored
+    stray =
+      for %{name: name, definition: {service_module, opts}} <- services,
+          is_list(opts),
+          problem <-
+            AshStorage.Service.Mirror.stray_option_problems(name, service_module, opts),
+          do: problem
+
+    problems = mirror_problems ++ stray
+
+    if problems == [] do
+      :ok
+    else
+      {:error,
+       Spark.Error.DslError.exception(
+         module: module,
+         path: [:services],
+         message: Enum.join(problems, "\n")
+       )}
     end
   end
 

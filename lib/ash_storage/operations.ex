@@ -519,7 +519,8 @@ defmodule AshStorage.Operations do
   `c:AshStorage.Service.stream_download/2` callback stream lazily; the rest fall
   back to `download/2` and yield the whole body as a single in-memory chunk —
   switching to `stream_download/2` only bounds memory use for services that
-  actually implement the callback (currently `AshStorage.Service.Disk`).
+  actually implement the callback (`AshStorage.Service.Disk`, and
+  `AshStorage.Service.Mirror` when the child it reads from does).
 
   Unlike `download/2`, no checksum verification happens on either path — the
   bytes are handed to the caller before the full body is known. Use

@@ -122,6 +122,7 @@ defmodule AshStorage.Services do
   """
 
   alias AshStorage.Error.{Invalid, UnknownService}
+  alias AshStorage.Service.Context
 
   @type name :: atom()
   @type definition :: {module(), keyword()}
@@ -252,6 +253,52 @@ defmodule AshStorage.Services do
   def tenant_opts_problem(_tenant_opts),
     do: "`:tenant_opts` is not a named capture of arity 1 or `{module, function, extra_args}`"
 
+  @doc """
+  The service `name` for a composite service, such as
+  `AshStorage.Service.Mirror`, that calls other services by name: the module
+  and a context for it, which is `ctx` with `service` and `service_opts`
+  replaced. The name is resolved on `ctx.blob_resource`, with the tenant
+  found as for the composite itself, so a child with `:tenant_opts` gets the
+  same tenant.
+  """
+  @spec child(Context.t(), name()) ::
+          {:ok, {module(), Context.t()}} | {:error, UnknownService.t() | Invalid.t()}
+  def child(%Context{blob_resource: nil}, name),
+    do: {:error, %UnknownService{blob_resource: nil, name: name, reason: :not_declared}}
+
+  def child(%Context{blob_resource: blob_resource} = ctx, name) when is_atom(name) do
+    tenant = fn -> ctx.tenant || (ctx.blob && blob_tenant(blob_resource, ctx.blob)) end
+
+    with {:ok, {module, opts}} <- resolve(blob_resource, name, tenant) do
+      {:ok, {module, %{ctx | service: name, service_opts: opts}}}
+    end
+  end
+
+  @doc false
+  # The tenant of a blob a call gives none for: the one it was read or
+  # created in, else under attribute multitenancy its tenant attribute
+  @spec blob_tenant(Ash.Resource.t(), struct()) :: term()
+  def blob_tenant(blob_resource, blob) do
+    case blob.__metadata__ do
+      %{tenant: tenant} when not is_nil(tenant) -> tenant
+      _ -> attribute_tenant(blob_resource, blob)
+    end
+  end
+
+  defp attribute_tenant(blob_resource, blob) do
+    with :attribute <- Ash.Resource.Info.multitenancy_strategy(blob_resource),
+         attribute when not is_nil(attribute) <-
+           Ash.Resource.Info.multitenancy_attribute(blob_resource),
+         value when not is_nil(value) <- Map.get(blob, attribute) do
+      {module, function, args} =
+        Ash.Resource.Info.multitenancy_tenant_from_attribute(blob_resource)
+
+      apply(module, function, [value | args])
+    else
+      _ -> nil
+    end
+  end
+
   @doc "As `fetch/3`, but raises the error."
   @spec fetch!(Ash.Resource.t(), name() | String.t(), keyword()) :: definition()
   def fetch!(blob_resource, name, opts \\ []) do
@@ -273,7 +320,11 @@ defmodule AshStorage.Services do
     list, or whose module cannot be loaded;
   - `:tenant_opts` that is not a named capture of arity 1 or `{module,
     function, extra_args}`, whose function is not exported, or on a blob
-    resource without multitenancy.
+    resource without multitenancy;
+  - an `AshStorage.Service.Mirror` whose children are not declared, name
+    the Mirror itself, are Mirrors, or are named twice;
+  - `:mirrors` or `:services` on a service that is not a Mirror, which
+    would ignore them.
 
   The message names the blob resources, the services and the modules, and
   holds no option value. It returns `:ok` when there is no problem. It calls
@@ -304,16 +355,43 @@ defmodule AshStorage.Services do
           "which the blob resource does not declare"
       end
 
-    definitions =
-      Enum.flat_map(declared, fn service ->
+    effective =
+      Map.new(declared, fn service ->
         case List.keyfind(config, service.name, 0) do
-          {_name, definition} -> definition_problems(blob_resource, service.name, definition)
-          nil when is_nil(service.definition) -> [not_defined(blob_resource, service.name)]
-          nil -> definition_problems(blob_resource, service.name, service.definition)
+          {_name, definition} -> {service.name, definition}
+          nil -> {service.name, service.definition}
         end
       end)
 
-    config_problems ++ undeclared ++ definitions
+    definitions =
+      Enum.flat_map(declared, fn service ->
+        case Map.fetch!(effective, service.name) do
+          nil -> [not_defined(blob_resource, service.name)]
+          definition -> definition_problems(blob_resource, service.name, definition)
+        end
+      end)
+
+    mirrors =
+      Enum.flat_map(declared, fn service ->
+        case Map.fetch!(effective, service.name) do
+          {AshStorage.Service.Mirror, opts} when is_list(opts) ->
+            module_of = fn child ->
+              case Map.get(effective, child) do
+                {module, _opts} -> module
+                _ -> nil
+              end
+            end
+
+            service.name
+            |> AshStorage.Service.Mirror.problems(opts, Map.keys(effective), module_of)
+            |> Enum.map(&"#{inspect(blob_resource)}: #{&1}")
+
+          _ ->
+            []
+        end
+      end)
+
+    config_problems ++ undeclared ++ definitions ++ mirrors
   end
 
   defp not_defined(blob_resource, name) do
@@ -337,11 +415,18 @@ defmodule AshStorage.Services do
           "#{inspect(blob_resource)}: #{inspect(name)} names #{inspect(module)}, which cannot be loaded"
         ]
 
-      Keyword.has_key?(opts, :tenant_opts) ->
-        tenant_opts_problems(blob_resource, name, Keyword.get(opts, :tenant_opts))
-
       true ->
-        []
+        tenant_opts =
+          if Keyword.has_key?(opts, :tenant_opts),
+            do: tenant_opts_problems(blob_resource, name, Keyword.get(opts, :tenant_opts)),
+            else: []
+
+        stray =
+          name
+          |> AshStorage.Service.Mirror.stray_option_problems(module, opts)
+          |> Enum.map(&"#{inspect(blob_resource)}: #{&1}")
+
+        tenant_opts ++ stray
     end
   end
 

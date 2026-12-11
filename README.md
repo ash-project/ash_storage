@@ -336,7 +336,7 @@ AshStorage ships with:
 - `AshStorage.Service.Test` — In-memory storage for tests
 - `AshStorage.Service.S3` — S3-compatible storage (requires [`req_s3`](https://hex.pm/packages/req_s3))
 - `AshStorage.Service.AzureBlob` — Azure Blob Storage (requires [`req`](https://hex.pm/packages/req))
-- `AshStorage.Service.Mirror` — Composite service that fans uploads/deletes out across multiple child services for redundancy
+- `AshStorage.Service.Mirror` — Keeps a file in several registered services of a blob resource, for redundancy
 
 Implement the `AshStorage.Service` behaviour to add custom backends.
 
@@ -384,40 +384,24 @@ end)
 
 Streaming is opt-in and only bounds memory for services that implement the
 optional `c:AshStorage.Service.stream_download/2` callback — currently
-`AshStorage.Service.Disk`. Services that don't implement it (S3, AzureBlob,
-Test, Mirror) fall back to `download/2` and yield the whole body as a single
+`AshStorage.Service.Disk`, and `AshStorage.Service.Mirror` when the child it
+reads from does. Services that don't implement it (S3, AzureBlob, Test) fall back to `download/2` and yield the whole body as a single
 chunk. No checksum verification happens on this path; use `download/2` when
 the blob's `:checksum` must be verified.
 
 ### Mirroring across multiple backends
 
-`AshStorage.Service.Mirror` wraps an ordered list of child services. Writes (`upload`, `delete`) fan out sequentially across every child; reads (`download`, `exists?`) consult the primary first and fall through to secondaries on `AshStorage.Error.NotFound`; `url/2` and `direct_upload/2` always go through the primary.
+`AshStorage.Service.Mirror` keeps a file in several services of the same blob resource. It names its children: a primary and its mirrors, each a service the blob resource declares. Uploads go to the primary and then to each mirror in order; deletes go to every child; reads consult the primary first and fall through to the mirrors on `AshStorage.Error.NotFound`; `url/2` goes through the primary.
 
 ```elixir
 services do
-  service :primary,
-          {AshStorage.Service.Mirror,
-           services: [
-             {AshStorage.Service.S3, bucket: "primary"},
-             {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
-           ]}
+  service :primary, {AshStorage.Service.S3, bucket: "primary"}
+  service :backup, {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
+  service :durable, {AshStorage.Service.Mirror, primary: :primary, mirrors: [:backup]}
 end
 ```
 
-Failures are strict and fail-fast: if any child fails to upload or delete, the operation halts immediately without rolling back work done on earlier children. An attach whose upload fails then removes its blob, and that delete goes to every child, so what the earlier children stored goes with it; a delete that fails leaves the blob marked for purge.
-
-As a shorthand, you can decorate any service definition with a `:mirrors` option and it expands into a Mirror automatically:
-
-```elixir
-services do
-  service :primary,
-          {AshStorage.Service.S3,
-           bucket: "primary",
-           mirrors: [{AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}]}
-end
-```
-
-is equivalent to writing the Mirror definition yourself, as above. The expansion happens each time the service is resolved, so the `:mirrors` form works the same way in the DSL and in app config.
+An upload is fail-fast: if a child fails, the upload stops without rolling back what earlier children stored. An attach whose upload fails then removes its blob, and that delete goes to every child, so what the earlier children stored goes with it. A delete tries every child, and one that fails leaves the blob marked for purge.
 
 A mirrored blob's row holds the name of the Mirror, so every operation on it, a purge that starts from the row included, reaches each child service as it is configured then.
 
@@ -466,7 +450,7 @@ from a separate origin.
 - **Per-variant oban jobs** — Currently all pending variants for a blob run in a single oban job. Refactor so each variant gets its own job lifecycle, enabling parallel generation and independent retries.
 - **Checksum verification (partial)**~~ ✅ — Server-side uploads send `Content-MD5` so S3/Azure reject corrupted bodies at the edge; Azure also persists the MD5 via `x-ms-blob-content-md5`. Direct uploads are auto-confirmed by `AttachBlob` against `Service.head/2` before linking. Downloads verified via `Operations.download/2`. Multipart/block-based verification is documented in `documentation/topics/checksum-verification.md` and ships when multipart upload itself does.
 - ~~**Redirect handler**~~ ✅ — `AshStorage.Plug.Redirect` issues an HTTP redirect (default 302) to the underlying service's `url/2` instead of streaming bytes. Useful when you want app-level auth/signature checks but don't want to proxy bytes through the application. Supports the same signed-URL verification (`?token=`) as `AshStorage.Plug.Proxy`, and passes the resulting disposition and a cleaned filename to the service's `url/2`; whether they reach the final URL depends on the service.
-- ~~**Mirroring**~~ ✅ — `AshStorage.Service.Mirror` fans `upload`/`delete` out across an ordered list of child services for redundancy. Reads consult the primary first and fall through to secondaries on `AshStorage.Error.NotFound`. `url/2` and `direct_upload/2` go through the primary. Strict, sequential, fail-fast.
+- ~~**Mirroring**~~ ✅ — `AshStorage.Service.Mirror` keeps a file in a primary and its mirrors, each a registered service of the blob resource. Reads consult the primary first and fall through to the mirrors on `AshStorage.Error.NotFound`; deletes go to every child. `url/2` and `direct_upload/2` go through the primary.
 - **Orphan cleanup (partial)** — Blobs that no attachment row references are purged once a grace period has passed: `AshStorage.Operations.sweep/2`, `mix ash_storage.sweep`, or an AshOban trigger named `:sweep_blob`. See [Purging and cleanup](documentation/topics/purging-and-cleanup.md). Blob rows whose file is missing and files without a blob row are not found yet.
 
 ### Azure Blob Storage follow-ups

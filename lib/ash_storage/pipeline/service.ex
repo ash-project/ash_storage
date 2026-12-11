@@ -33,7 +33,7 @@ defmodule AshStorage.Pipeline.Service do
   @spec for_blob(struct(), Scope.t(), Target.t() | nil) ::
           {:ok, {module(), Context.t()}} | {:error, term()}
   def for_blob(%blob_resource{} = blob, %Scope{} = scope, target \\ nil) do
-    tenant = fn -> scope.tenant || blob_tenant(blob_resource, blob) end
+    tenant = fn -> scope.tenant || Services.blob_tenant(blob_resource, blob) end
 
     with {:ok, {module, opts}} <- definition(blob_resource, blob.service_name, tenant) do
       name = declared_name(blob_resource, blob.service_name)
@@ -46,36 +46,9 @@ defmodule AshStorage.Pipeline.Service do
   def stored_name(name) when is_atom(name), do: Atom.to_string(name)
 
   # The definition of a name, for the tenant `tenant_fun` gives when the
-  # definition takes options from it. The `:mirrors` option of a definition
-  # is expanded into a Mirror.
-  defp definition(blob_resource, name, tenant_fun) do
-    with {:ok, definition} <- Services.resolve(blob_resource, name, tenant_fun) do
-      {:ok, AshStorage.Service.Mirror.expand_sugar(definition)}
-    end
-  end
-
-  # The tenant of a blob a call gives none for: the one it was read or
-  # created in, else under attribute multitenancy its tenant attribute
-  defp blob_tenant(blob_resource, blob) do
-    case blob.__metadata__ do
-      %{tenant: tenant} when not is_nil(tenant) -> tenant
-      _ -> attribute_tenant(blob_resource, blob)
-    end
-  end
-
-  defp attribute_tenant(blob_resource, blob) do
-    with :attribute <- Ash.Resource.Info.multitenancy_strategy(blob_resource),
-         attribute when not is_nil(attribute) <-
-           Ash.Resource.Info.multitenancy_attribute(blob_resource),
-         value when not is_nil(value) <- Map.get(blob, attribute) do
-      {module, function, args} =
-        Ash.Resource.Info.multitenancy_tenant_from_attribute(blob_resource)
-
-      apply(module, function, [value | args])
-    else
-      _ -> nil
-    end
-  end
+  # definition takes options from it
+  defp definition(blob_resource, name, tenant_fun),
+    do: Services.resolve(blob_resource, name, tenant_fun)
 
   # The declared atom of a name that `Services.fetch/3` has found
   defp declared_name(_blob_resource, name) when is_atom(name), do: name
