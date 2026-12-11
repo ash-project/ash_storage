@@ -22,6 +22,15 @@ defmodule AshStorage.Test.Helpers do
     %{source(data) | checksum: {:sha256, Base.encode64(:crypto.hash(:sha256, "other bytes"))}}
   end
 
+  @doc """
+  The URL `module.url/3` gives for `key`, with `options` (keyword) as its
+  `AshStorage.Service.UrlOptions`; fails the test on an error.
+  """
+  def url!(module, key, ctx, options \\ []) do
+    {:ok, url} = module.url(key, ctx, struct!(AshStorage.Service.UrlOptions, options))
+    url
+  end
+
   @doc "A path named `name` in the test's temporary directory."
   def tmp_path(name), do: Path.join(Process.get(:ash_storage_tmp_dir), name)
 

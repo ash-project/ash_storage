@@ -8,7 +8,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   """
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1, source: 2, mismatched_source: 1, read: 3]
+  import AshStorage.Test.Helpers,
+    only: [source: 1, source: 2, mismatched_source: 1, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
@@ -200,11 +201,11 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
   end
 
-  describe "url/2" do
+  describe "url/3" do
     test "generates a public URL" do
       key = "folder/my file.txt"
 
-      assert AzureBlob.url(key, ctx()) ==
+      assert url!(AzureBlob, key, ctx()) ==
                "#{@endpoint_url}/#{@container}/folder/my%20file.txt"
     end
 
@@ -212,7 +213,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       AzureBlob.upload(key, source("presigned content"), ctx())
 
-      url = AzureBlob.url(key, ctx(presigned: true))
+      url = url!(AzureBlob, key, ctx(presigned: true))
       assert url =~ "sig="
 
       assert {:ok, %{status: 200, body: "presigned content"}} = Req.get(url)
@@ -223,7 +224,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       AzureBlob.upload(key, source("expiry test"), ctx())
 
       called_from = DateTime.utc_now() |> DateTime.truncate(:second)
-      url = AzureBlob.url(key, ctx(presigned: true, expires_in: 60))
+      url = url!(AzureBlob, key, ctx(presigned: true, expires_in: 60))
       called_until = DateTime.utc_now()
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
 
@@ -232,6 +233,22 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert DateTime.compare(expiry, DateTime.add(called_from, 60, :second)) != :lt
       assert DateTime.compare(expiry, DateTime.add(called_until, 60, :second)) != :gt
       assert {:ok, %{status: 200, body: "expiry test"}} = Req.get(url)
+    end
+
+    test "a SAS URL with a disposition is answered with it and the content type" do
+      key = unique_key()
+      AzureBlob.upload(key, source("<b>not here</b>", content_type: "text/html"), ctx())
+
+      url =
+        url!(AzureBlob, key, ctx(presigned: true),
+          disposition: :attachment,
+          filename: "page.html",
+          content_type: "text/plain"
+        )
+
+      assert {:ok, %{status: 200, headers: headers}} = Req.get(url, decode_body: false)
+      assert headers["content-disposition"] == [~s(attachment; filename="page.html")]
+      assert ["text/plain" <> _] = headers["content-type"]
     end
 
     test "expires_in reaches a context resolved from the blob's row" do
@@ -263,7 +280,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       {:ok, {AzureBlob, ctx}} =
         AshStorage.Pipeline.Service.for_blob(blob, %AshStorage.Pipeline.Scope{})
 
-      url = AzureBlob.url(blob.key, ctx)
+      url = url!(AzureBlob, blob.key, ctx)
 
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
       {:ok, expires_at, _} = DateTime.from_iso8601(params["se"])

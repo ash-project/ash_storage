@@ -33,15 +33,18 @@ can only tell the type of keys with an extension. See [Serving files](serving.md
 What changed in `AshStorage.Plug.Redirect`:
 
 - It takes the same `:inline` and `:content_type_fallback` options as the other serving plugs.
-- It passes `disposition: "attachment"` to the service's `url/2` unless the key's content type is in `:inline`; for an allowed type it passes `content_type:` instead.
+- It asks the service for a download unless the key's content type is in `:inline`; for an allowed type it asks for inline rendering with that content type. It passes the decision to `url/3` as `AshStorage.Service.UrlOptions`.
 - Only `attachment` is forwarded from `?disposition=`; `?filename=` is cleaned before forwarding.
 - Only `GET` and `HEAD` are answered; anything else gets `405`. The redirect carries `nosniff`.
 
-The storage origin honours the disposition only where the service puts it into 
-the URL: Azure SAS URLs do, S3 URLs do not yet. Set `inline:` on the mount for 
-the types you want rendered. This only works for keys with a recognisable 
-extension, or through `:content_type_fallback` on a mount that holds one kind 
-of file; generated keys have no extension.
+The storage origin honours the disposition only where the service puts it into
+the URL, which a service says by granting `:url_disposition`: presigned S3 and
+Azure URLs, and signed Disk URLs. Over a service that does not, a forced
+download is answered with `403`; see "`Plug.Redirect` refuses what the service
+cannot express". Set `inline:` on the mount for the types you want rendered.
+This only works for keys with a recognisable extension, or through
+`:content_type_fallback` on a mount that holds one kind of file; generated keys
+have no extension.
 
 ## Polymorphic attachments are matched on `record_type`
 
@@ -2470,6 +2473,39 @@ def capabilities(_context), do: []
 def capabilities(_context), do: [:logical_checksum]
 ```
 
+## `Plug.Redirect` refuses what the service cannot express
+
+What changed: `AshStorage.Plug.Redirect` passes its decision to the
+service's `url/3` as `AshStorage.Service.UrlOptions`, where it wrote it into
+the service options. When it has to force a download and the service does
+not grant `:url_disposition`, it answers `403` and logs a warning, since the
+file could otherwise render at the storage origin; S3 and Azure URLs without
+`presigned: true` and Disk URLs without a `:secret` are refused this way.
+A type allowed by `:inline` is still redirected over any service. A
+service that does not grant `:url`, or returns an error, gives `502` with
+the error logged (#91); `AshStorage.Error.NotFound` gives `404`. The plug
+does not ask whether the key exists before it redirects: the storage
+origin answers `404` for a missing key, and a check would cost a request
+to the service per redirect.
+
+Who this affects: applications that mount `Plug.Redirect` over plain S3,
+Azure without presigning, or Disk without a `:secret`, for types not in
+`:inline`.
+
+What to do: set `presigned: true` on S3 or Azure, or a `:secret` on Disk;
+or serve those files through `AshStorage.Plug.Proxy`. See
+[Serving files](serving.md#redirects).
+
+```elixir
+# before: the file was served with whatever headers S3 stored on it
+config :my_app, MyApp.Storage.Blob,
+  services: [s3: {AshStorage.Service.S3, bucket: "uploads"}]
+
+# after: S3 signs the download into the URL
+config :my_app, MyApp.Storage.Blob,
+  services: [s3: {AshStorage.Service.S3, bucket: "uploads", presigned: true}]
+```
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
@@ -2631,7 +2667,7 @@ defmodule MyApp.Storage.CustomService do
   @impl true
   def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
 
-  # upload/3, stream/3, delete/2, url/2 ...
+  # upload/3, stream/3, delete/2, url/3 ...
 end
 ```
 
@@ -2708,7 +2744,7 @@ state: a map with string keys and JSON values, returned as `:state` from
 stored, and for a variant when its generation ends, under
 `ash_storage["service"]`, and does not look inside. Every later call for
 that blob gets it back as `ctx.state`: `stream/3` (`download/2` and
-`stream_download/2` before it), `head/2`, `delete/2` and `url/2`. A blob
+`stream_download/2` before it), `head/2`, `delete/2` and `url/3`. A blob
 whose service returned no state has none. `AshStorage.Service.Mirror`
 keeps its children's states under their names,
 `%{"primary" => state, "backup" => state}`, and hands each
@@ -2770,7 +2806,8 @@ functions `put_expected_md5/2` and `put_blob_metadata/2` of
 verify from the source it is given: the SHA-256 is in `source.checksum`, and
 `AshStorage.Service.Source.checksum(source, :md5)` computes the MD5. The
 filename and content type of an upload are in the source as well;
-`ctx.filename` and `ctx.content_type` remain for `url/2`. A service's
+`ctx.filename` and `ctx.content_type` remain for the URL calculations (see
+"A service gives URLs through `url/3`"). A service's
 `download/2` no longer verifies: `AshStorage.Operations.download/2` checks
 the bytes against the blob's checksum after the read, in either algorithm.
 
@@ -2825,15 +2862,17 @@ def head(key, ctx) do
 end
 ```
 
-A context built for a call of `url/2` sets the blob's filename and content
-type directly:
+A call of `url/2` (`url/3` now) passes the blob's filename and content type
+in the URL options (see "A service gives URLs through `url/3`"):
 
 ```elixir
 # before
 ctx = AshStorage.Service.Context.put_blob_metadata(ctx, filename: blob.filename)
+url = MyApp.Storage.CustomService.url(key, ctx)
 
 # after
-ctx = %{ctx | filename: blob.filename}
+options = %AshStorage.Service.UrlOptions{filename: blob.filename}
+{:ok, url} = MyApp.Storage.CustomService.url(key, ctx, options)
 ```
 
 ### A service reads through `stream/3`
@@ -2939,4 +2978,69 @@ the file with its rows.
 # after
 {:ok, chunks} = AshStorage.Operations.stream_download(blob)
 AshStorage.Operations.purge(post, :documents, blob_id: blob.id)
+```
+
+### A service gives URLs through `url/3`
+
+What changed: a service implements `url/3` in place of `url/2`. It receives
+an `AshStorage.Service.UrlOptions` and returns `{:ok, url}` or an error,
+where `url/2` returned a string and raised when it could not sign one (S3
+and Azure with `presigned: true` and no credentials). It is called only
+when the service grants the new `:url` capability; the URL calculations
+then fail with `%AshStorage.Error.Unsupported{capability: :url}`, as they
+fail with any error `url/3` returns.
+
+The options carry `disposition` (`:attachment`, `:inline` or `nil`),
+`filename` and `content_type`. A service that grants `:url_disposition`
+makes the response to its URL carry them: `Content-Disposition` with the
+filename, and for `:inline` the content type. With `disposition: nil` the
+service does what it does by default, and the filename and content type
+are hints, which Disk puts in its URL. A value in the options wins over a
+service option of the same name, and `nil` leaves that option in place.
+The URL calculations pass `disposition: nil` with the blob's filename and
+content type, so the URLs they return are the ones of before, except that
+the blob's filename now wins over a `:filename` set on a Disk service.
+
+| Service | `:url` | `:url_disposition` |
+|---|---|---|
+| `AshStorage.Service.Disk` | with a `:base_url` | with a `:secret` too |
+| `AshStorage.Service.S3` | always | with `presigned: true` |
+| `AshStorage.Service.AzureBlob` | always | with `presigned: true`, unless it uses a configured SAS token |
+| `AshStorage.Service.Mirror` | as its primary | as its primary |
+| `AshStorage.Service.Test` | always | always |
+
+S3 with `presigned: true` now signs `response-content-disposition` and
+`response-content-type` into the URL when a disposition is given. A Disk
+service without a `:base_url` returns
+`%AshStorage.Error.Invalid{reason: :missing_base_url}` where it raised.
+
+Who this affects: custom services; code that calls a service's `url/2`;
+Disk services with a `:filename` option.
+
+What to do: implement `url/3`, grant `:url`, and grant `:url_disposition`
+if the URL can carry the options:
+
+```elixir
+# before
+@impl true
+def url(key, ctx), do: MyApp.Store.public_url(key, ctx)
+```
+
+```elixir
+# after
+@impl true
+def capabilities(_ctx), do: [:logical_checksum, :url]
+
+@impl true
+def url(key, ctx, %AshStorage.Service.UrlOptions{}), do: {:ok, MyApp.Store.public_url(key, ctx)}
+```
+
+Match the result where a service's URL is asked for directly:
+
+```elixir
+# before
+url = AshStorage.Service.S3.url(blob.key, ctx)
+
+# after
+{:ok, url} = AshStorage.Service.S3.url(blob.key, ctx, %AshStorage.Service.UrlOptions{})
 ```

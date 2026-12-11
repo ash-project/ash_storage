@@ -23,7 +23,7 @@ defmodule AshStorage.Plug.ProxyTest do
     end
 
     @impl true
-    def url(key, _), do: "https://example.test/#{key}"
+    def url(key, _ctx, _options), do: {:ok, "https://example.test/#{key}"}
   end
 
   defp call(path, opts \\ []), do: request(:get, path, opts)

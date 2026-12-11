@@ -9,16 +9,26 @@ defmodule AshStorage.Plug.RedirectTest do
 
   import AshStorage.Test.SignedUrls
 
+  alias AshStorage.Service.UrlOptions
+
   defmodule CapturingService do
     @moduledoc false
-    # Reports the options `url/2` receives to the test process.
+    # Reports the URL options `url/3` receives to the test process. Grants
+    # :url_disposition unless `grants: [:url]` says otherwise.
     use AshStorage.Test.StubService
 
     @impl true
-    def url(key, ctx) do
+    def capabilities(ctx), do: Keyword.get(ctx.service_opts, :grants, [:url, :url_disposition])
+
+    @impl true
+    def url(key, ctx, options) do
       parent = Keyword.fetch!(ctx.service_opts, :test_pid)
-      send(parent, {:url_called, key, ctx.service_opts})
-      "https://example.test/#{key}"
+      send(parent, {:url_called, key, options})
+
+      case Keyword.get(ctx.service_opts, :answer) do
+        nil -> {:ok, "https://example.test/#{key}"}
+        error -> {:error, error}
+      end
     end
   end
 
@@ -41,11 +51,11 @@ defmodule AshStorage.Plug.RedirectTest do
     |> Redirect.call(plug_opts)
   end
 
-  # Returns the service options `url/2` received.
+  # Returns the URL options `url/3` received.
   defp captured_opts(path, opts \\ []) do
     call(path, Keyword.put_new(opts, :service, {CapturingService, test_pid: self()}))
-    assert_received {:url_called, _key, service_opts}
-    service_opts
+    assert_received {:url_called, _key, %UrlOptions{} = options}
+    options
   end
 
   # Returns the response-header parameters of the Azure SAS URL.
@@ -60,12 +70,12 @@ defmodule AshStorage.Plug.RedirectTest do
   end
 
   describe "redirecting" do
-    test "issues 302 with location pointing at service.url/2" do
+    test "issues 302 with location pointing at service.url/3" do
       conn = call("/photos/cat.jpg")
 
       assert conn.status == 302
 
-      assert ["https://cdn.example/storage/photos/cat.jpg"] =
+      assert ["https://cdn.example/storage/photos/cat.jpg?disposition=attachment"] =
                Plug.Conn.get_resp_header(conn, "location")
 
       assert conn.resp_body == ""
@@ -77,16 +87,90 @@ defmodule AshStorage.Plug.RedirectTest do
       assert conn.status == 307
     end
 
-    test "forwards disposition/filename query params into service opts" do
+    test "forwards disposition/filename query params into the URL options" do
       plug_opts =
         Redirect.init(service: {CapturingService, test_pid: self()})
 
       conn(:get, "/doc.pdf?disposition=attachment&filename=annual-report.pdf")
       |> Redirect.call(plug_opts)
 
-      assert_received {:url_called, "doc.pdf", opts}
-      assert opts[:disposition] == "attachment"
-      assert opts[:filename] == "annual-report.pdf"
+      assert_received {:url_called, "doc.pdf",
+                       %UrlOptions{disposition: :attachment, filename: "annual-report.pdf"}}
+    end
+
+    test "redirects for a key the service does not have: there is no existence check" do
+      conn = call("/never/stored.txt")
+
+      assert conn.status == 302
+
+      assert header(conn, "location") ==
+               "https://cdn.example/storage/never/stored.txt?disposition=attachment"
+    end
+
+    test "answers 404 when the service says the key is not found" do
+      error = %AshStorage.Error.NotFound{operation: :url, key: "gone.txt"}
+      conn = call("/gone.txt", service: {CapturingService, test_pid: self(), answer: error})
+
+      assert conn.status == 404
+      assert header(conn, "location") == nil
+    end
+
+    test "answers 502 and logs when the service cannot give a URL" do
+      service =
+        {AshStorage.Service.S3,
+         bucket: "b",
+         region: "us-east-1",
+         presigned: true,
+         access_key_id_env: "ASH_STORAGE_NO_SUCH_ENV",
+         secret_access_key_env: "ASH_STORAGE_NO_SUCH_ENV"}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn = call("/doc.pdf", service: service)
+          send(self(), {:conn, conn})
+        end)
+
+      assert_received {:conn, conn}
+      assert conn.status == 502
+      assert header(conn, "location") == nil
+      assert log =~ "missing_credentials"
+    end
+
+    test "answers 502 for a service that does not grant :url" do
+      service = {CapturingService, test_pid: self(), grants: []}
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert call("/photo.png", service: service, inline: :images).status == 502
+      end)
+
+      refute_received {:url_called, _, _}
+    end
+
+    test "refuses a forced download with 403 and a warning when the service cannot carry it" do
+      service = {CapturingService, test_pid: self(), grants: [:url]}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert call("/doc.pdf", service: service).status == 403
+        end)
+
+      assert log =~ "does not grant :url_disposition"
+      refute_received {:url_called, _, _}
+
+      # an inline decision does not need it
+      assert call("/photo.png", service: service, inline: :images).status == 302
+      assert_received {:url_called, "photo.png", %UrlOptions{disposition: :inline}}
+    end
+
+    test "unsigned Disk cannot force a download, so the redirect is refused" do
+      service = {AshStorage.Service.Disk, root: "/nowhere", base_url: "/files"}
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert call("/doc.pdf", service: service).status == 403
+      end)
+
+      assert header(call("/photo.png", service: service, inline: :images), "location") ==
+               "/files/photo.png"
     end
   end
 
@@ -98,7 +182,7 @@ defmodule AshStorage.Plug.RedirectTest do
 
       assert conn.status == 302
 
-      assert ["https://cdn.example/storage/secret.txt"] =
+      assert ["https://cdn.example/storage/secret.txt?disposition=attachment"] =
                Plug.Conn.get_resp_header(conn, "location")
     end
 
@@ -128,60 +212,52 @@ defmodule AshStorage.Plug.RedirectTest do
     test "on an unsigned mount the filename parameter does not choose the content type" do
       opts = captured_opts("/abc123?filename=evil.html", inline: ["text/html"])
 
-      refute opts[:content_type] == "text/html"
-      assert opts[:disposition] == "attachment"
+      refute opts.content_type == "text/html"
+      assert opts.disposition == :attachment
     end
 
     test "an unsigned filename parameter does not choose the content type" do
       path = signed_path("abc123", @secret) <> "&filename=evil.html"
       opts = captured_opts(path, secret: @secret, inline: ["text/html"])
 
-      refute opts[:content_type] == "text/html"
-      refute opts[:filename] == "evil.html"
-      assert opts[:disposition] == "attachment"
+      refute opts.content_type == "text/html"
+      refute opts.filename == "evil.html"
+      assert opts.disposition == :attachment
     end
 
     test "the claims reach the service" do
       path = signed_path("abc123", @secret, disposition: "attachment", filename: ~s(a"/b.png))
       opts = captured_opts(path, secret: @secret)
-      assert opts[:disposition] == "attachment"
-      assert opts[:filename] == "ab.png"
+      assert %UrlOptions{disposition: :attachment, filename: "ab.png"} = opts
 
       path = signed_path("abc123", @secret, content_type: "image/png")
       opts = captured_opts(path, secret: @secret, inline: :images)
-      assert opts[:content_type] == "image/png"
-      refute Keyword.has_key?(opts, :disposition)
+      assert %UrlOptions{disposition: :inline, content_type: "image/png"} = opts
     end
   end
 
   describe "inline policy" do
     test "asks for an attachment by default" do
-      opts = captured_opts("/photo.png")
-      assert opts[:disposition] == "attachment"
-      refute Keyword.has_key?(opts, :content_type)
+      assert %UrlOptions{disposition: :attachment, content_type: nil} =
+               captured_opts("/photo.png")
     end
 
-    test "passes the content type and no disposition for an allowed type" do
-      opts = captured_opts("/photo.png", inline: :images)
-      refute Keyword.has_key?(opts, :disposition)
-      assert opts[:content_type] == "image/png"
+    test "passes the content type and an inline disposition for an allowed type" do
+      assert %UrlOptions{disposition: :inline, content_type: "image/png"} =
+               captured_opts("/photo.png", inline: :images)
 
-      opts = captured_opts("/photo.png?disposition=attachment", inline: :images)
-      assert opts[:disposition] == "attachment"
+      assert %UrlOptions{disposition: :attachment, content_type: nil} =
+               captured_opts("/photo.png?disposition=attachment", inline: :images)
     end
 
-    test "keeps a configured disposition for allowed types and overrides it otherwise" do
-      service = {CapturingService, test_pid: self(), disposition: "attachment"}
-      opts = captured_opts("/photo.png", service: service, inline: :images)
-      assert opts[:disposition] == "attachment"
-
+    test "the decision reaches the service whatever disposition it is configured with" do
       service = {CapturingService, test_pid: self(), disposition: "inline"}
       opts = captured_opts("/page.html", service: service, inline: :images)
-      assert Keyword.get_values(opts, :disposition) == ["attachment"]
+      assert opts.disposition == :attachment
     end
 
     test "cleans the filename" do
-      assert captured_opts("/doc.pdf?filename=a%22b")[:filename] == "ab"
+      assert captured_opts("/doc.pdf?filename=a%22b").filename == "ab"
     end
 
     test "reaches presigned Azure URLs" do
@@ -190,7 +266,8 @@ defmodule AshStorage.Plug.RedirectTest do
       assert azure_params("/doc.pdf?disposition=inline%3B%20x&filename=a%22b") ==
                %{"rscd" => ~s(attachment; filename="ab")}
 
-      assert azure_params("/photo.png", inline: :images) == %{"rsct" => "image/png"}
+      assert azure_params("/photo.png", inline: :images) ==
+               %{"rscd" => "inline", "rsct" => "image/png"}
 
       assert azure_params("/doc.pdf?disposition=attachment&filename=evil.exe") ==
                %{"rscd" => ~s(attachment; filename="evil.exe")}

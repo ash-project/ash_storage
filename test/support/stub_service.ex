@@ -27,9 +27,9 @@ defmodule AshStorage.Test.StubService do
       def delete(_key, _ctx), do: :ok
 
       @impl true
-      def url(_key, _ctx), do: ""
+      def url(_key, _ctx, _options), do: {:ok, ""}
 
-      defoverridable capabilities: 1, upload: 3, stream: 3, head: 2, delete: 2, url: 2
+      defoverridable capabilities: 1, upload: 3, stream: 3, head: 2, delete: 2, url: 3
     end
   end
 end

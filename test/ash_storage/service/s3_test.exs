@@ -126,9 +126,12 @@ defmodule AshStorage.Service.S3Test do
       assert {:error, %{missing | operation: :head}} == S3.head("k", ctx)
       assert {:error, %{missing | operation: :direct_upload}} == S3.direct_upload("k", ctx)
 
-      assert_raise ArgumentError, ~r/could not generate S3 presigned URL/, fn ->
-        S3.url("k", Context.new(bucket: "test-bucket", presigned: true))
-      end
+      assert {:error, %{missing | operation: :url}} ==
+               S3.url(
+                 "k",
+                 Context.new(bucket: "test-bucket", presigned: true),
+                 %AshStorage.Service.UrlOptions{}
+               )
     end
   end
 

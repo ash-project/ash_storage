@@ -12,27 +12,26 @@ defmodule AshStorage.Service.Disk do
   default they are sent as downloads; see the plug's `:inline` option and
   [Serving files](serving.md).
 
-  Without a `:secret`, `url/2` returns `<base_url>/<key>`. When a filename is
-  known, from the `:filename` option or the context's `:filename` (the URL
-  calculations set it to the blob's filename), it is added as a `filename`
-  query parameter, which the plug uses for the download name and to guess the
-  content type.
+  Without a `:secret`, `url/3` returns `<base_url>/<key>`. When a filename is
+  known, from the `AshStorage.Service.UrlOptions` (the URL calculations give
+  the blob's filename) or else the `:filename` option, it is added as a
+  `filename` query parameter, which the plug uses for the download name and
+  to guess the content type.
 
-  With a `:secret`, `url/2` returns `<base_url>/<key>?token=…`, built by
+  With a `:secret`, `url/3` returns `<base_url>/<key>?token=…`, built by
   `AshStorage.Token.signed_url/4`. The token covers the key and, when they are
-  known, the filename, the content type (the `:content_type` option, else the
-  context's `:content_type`, which the URL calculations set to the blob's) and
-  a `:disposition` option of `"attachment"`. Mount the plug with the same
-  `:secret`.
+  known, the filename, the content type and a disposition of `:attachment`,
+  each from the URL options or else the option of the same name. Mount the
+  plug with the same `:secret`.
 
   ## Options
 
   - `:root` - (required) the root directory for file storage
-  - `:base_url` - (required for `url/2`) the base URL for serving files
+  - `:base_url` - (required for `url/3`) the base URL for serving files
   - `:secret` - the secret for signing URLs: a binary, a list of binaries
     (signs with the first, for rotation), or a zero-arity function or
     `{module, function, args}` that returns one and is called on every
-    `url/2`. When set, `url/2` returns signed URLs that
+    `url/3`. When set, `url/3` returns signed URLs that
     `AshStorage.Plug.DiskServe` verifies. See [Signed URLs](serving.md#signed-urls).
   - `:expires_in` - default expiration for signed URLs in seconds (default: 3600)
   - `:owner_only` - when `true` (the default), files are written with mode
@@ -75,6 +74,11 @@ defmodule AshStorage.Service.Disk do
   `:logical_checksum` and `:range`. Disk takes no direct uploads: no plug receives
   them, so `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
+
+  `:url` with a `:base_url`. `:url_disposition` with a `:base_url` and a
+  `:secret`: only the token can carry the disposition and the content type
+  to `AshStorage.Plug.DiskServe`. An unsigned URL carries the filename alone,
+  and the `:inline` option of the plug decides there.
   """
 
   use AshStorage.Service
@@ -86,7 +90,16 @@ defmodule AshStorage.Service.Disk do
   @directory_mode 0o700
 
   @impl true
-  def capabilities(_ctx), do: [:logical_checksum, :range]
+  def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
+    url =
+      cond do
+        is_nil(Keyword.get(opts, :base_url)) -> []
+        is_nil(Keyword.get(opts, :secret)) -> [:url]
+        true -> [:url, :url_disposition]
+      end
+
+    [:logical_checksum, :range] ++ url
+  end
 
   @impl true
   # sobelow_skip ["Traversal.FileModule"]
@@ -329,11 +342,18 @@ defmodule AshStorage.Service.Disk do
   end
 
   @impl true
-  def url(key, %AshStorage.Service.Context{} = ctx) do
+  def url(key, %AshStorage.Service.Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
     opts = ctx.service_opts
-    base_url = Keyword.fetch!(opts, :base_url)
-    plain_url = "#{base_url}/#{key}"
-    filename = present(Keyword.get(opts, :filename)) || present(ctx.filename)
+
+    case Keyword.get(opts, :base_url) do
+      nil -> {:error, error(ctx, :url, key, :missing_base_url)}
+      base_url -> {:ok, url(key, "#{base_url}/#{key}", opts, options)}
+    end
+  end
+
+  # A value of the URL options wins over the option of the same name
+  defp url(key, plain_url, opts, options) do
+    filename = present(options.filename) || present(Keyword.get(opts, :filename))
 
     case Keyword.get(opts, :secret) do
       nil ->
@@ -346,9 +366,9 @@ defmodule AshStorage.Service.Disk do
       secret ->
         AshStorage.Token.signed_url(plain_url, secret, key,
           expires_in: Keyword.get(opts, :expires_in),
-          disposition: Keyword.get(opts, :disposition),
+          disposition: options.disposition || Keyword.get(opts, :disposition),
           filename: filename,
-          content_type: present(Keyword.get(opts, :content_type)) || present(ctx.content_type)
+          content_type: present(options.content_type) || present(Keyword.get(opts, :content_type))
         )
     end
   end

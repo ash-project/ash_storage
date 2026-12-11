@@ -46,9 +46,9 @@ defmodule AshStorage.Test.StatefulService do
   end
 
   @impl true
-  def url(key, ctx) do
+  def url(key, ctx, options) do
     record(:url, key, ctx)
-    AshStorage.Service.Test.url(key, ctx)
+    AshStorage.Service.Test.url(key, ctx, options)
   end
 
   defp vanish(key, ctx) do

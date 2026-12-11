@@ -55,6 +55,16 @@ defmodule AshStorage.Service do
     option is never passed, and `AshStorage.Operations.stream_download/2`
     with `:range` returns
     `{:error, %AshStorage.Error.Unsupported{capability: :range}}`.
+  - `:url` - `c:url/3` may be called: the URL calculations and
+    `AshStorage.Plug.Redirect` hand out the service's URLs. Without it a
+    URL calculation fails with
+    `%AshStorage.Error.Unsupported{capability: :url}`, and the plug answers
+    `502`.
+  - `:url_disposition` - the response to the service's URL carries the
+    disposition, filename and content type of the
+    `AshStorage.Service.UrlOptions` it was made with. Without it
+    `AshStorage.Plug.Redirect` answers `403` when it has to force a
+    download, since the file could render in the browser.
 
   A name outside this list raises `ArgumentError` where the library reads
   the capabilities, and `AshStorage.Services.validate!/1` reports it. The
@@ -66,7 +76,7 @@ defmodule AshStorage.Service do
   `c:upload/3` can return a state for the blob: a map with string keys and
   JSON values, which the library writes on the blob's row when the blob is
   stored and does not look inside. Every later call for that blob gets it
-  back as `ctx.state`: `c:stream/3`, `c:head/2`, `c:delete/2`, `c:url/2`.
+  back as `ctx.state`: `c:stream/3`, `c:head/2`, `c:delete/2`, `c:url/3`.
   A service that wraps another one keeps the inner service's state inside
   the state it returns and hands it on, as `AshStorage.Service.Mirror` does
   for its children; `AshStorage.Services.child/2` gives the inner context.
@@ -114,7 +124,8 @@ defmodule AshStorage.Service do
           checksum: {:md5 | :sha256, String.t()} | nil,
           content_type: String.t() | nil
         }
-  @type capability :: :direct_upload | :logical_checksum | :range
+  @type capability ::
+          :direct_upload | :logical_checksum | :range | :url | :url_disposition
 
   @typedoc """
   An option of `c:stream/3`. `:range` is `{first, last}` in bytes, both
@@ -122,7 +133,7 @@ defmodule AshStorage.Service do
   """
   @type stream_option :: {:range, {non_neg_integer(), non_neg_integer() | nil}}
 
-  @capabilities [:direct_upload, :logical_checksum, :range]
+  @capabilities [:direct_upload, :logical_checksum, :range, :url, :url_disposition]
 
   @doc false
   defmacro __using__(_opts) do
@@ -204,12 +215,17 @@ defmodule AshStorage.Service do
   @callback delete(key(), Context.t()) :: :ok | {:error, AshStorage.Error.t()}
 
   @doc """
-  Generate a URL for accessing a file.
+  A URL a client can fetch the file from.
 
-  Service-specific options like `:expires_in`, `:disposition`, `:filename`,
-  and `:content_type` can be passed via the context's service_opts.
+  Needed, and called, only when `c:capabilities/1` grants `:url`. The
+  options say what the response should carry (see
+  `AshStorage.Service.UrlOptions`); a service that grants
+  `:url_disposition` makes the response carry them, and one that does not
+  ignores them. Return `{:ok, url}`, or an error: missing credentials are
+  `AshStorage.Error.Invalid`, not a raise.
   """
-  @callback url(key(), Context.t()) :: String.t()
+  @callback url(key(), Context.t(), AshStorage.Service.UrlOptions.t()) ::
+              {:ok, String.t()} | {:error, AshStorage.Error.t()}
 
   @doc """
   Generate a signed URL or form for direct client-side upload.
@@ -250,5 +266,5 @@ defmodule AshStorage.Service do
   @callback head(key(), Context.t()) ::
               {:ok, head()} | {:error, AshStorage.Error.t()}
 
-  @optional_callbacks direct_upload: 2
+  @optional_callbacks direct_upload: 2, url: 3
 end

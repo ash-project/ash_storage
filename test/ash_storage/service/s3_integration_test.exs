@@ -9,7 +9,8 @@ defmodule AshStorage.Service.S3IntegrationTest do
   """
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1, source: 2, mismatched_source: 1, read: 3]
+  import AshStorage.Test.Helpers,
+    only: [source: 1, source: 2, mismatched_source: 1, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Service.Context
   alias AshStorage.Service.S3
@@ -188,10 +189,10 @@ defmodule AshStorage.Service.S3IntegrationTest do
     end
   end
 
-  describe "url/2" do
+  describe "url/3" do
     test "generates a public URL" do
       key = unique_key()
-      url = S3.url(key, ctx())
+      url = url!(S3, key, ctx())
       assert url == "http://localhost:#{@port}/#{@bucket}/#{key}"
     end
 
@@ -199,7 +200,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       key = unique_key()
       S3.upload(key, source("presigned content"), ctx())
 
-      url = S3.url(key, ctx(presigned: true))
+      url = url!(S3, key, ctx(presigned: true))
       assert url =~ "X-Amz-Signature"
 
       # Actually fetch via the presigned URL
@@ -210,11 +211,27 @@ defmodule AshStorage.Service.S3IntegrationTest do
       key = unique_key()
       S3.upload(key, source("expiry test"), ctx())
 
-      url = S3.url(key, ctx(presigned: true, expires_in: 60))
+      url = url!(S3, key, ctx(presigned: true, expires_in: 60))
       assert url =~ "X-Amz-Signature"
       assert url =~ "X-Amz-Expires=60"
 
       assert {:ok, %{status: 200, body: "expiry test"}} = Req.get(url)
+    end
+
+    test "a presigned URL with a disposition is answered with it and the content type" do
+      key = unique_key()
+      S3.upload(key, source("<b>not here</b>", content_type: "text/html"), ctx())
+
+      url =
+        url!(S3, key, ctx(presigned: true),
+          disposition: :attachment,
+          filename: "page.html",
+          content_type: "text/plain"
+        )
+
+      assert {:ok, %{status: 200, headers: headers}} = Req.get(url, decode_body: false)
+      assert headers["content-disposition"] == [~s(attachment; filename="page.html")]
+      assert ["text/plain" <> _] = headers["content-type"]
     end
   end
 

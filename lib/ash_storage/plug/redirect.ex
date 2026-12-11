@@ -8,7 +8,10 @@ defmodule AshStorage.Plug.Redirect do
     URLs let the client fetch directly from the storage service).
 
   Compared to `AshStorage.Plug.Proxy`, this plug never reads the file from
-  the underlying service. It calls `url/2` and issues an HTTP redirect.
+  the underlying service. It calls `url/3` and issues an HTTP redirect. It
+  does not ask the service whether the key exists: a redirect for a missing
+  key leads to the `404` of the service, and a check would cost a request to
+  the service per redirect.
 
   ## Usage
 
@@ -44,14 +47,24 @@ defmodule AshStorage.Plug.Redirect do
 
   Only `GET` and `HEAD` are answered (`405` otherwise), and the redirect carries
   `X-Content-Type-Options: nosniff`. The file itself is served by the storage
-  service, so the plug can only pass its decision to the service's `url/2`:
+  service, so the plug passes its decision to the service's `url/3` as an
+  `AshStorage.Service.UrlOptions`:
 
-  - unless the content type is in `:inline`, or when a download is forced, it
-    passes `disposition: "attachment"`;
-  - for an allowed type it passes `content_type:` with that type and no
-    disposition;
-  - the filename is passed as `filename:` after removing quotes, backslashes,
-    control characters and path separators.
+  - unless the content type is in `:inline`, or when a download is forced,
+    `disposition: :attachment`;
+  - for an allowed type, `disposition: :inline` and `content_type:` with
+    that type;
+  - the filename, after removing quotes, backslashes, control characters
+    and path separators.
+
+  The service carries the decision only if it grants `:url_disposition`.
+  When the decision is `:attachment` and the service does not grant it, the
+  plug answers `403` and logs a warning: the file could otherwise render in
+  the browser. An `:inline` decision is redirected either way.
+
+  The service's answer: a URL is redirected to; `AshStorage.Error.NotFound`
+  is `404`; any other error, a service that does not grant `:url` included,
+  is `502`, with the error logged.
 
   On a signed mount the token decides whether a download is forced and gives
   the filename; the `disposition` and `filename` query parameters are ignored.
@@ -68,17 +81,18 @@ defmodule AshStorage.Plug.Redirect do
   `:inline` only takes effect for keys with an extension, or through
   `:content_type_fallback` on a mount that holds one kind of file.
 
-  Whether the final response honours this depends on the service. Azure SAS
-  URLs (`presigned: true`) carry it. A Disk URL leads to
-  `AshStorage.Plug.DiskServe`; when the Disk service signs URLs, the
-  disposition travels in the token and forces a download there, so inline
-  rendering needs `inline:` on both mounts (without a `:secret` the DiskServe
-  mount alone decides). S3 URLs, Azure URLs without presigning and
-  `AshStorage.Service.Mirror` do not carry it: the object is served with the
-  headers stored on it. See [Serving files](serving.md).
+  Which services grant `:url_disposition`: S3 and Azure with
+  `presigned: true` (Azure when it signs the URL itself, not with a
+  configured SAS token), Disk with a `:secret`, where the disposition
+  travels in the token to `AshStorage.Plug.DiskServe` (inline rendering
+  then needs `inline:` on both mounts), and a Mirror whose primary does.
+  Plain S3 and Azure URLs and unsigned Disk URLs do not. See
+  [Serving files](serving.md).
   """
 
   @behaviour Plug
+
+  require Logger
 
   alias AshStorage.Plug.ResponseMetadata
   alias AshStorage.Plug.SignedRequest
@@ -114,14 +128,8 @@ defmodule AshStorage.Plug.Redirect do
     else
       case SignedRequest.verify(conn, key, opts) do
         {:ok, access} ->
-          ctx = AshStorage.Service.Context.new(url_opts(conn, access, key, opts))
-          url = opts.service_mod.url(key, ctx)
-
-          conn
-          |> Plug.Conn.put_resp_header("location", url)
-          |> Plug.Conn.put_resp_header("cache-control", "no-store, private")
-          |> Plug.Conn.send_resp(opts.status, "")
-          |> Plug.Conn.halt()
+          ctx = AshStorage.Service.Context.new(opts.service_opts)
+          redirect(conn, key, ctx, url_options(conn, access, key, opts), opts)
 
         {:error, _reason} ->
           conn |> Plug.Conn.send_resp(403, "Forbidden") |> Plug.Conn.halt()
@@ -129,11 +137,46 @@ defmodule AshStorage.Plug.Redirect do
     end
   end
 
-  # The plug never widens: it asks for an attachment unless the type is allowed,
-  # and leaves any disposition configured on the service in place otherwise. On
-  # an unsigned mount the filename comes from the query, and the requester does
-  # not get to choose the content type with it.
-  defp url_opts(conn, access, key, opts) do
+  defp redirect(conn, key, ctx, %{disposition: :attachment} = options, opts) do
+    if AshStorage.Pipeline.Service.granted?(opts.service_mod, ctx, :url_disposition) do
+      send_url(conn, key, ctx, options, opts)
+    else
+      Logger.warning(
+        "AshStorage.Plug.Redirect refused a download: #{inspect(opts.service_mod)} does " <>
+          "not grant :url_disposition, so its URL cannot force one"
+      )
+
+      conn |> Plug.Conn.send_resp(403, "Forbidden") |> Plug.Conn.halt()
+    end
+  end
+
+  defp redirect(conn, key, ctx, options, opts), do: send_url(conn, key, ctx, options, opts)
+
+  defp send_url(conn, key, ctx, options, opts) do
+    case AshStorage.Pipeline.Service.url(opts.service_mod, key, ctx, options) do
+      {:ok, url} ->
+        conn
+        |> Plug.Conn.put_resp_header("location", url)
+        |> Plug.Conn.put_resp_header("cache-control", "no-store, private")
+        |> Plug.Conn.send_resp(opts.status, "")
+        |> Plug.Conn.halt()
+
+      {:error, %AshStorage.Error.NotFound{}} ->
+        conn |> Plug.Conn.send_resp(404, "Not Found") |> Plug.Conn.halt()
+
+      {:error, error} ->
+        Logger.error("AshStorage.Plug.Redirect could not get a URL: #{describe(error)}")
+        conn |> Plug.Conn.send_resp(502, "Bad Gateway") |> Plug.Conn.halt()
+    end
+  end
+
+  defp describe(error) when is_exception(error), do: Exception.message(error)
+  defp describe(error), do: inspect(error)
+
+  # The plug never widens: it asks for an attachment unless the type is
+  # allowed. On an unsigned mount the filename comes from the query, and the
+  # requester does not get to choose the content type with it.
+  defp url_options(conn, access, key, opts) do
     request = ResponseMetadata.request_params(conn, access)
 
     content_type =
@@ -144,14 +187,16 @@ defmodule AshStorage.Plug.Redirect do
         fallback: opts.content_type_fallback
       )
 
-    service_opts = maybe_put(opts.service_opts, :filename, request.filename)
-
     case ResponseMetadata.disposition(content_type, opts.inline, request.disposition) do
-      :attachment -> Keyword.put(service_opts, :disposition, "attachment")
-      :inline -> Keyword.put(service_opts, :content_type, content_type)
+      :attachment ->
+        %AshStorage.Service.UrlOptions{disposition: :attachment, filename: request.filename}
+
+      :inline ->
+        %AshStorage.Service.UrlOptions{
+          disposition: :inline,
+          filename: request.filename,
+          content_type: content_type
+        }
     end
   end
-
-  defp maybe_put(keyword, _key, nil), do: keyword
-  defp maybe_put(keyword, key, value), do: Keyword.put(keyword, key, value)
 end

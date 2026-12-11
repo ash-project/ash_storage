@@ -342,15 +342,26 @@ defmodule AshStorage.Service.MirrorTest do
     end
   end
 
-  test "url/2 only consults the primary" do
-    assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx(:mirror))
+  test "url/3 only consults the primary, with the URL options" do
+    assert {:ok, "http://primary.test/photo.jpg?disposition=attachment"} ==
+             Mirror.url(
+               "photo.jpg",
+               ctx(:mirror),
+               %AshStorage.Service.UrlOptions{disposition: :attachment}
+             )
+
+    # a primary that does not grant :url
+    assert {:error, %AshStorage.Error.Unsupported{capability: :url, service: :erroring_download}} =
+             Mirror.url("photo.jpg", ctx(:erroring_mirror), %AshStorage.Service.UrlOptions{})
   end
 
-  test "grants :logical_checksum and :range when every child does, and no direct upload" do
-    assert [:logical_checksum, :range] == Mirror.capabilities(ctx(:mirror))
+  test "grants :logical_checksum and :range when every child does, the primary's URL grants, and no direct upload" do
+    assert [:logical_checksum, :range, :url, :url_disposition] ==
+             Mirror.capabilities(ctx(:mirror))
+
     refute function_exported?(Mirror, :direct_upload, 2)
 
-    # a child that grants nothing
+    # a primary that grants nothing, and a mirror that grants all of them
     assert [] == Mirror.capabilities(ctx(:erroring_mirror))
   end
 

@@ -1,7 +1,8 @@
 defmodule AshStorage.Service.TestServiceTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1, read: 3]
+  import AshStorage.Test.Helpers,
+    only: [source: 1, mismatched_source: 1, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Service.Context
   alias AshStorage.Service.Test, as: TestService
@@ -101,14 +102,26 @@ defmodule AshStorage.Service.TestServiceTest do
     end
   end
 
-  describe "url/2" do
+  describe "url/3" do
     test "generates a URL with default base", %{ctx: ctx} do
-      assert TestService.url("my-key", ctx) == "http://test.local/storage/my-key"
+      assert url!(TestService, "my-key", ctx) == "http://test.local/storage/my-key"
     end
 
     test "generates a URL with custom base_url" do
       ctx = Context.new(name: @table, base_url: "http://cdn.example.com")
-      assert TestService.url("my-key", ctx) == "http://cdn.example.com/my-key"
+      assert url!(TestService, "my-key", ctx) == "http://cdn.example.com/my-key"
+    end
+
+    test "reports a disposition, the filename and the content type in the query", %{ctx: ctx} do
+      assert url!(TestService, "my-key", ctx,
+               disposition: :attachment,
+               filename: "a b.png",
+               content_type: "image/png"
+             ) ==
+               "http://test.local/storage/my-key?disposition=attachment&filename=a+b.png&content_type=image%2Fpng"
+
+      assert url!(TestService, "my-key", ctx, filename: "a.png") ==
+               "http://test.local/storage/my-key"
     end
   end
 

@@ -35,11 +35,12 @@ defmodule AshStorage.Service.Mirror do
   | `upload/3` | The primary, then each mirror in order. The first error stops it and is returned. |
   | `delete/2` | Every child, whatever the others answer; then the first error, if any. |
   | `stream/3`, `head/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
-  | `url/2` | The primary's. |
+  | `url/3` | The primary's; an error when the primary does not grant `:url`. |
 
   A Mirror grants `:logical_checksum` and `:range` each when every child
-  grants it, since a read can fall through to any of them, and no other
-  capability, so it takes no direct uploads:
+  grants it, since a read can fall through to any of them, and `:url` and
+  `:url_disposition` each when the primary grants it, since its URLs are the
+  primary's. It grants no other capability, so it takes no direct uploads:
   `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on a Mirror.
 
@@ -158,19 +159,30 @@ defmodule AshStorage.Service.Mirror do
 
   # A checksum of the bytes holds for the Mirror only if every child gives
   # back what it was given, and a range only if every child can read one: a
-  # read can fall through to any. A child that is a Mirror, which is
-  # refused, grants nothing here, so that a Mirror naming itself is not
+  # read can fall through to any. A URL is the primary's. A child that is a
+  # Mirror, which is refused, grants nothing here, so that a Mirror naming itself is not
   # asked again; nor do children not given as names, which `problems/4`
   # reports.
   @impl true
   def capabilities(%Context{service_opts: opts} = ctx) do
     with true <- names?(opts),
          {:ok, children} <- children(ctx, :capabilities) do
-      Enum.filter([:logical_checksum, :range], fn capability ->
-        Enum.all?(children, fn {module, child_ctx} ->
-          AshStorage.Pipeline.Service.granted?(module, child_ctx, capability)
+      [{primary, primary_ctx} | _] = children
+
+      every_child =
+        Enum.filter([:logical_checksum, :range], fn capability ->
+          Enum.all?(children, fn {module, child_ctx} ->
+            AshStorage.Pipeline.Service.granted?(module, child_ctx, capability)
+          end)
         end)
-      end)
+
+      # URLs are the primary's
+      primary_only =
+        Enum.filter([:url, :url_disposition], fn capability ->
+          AshStorage.Pipeline.Service.granted?(primary, primary_ctx, capability)
+        end)
+
+      every_child ++ primary_only
     else
       _ -> []
     end
@@ -243,10 +255,9 @@ defmodule AshStorage.Service.Mirror do
   end
 
   @impl true
-  def url(key, %Context{} = ctx) do
-    case children(ctx, :url) do
-      {:ok, [{module, child_ctx} | _]} -> module.url(key, child_ctx)
-      {:error, error} -> raise error
+  def url(key, %Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
+    with {:ok, [{module, child_ctx} | _]} <- children(ctx, :url) do
+      AshStorage.Pipeline.Service.url(module, key, child_ctx, options)
     end
   end
 

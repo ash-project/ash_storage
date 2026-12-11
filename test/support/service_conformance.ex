@@ -15,7 +15,7 @@ defmodule AshStorage.Test.ServiceConformance do
   # `{:skip, capability}` when the service does not grant what it needs, or
   # `{:error, description}`, and calls nothing of ExUnit.
 
-  alias AshStorage.Service.{Context, Source}
+  alias AshStorage.Service.{Context, Source, UrlOptions}
 
   @errors [
     AshStorage.Error.NotFound,
@@ -40,6 +40,7 @@ defmodule AshStorage.Test.ServiceConformance do
     missing: "a missing key is NotFound from stream/3 and head/2, and :ok from delete/2",
     delete: "delete/2 removes the file, and a second delete is :ok",
     direct_upload: "direct_upload/2 returns a URL, a method and string headers",
+    url: "url/3 returns a URL for no options and for each disposition",
     range:
       "stream/3 with :range gives the first bytes, a middle, the rest, and nothing past the end"
   ]
@@ -100,6 +101,9 @@ defmodule AshStorage.Test.ServiceConformance do
 
       :direct_upload in granted and not function_exported?(module, :direct_upload, 2) ->
         {:error, "grants :direct_upload without direct_upload/2"}
+
+      :url in granted and not function_exported?(module, :url, 3) ->
+        {:error, "grants :url without url/3"}
 
       true ->
         :ok
@@ -314,6 +318,28 @@ defmodule AshStorage.Test.ServiceConformance do
       end
     else
       {:skip, :direct_upload}
+    end
+  end
+
+  @doc false
+  def url(module, ctx) do
+    if :url in module.capabilities(ctx) do
+      all(
+        [
+          %UrlOptions{},
+          %UrlOptions{disposition: :attachment, filename: "a b.txt"},
+          %UrlOptions{disposition: :inline, filename: "a.txt", content_type: "text/plain"}
+        ],
+        fn options ->
+          case module.url("conformance/url.txt", ctx, options) |> error_check(:url) do
+            {:ok, url} when is_binary(url) and url != "" -> :ok
+            {:error, _} = error -> error
+            other -> {:error, "url/3 with #{inspect(options)} returned #{inspect(other)}"}
+          end
+        end
+      )
+    else
+      {:skip, :url}
     end
   end
 

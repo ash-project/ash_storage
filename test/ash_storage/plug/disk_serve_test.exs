@@ -1,6 +1,7 @@
 defmodule AshStorage.Plug.DiskServeTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.Helpers, only: [url!: 3, url!: 4]
   import AshStorage.Test.PlugHelpers, only: [header: 2]
 
   import Plug.Test
@@ -121,13 +122,11 @@ defmodule AshStorage.Plug.DiskServeTest do
       end
     end
 
-    test "serves a URL from Disk.url/2 with a filename" do
-      ctx =
-        AshStorage.Service.Context.new([root: @root, base_url: "", secret: @secret],
-          filename: "image.svg"
-        )
+    test "serves a URL from Disk.url/3 with a filename" do
+      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", secret: @secret)
 
-      conn = call(AshStorage.Service.Disk.url(@hex_key, ctx), secret: @secret)
+      conn =
+        call(url!(AshStorage.Service.Disk, @hex_key, ctx, filename: "image.svg"), secret: @secret)
 
       assert conn.status == 200
       assert conn.resp_body == "<svg/>"
@@ -152,7 +151,7 @@ defmodule AshStorage.Plug.DiskServeTest do
       File.write!(Path.join(@root, "flatkey"), "<script>alert(1)</script>")
       ctx = AshStorage.Service.Context.new(root: @root, base_url: "", secret: @secret)
       opts = [secret: @secret, inline: ["text/html", "image/png"]]
-      "/flatkey?" <> query = AshStorage.Service.Disk.url("flatkey", ctx)
+      "/flatkey?" <> query = url!(AshStorage.Service.Disk, "flatkey", ctx)
 
       conn = call("/flatkey/x.html?" <> query, opts)
       assert conn.status == 403
@@ -293,11 +292,12 @@ defmodule AshStorage.Plug.DiskServeTest do
   describe "keys that contain / (#73)" do
     @secret "test-secret-32bytes!!!!!!!!!!!!!!"
 
-    test "a signed URL from Disk.url/2 is served" do
+    test "a signed URL from Disk.url/3 is served" do
       root = tenant_root()
       ctx = AshStorage.Service.Context.new(root: root, base_url: "", secret: @secret)
 
-      conn = call(AshStorage.Service.Disk.url("tenant1/abc123", ctx), root: root, secret: @secret)
+      conn =
+        call(url!(AshStorage.Service.Disk, "tenant1/abc123", ctx), root: root, secret: @secret)
 
       assert conn.status == 200
       assert conn.resp_body == "hello"

@@ -1,7 +1,8 @@
 defmodule AshStorage.Calculations.BlobUrl do
   @moduledoc false
   # The URL of a blob for the URL calculations, from the service its row
-  # names. A row whose service cannot be resolved fails the calculation with
+  # names. A row whose service cannot be resolved, a service that does not
+  # grant `:url`, or an error from its `url/3` fails the calculation with
   # that error, for every record it is loaded on.
 
   alias AshStorage.Pipeline.{Scope, Target}
@@ -17,14 +18,19 @@ defmodule AshStorage.Calculations.BlobUrl do
   @doc "The URL of `blob`; inside `values/1` only."
   @spec url!(struct(), Scope.t(), Target.t() | nil) :: String.t()
   def url!(blob, %Scope{} = scope, target) do
-    case AshStorage.Pipeline.Service.for_blob(blob, scope, target) do
-      {:ok, {service_mod, ctx}} ->
-        ctx = %{ctx | content_type: blob.content_type, filename: blob.filename}
+    # the blob's filename and content type are hints: the service's default
+    # disposition stands
+    options = %AshStorage.Service.UrlOptions{
+      filename: blob.filename,
+      content_type: blob.content_type
+    }
 
-        service_mod.url(blob.key, ctx)
-
-      {:error, error} ->
-        fail!(error)
+    with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_blob(blob, scope, target),
+         ctx = %{ctx | content_type: blob.content_type, filename: blob.filename},
+         {:ok, url} <- AshStorage.Pipeline.Service.url(service_mod, blob.key, ctx, options) do
+      url
+    else
+      {:error, error} -> fail!(error)
     end
   end
 

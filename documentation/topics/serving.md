@@ -206,17 +206,33 @@ every URL it signs is rejected.
 `AshStorage.Plug.Redirect` takes the same `:inline` and 
 `:content_type_fallback` options and decides the same way; see
 [How the content type is chosen](#how-the-content-type-is-chosen). Because the
-browser then fetches the file from the storage service, the plug can only pass
-its decision to the service's `url/2`: `disposition: "attachment"` unless the
-type is allowed (or the token or, on an unsigned mount, the request asks for a
-download), and `content_type:` with the allowed type otherwise. The filename,
-from the token or from `?filename=`, is passed on after cleaning.
+browser then fetches the file from the storage service, the plug passes its
+decision to the service's `url/3` as an `AshStorage.Service.UrlOptions`:
+`disposition: :attachment` unless the type is allowed (or the token or, on an
+unsigned mount, the request asks for a download), and `disposition: :inline`
+with the allowed type as `content_type` otherwise. The filename, from the
+token or from `?filename=`, is passed on after cleaning.
 
-Whether the storage origin honours this depends on the service:
+The storage origin carries the decision only for a service that grants
+`:url_disposition`:
 
-- Azure with `presigned: true` puts both into the SAS URL (`rscd` and `rsct`), so it is enforced.
-- A Disk URL leads to `AshStorage.Plug.DiskServe`. When the Disk service signs URLs (has a `:secret`), the disposition, the filename and the allowed content type travel in the token, and a forced download holds there, so inline rendering needs `inline:` on both mounts. Without a `:secret` only the cleaned `?filename=` travels: the DiskServe mount uses it for the download name and guesses the content type from its extension, and its own `:inline` policy alone decides whether that type renders inline.
-- S3 URLs (presigned or public), Azure URLs without presigning, the Test service and `AshStorage.Service.Mirror` do not carry the policy. The object is served with the headers stored on it, so an uploaded HTML or SVG file can render at the storage origin. That origin (the bucket's host, or a CDN domain in front of it) must then not be one your application trusts; otherwise use `AshStorage.Plug.Proxy` instead.
+- S3 and Azure with `presigned: true` sign it into the URL (S3's `response-content-disposition` and `response-content-type`, Azure's `rscd` and `rsct`), so it is enforced. Azure grants it when it signs the URL itself, not when it uses a configured SAS token.
+- A Disk URL leads to `AshStorage.Plug.DiskServe`. When the Disk service signs URLs (has a `:secret`), the disposition, the filename and the allowed content type travel in the token, and a forced download holds there, so inline rendering needs `inline:` on both mounts.
+- A Mirror grants it when its primary does.
+
+When the plug has to force a download and the service does not grant
+`:url_disposition` (S3 or Azure without `presigned: true`, Disk without a
+`:secret`), it answers `403` and logs a warning: the object would be served
+with the headers stored on it, and an uploaded HTML or SVG file could
+render at the storage origin. Use `AshStorage.Plug.Proxy` for such a
+service, or allow the types on the mount with `:inline`; an allowed type is
+redirected over any service, and that origin (the bucket's host, or a CDN
+domain in front of it) must then not be one your application trusts.
+
+The plug does not ask the service whether the key exists: the storage
+origin answers `404` for a missing key. A service that returns
+`AshStorage.Error.NotFound` gives `404`; one that does not grant `:url`, or
+returns another error, gives `502`, and the error is logged.
 
 ## Serve user content from a separate origin
 

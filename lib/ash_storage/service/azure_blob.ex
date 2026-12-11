@@ -39,9 +39,9 @@ if Code.ensure_loaded?(Req) do
     - `:endpoint_url` - custom endpoint URL. Useful for Azurite, e.g.
       `"http://127.0.0.1:10000/devstoreaccount1"`
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
-    - `:presigned` - when `true`, `url/2` returns a read SAS URL. Otherwise it
+    - `:presigned` - when `true`, `url/3` returns a read SAS URL. Otherwise it
       returns the unsigned/public blob URL
-    - `:expires_in` - default SAS expiration for `url/2`, in seconds (default: `3600`)
+    - `:expires_in` - default SAS expiration for `url/3`, in seconds (default: `3600`)
     - `:direct_upload_expires_in` - SAS expiration for direct uploads, in seconds
       (default: `900`)
     - `:service_version` - Azure Storage service version for SAS generation
@@ -90,8 +90,15 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload` and `:logical_checksum`. Not `:range` yet: `stream/3`
-    reads the whole blob.
+    `:direct_upload`, `:logical_checksum` and `:url`. Not `:range` yet:
+    `stream/3` reads the whole blob.
+
+    `:url_disposition` with `presigned: true` and no configured SAS token,
+    so that the service signs each URL: the disposition, the filename and
+    the content type of the `AshStorage.Service.UrlOptions` go into the SAS
+    as `rscd` and `rsct`, which Azure returns as the response's headers. A
+    configured SAS token cannot carry them, and an unsigned URL neither.
+    Missing credentials for a SAS URL are `AshStorage.Error.Invalid`.
     """
 
     use AshStorage.Service
@@ -104,7 +111,11 @@ if Code.ensure_loaded?(Req) do
     @default_service_version "2020-12-06"
 
     @impl true
-    def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
+    def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
+      if Keyword.get(opts, :presigned, false) and resolve_sas_token(opts) == :error,
+        do: [:direct_upload, :logical_checksum, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :url]
+    end
 
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -219,25 +230,38 @@ if Code.ensure_loaded?(Req) do
     end
 
     @impl true
-    def url(key, %AshStorage.Service.Context{} = ctx) do
+    def url(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.Service.UrlOptions{} = options
+        ) do
       full_key = prefixed_key(key, ctx)
 
       if Keyword.get(ctx.service_opts, :presigned, false) do
-        case signed_blob_url(full_key, ctx,
-               permissions: "r",
-               expires_in: Keyword.get(ctx.service_opts, :expires_in, 3600),
-               response_headers: response_headers(ctx.service_opts)
-             ) do
-          {:ok, url} ->
-            url
-
-          {:error, reason} ->
-            raise ArgumentError, "could not generate Azure Blob SAS URL: #{inspect(reason)}"
-        end
+        signed_url(full_key, ctx, :url, key,
+          permissions: "r",
+          expires_in: Keyword.get(ctx.service_opts, :expires_in, 3600),
+          response_headers: response_headers(url_opts(ctx.service_opts, options))
+        )
       else
-        blob_url(full_key, ctx)
+        {:ok, blob_url(full_key, ctx)}
       end
     end
+
+    # A value of the URL options wins over the option of the same name; with
+    # no disposition they are hints, and the options stay as configured
+    defp url_opts(opts, %{disposition: nil}), do: opts
+
+    defp url_opts(opts, options) do
+      opts
+      |> Keyword.delete(:content_disposition)
+      |> Keyword.put(:disposition, options.disposition)
+      |> maybe_put_opt(:filename, options.filename)
+      |> maybe_put_opt(:content_type, options.content_type)
+    end
+
+    defp maybe_put_opt(opts, _key, nil), do: opts
+    defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
 
     @doc """
     Generate a SAS-signed PUT URL for direct client-side upload.

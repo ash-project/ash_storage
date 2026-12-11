@@ -120,7 +120,8 @@ defmodule AshStorage.MixProject do
           AshStorage.Service.Disk,
           AshStorage.Service.S3,
           AshStorage.Service.Source,
-          AshStorage.Service.Test
+          AshStorage.Service.Test,
+          AshStorage.Service.UrlOptions
         ],
         Plugs: [
           AshStorage.Plug.DiskServe,

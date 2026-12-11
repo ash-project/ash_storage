@@ -125,6 +125,18 @@ defmodule AshStorage.Pipeline.Service do
   end
 
   @doc """
+  The URL of `key` from `module.url/3`, for a service that grants `:url`;
+  for any other `AshStorage.Error.Unsupported`.
+  """
+  @spec url(module(), String.t(), Context.t(), AshStorage.Service.UrlOptions.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def url(module, key, %Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
+    with :ok <- check_grant(module, ctx, :url, :url) do
+      module.url(key, ctx, options)
+    end
+  end
+
+  @doc """
   Reads all of `key` with `module.stream/3` into a binary. An
   `AshStorage.Error` raised in the middle of the read is returned as
   `{:error, error}`.

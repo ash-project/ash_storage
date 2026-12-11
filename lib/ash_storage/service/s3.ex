@@ -42,8 +42,18 @@ if Code.ensure_loaded?(ReqS3) do
 
     ## Capabilities
 
-    `:direct_upload` and `:logical_checksum`. Not `:range` yet: `stream/3`
-    reads the whole object.
+    `:direct_upload`, `:logical_checksum` and `:url`. Not `:range` yet:
+    `stream/3` reads the whole object.
+
+    With `presigned: true`, `url/3` returns a presigned `GET` URL, valid
+    for `:expires_in` seconds, and the service grants `:url_disposition`:
+    the disposition, the filename and the content type of the
+    `AshStorage.Service.UrlOptions` go into the signed query as
+    `response-content-disposition` and `response-content-type`, which S3
+    returns as the response's headers. Without it `url/3` returns the
+    object's plain URL, which carries none of them: the object is served
+    with the headers it was stored with. Missing credentials for a
+    presigned URL are `AshStorage.Error.Invalid`.
     """
 
     use AshStorage.Service
@@ -59,7 +69,11 @@ if Code.ensure_loaded?(ReqS3) do
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
 
     @impl true
-    def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
+    def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
+      if Keyword.get(opts, :presigned, false),
+        do: [:direct_upload, :logical_checksum, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :url]
+    end
 
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -167,40 +181,63 @@ if Code.ensure_loaded?(ReqS3) do
     end
 
     @impl true
-    def url(key, %AshStorage.Service.Context{} = ctx) do
+    def url(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.Service.UrlOptions{} = options
+        ) do
       opts = ctx.service_opts
       full_key = prefixed_key(key, ctx)
 
       if Keyword.get(opts, :presigned, false) do
-        case resolve_credentials(opts) do
-          {:ok, {access_key_id, secret_access_key}} ->
-            presign_opts =
-              [
-                bucket: Keyword.fetch!(opts, :bucket),
-                key: full_key,
-                region: Keyword.get(opts, :region, "us-east-1"),
-                access_key_id: access_key_id,
-                secret_access_key: secret_access_key
-              ]
-              |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
-              |> maybe_put(:expires, Keyword.get(opts, :expires_in))
+        with {:ok, {access_key_id, secret_access_key}} <- credentials(ctx, :url, key) do
+          presign_opts =
+            [
+              bucket: Keyword.fetch!(opts, :bucket),
+              key: full_key,
+              region: Keyword.get(opts, :region, "us-east-1"),
+              access_key_id: access_key_id,
+              secret_access_key: secret_access_key
+            ]
+            |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
+            |> maybe_put(:expires, Keyword.get(opts, :expires_in))
+            |> put_response_query(options)
 
-            ReqS3.presign_url(presign_opts)
-
-          {:error, reason} ->
-            raise ArgumentError, "could not generate S3 presigned URL: #{inspect(reason)}"
+          {:ok, ReqS3.presign_url(presign_opts)}
         end
       else
         case Keyword.get(opts, :public_base_url) do
           base_url when base_url in [nil, ""] ->
             bucket = Keyword.fetch!(opts, :bucket)
             endpoint = endpoint_url(opts)
-            "#{endpoint}/#{bucket}/#{full_key}"
+            {:ok, "#{endpoint}/#{bucket}/#{full_key}"}
 
           base_url ->
-            "#{String.trim_trailing(base_url, "/")}/#{full_key}"
+            {:ok, "#{String.trim_trailing(base_url, "/")}/#{full_key}"}
         end
       end
+    end
+
+    # The response headers S3 returns for a presigned GET, in its signed
+    # query. Without a disposition the response carries the headers the
+    # object was stored with.
+    defp put_response_query(presign_opts, %{disposition: nil}), do: presign_opts
+
+    defp put_response_query(presign_opts, options) do
+      disposition =
+        AshStorage.Plug.ResponseMetadata.content_disposition(
+          options.disposition,
+          options.filename
+        )
+
+      query =
+        [{"response-content-disposition", disposition}] ++
+          if(options.content_type,
+            do: [{"response-content-type", options.content_type}],
+            else: []
+          )
+
+      Keyword.put(presign_opts, :query, query)
     end
 
     @doc """

@@ -1,7 +1,8 @@
 defmodule AshStorage.Service.DiskTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1, read: 3]
+  import AshStorage.Test.Helpers,
+    only: [source: 1, mismatched_source: 1, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Error
   alias AshStorage.Service.Context
@@ -303,55 +304,55 @@ defmodule AshStorage.Service.DiskTest do
     end
   end
 
-  describe "url/2" do
+  describe "url/3" do
     test "generates a URL with the base_url and key", %{ctx: ctx} do
-      assert Disk.url("abc/test.txt", ctx) == "http://localhost:4000/storage/abc/test.txt"
+      assert url!(Disk, "abc/test.txt", ctx) == "http://localhost:4000/storage/abc/test.txt"
     end
 
     test "omits the filename when none is known", %{ctx: ctx} do
-      assert Disk.url("abc123", ctx) == "http://localhost:4000/storage/abc123"
+      assert url!(Disk, "abc123", ctx) == "http://localhost:4000/storage/abc123"
     end
 
-    test "adds the context's filename as a query parameter", %{ctx: ctx} do
-      ctx = %{ctx | filename: "photo.svg"}
-
-      assert Disk.url("abc123", ctx) == "http://localhost:4000/storage/abc123?filename=photo.svg"
+    test "adds the URL options' filename as a query parameter", %{ctx: ctx} do
+      assert url!(Disk, "abc123", ctx, filename: "photo.svg") ==
+               "http://localhost:4000/storage/abc123?filename=photo.svg"
     end
 
     test "encodes the filename so that it round-trips", %{ctx: ctx} do
       filename = "icons/my arrow&more.svg"
-      url = Disk.url("abc123", %{ctx | filename: filename})
+      url = url!(Disk, "abc123", ctx, filename: filename)
 
       %URI{path: path, query: query} = URI.parse(url)
       assert path == "/storage/abc123"
       assert URI.decode_query(query) == %{"filename" => filename}
     end
 
-    test "the :filename option wins over the context's filename", %{root: root} do
-      ctx =
-        Context.new([root: root, base_url: "/storage", filename: "chosen.png"],
-          filename: "blob.png"
-        )
+    test "the URL options' filename wins over the :filename option, which stands without one",
+         %{root: root} do
+      ctx = Context.new(root: root, base_url: "/storage", filename: "configured.png")
 
-      assert Disk.url("abc123", ctx) == "/storage/abc123?filename=chosen.png"
+      assert url!(Disk, "abc123", ctx, filename: "blob.png") ==
+               "/storage/abc123?filename=blob.png"
+
+      assert url!(Disk, "abc123", ctx) == "/storage/abc123?filename=configured.png"
     end
 
     test "ignores :original_filename", %{root: root} do
       ctx = Context.new(root: root, base_url: "/storage", original_filename: "photo.svg")
 
-      assert Disk.url("abc123", ctx) == "/storage/abc123"
+      assert url!(Disk, "abc123", ctx) == "/storage/abc123"
     end
 
     test "a signed URL is <base>/<key>?token= with the key and the blob's metadata", %{
       root: root
     } do
-      ctx =
-        Context.new([root: root, base_url: "http://localhost:4000/storage", secret: @secret],
+      ctx = Context.new(root: root, base_url: "http://localhost:4000/storage", secret: @secret)
+
+      {url, claims} =
+        signed_claims("tenant-1/abc123", ctx,
           filename: "photo.svg",
           content_type: "image/svg+xml"
         )
-
-      {url, claims} = signed_claims("tenant-1/abc123", ctx)
 
       assert url =~ ~r{\Ahttp://localhost:4000/storage/tenant-1/abc123\?token=v1\.[^&]+\z}
 
@@ -360,32 +361,52 @@ defmodule AshStorage.Service.DiskTest do
       assert claims["e"] - claims["i"] == 3600
     end
 
-    test "service options win over the context for a signed URL", %{root: root} do
+    test "the URL options win over the service options for a signed URL; nil leaves them",
+         %{root: root} do
       ctx =
         Context.new(
-          [
-            root: root,
-            base_url: "/storage",
-            secret: @secret,
-            filename: "chosen.png",
-            content_type: "image/png",
-            disposition: "attachment",
-            expires_in: 60
-          ],
+          root: root,
+          base_url: "/storage",
+          secret: @secret,
+          filename: "configured.png",
+          content_type: "image/png",
+          expires_in: 60
+        )
+
+      {_url, claims} =
+        signed_claims("k", ctx,
+          disposition: :attachment,
           filename: "blob.svg",
           content_type: "image/svg+xml"
         )
 
-      {_url, claims} = signed_claims("k", ctx)
-
-      assert %{"f" => "chosen.png", "t" => "image/png", "d" => "attachment"} = claims
+      assert %{"f" => "blob.svg", "t" => "image/svg+xml", "d" => "attachment"} = claims
       assert claims["e"] - claims["i"] == 60
+
+      {_url, claims} = signed_claims("k", ctx)
+      assert %{"f" => "configured.png", "t" => "image/png"} = claims
+      refute Map.has_key?(claims, "d")
+    end
+
+    test "grants :url with a :base_url, and :url_disposition with a :secret too", %{root: root} do
+      assert [:logical_checksum, :range] == Disk.capabilities(Context.new(root: root))
+
+      assert [:logical_checksum, :range, :url] ==
+               Disk.capabilities(Context.new(root: root, base_url: "/s"))
+
+      assert [:logical_checksum, :range, :url, :url_disposition] ==
+               Disk.capabilities(Context.new(root: root, base_url: "/s", secret: @secret))
+    end
+
+    test "without a :base_url is Invalid", %{root: root} do
+      assert {:error, %AshStorage.Error.Invalid{operation: :url, reason: :missing_base_url}} =
+               Disk.url("k", Context.new(root: root), %AshStorage.Service.UrlOptions{})
     end
 
     test "a list secret signs with its first entry", %{root: root} do
       ctx = Context.new(root: root, base_url: "/storage", secret: [@secret, "old-secret"])
 
-      %URI{query: query} = URI.parse(Disk.url("k", ctx))
+      %URI{query: query} = URI.parse(url!(Disk, "k", ctx))
       token = URI.decode_query(query)["token"]
 
       assert {:ok, _} = AshStorage.Token.verify(token, @secret, purpose: :download)
@@ -399,7 +420,7 @@ defmodule AshStorage.Service.DiskTest do
       assert {_url, %{"s" => "k"}} = signed_claims("k", ctx)
 
       Process.put(:disk_test_secret, "rotated-secret")
-      %URI{query: query} = URI.parse(Disk.url("k", ctx))
+      %URI{query: query} = URI.parse(url!(Disk, "k", ctx))
       token = URI.decode_query(query)["token"]
       assert {:ok, _} = AshStorage.Token.verify(token, "rotated-secret", purpose: :download)
     end
@@ -407,8 +428,8 @@ defmodule AshStorage.Service.DiskTest do
 
   def secret, do: Process.get(:disk_test_secret)
 
-  defp signed_claims(key, ctx) do
-    url = Disk.url(key, ctx)
+  defp signed_claims(key, ctx, options \\ []) do
+    url = url!(Disk, key, ctx, options)
     %URI{query: query} = URI.parse(url)
     params = URI.decode_query(query)
     assert Map.keys(params) == ["token"]
