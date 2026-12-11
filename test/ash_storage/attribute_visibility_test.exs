@@ -36,7 +36,6 @@ defmodule AshStorage.AttributeVisibilityTest do
         :key,
         :checksum,
         :service_name,
-        :service_opts,
         :ash_storage,
         :state,
         :inserted_at,

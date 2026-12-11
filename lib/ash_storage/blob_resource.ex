@@ -28,7 +28,7 @@ defmodule AshStorage.BlobResource do
   - the attributes `filename` and `metadata`, public and writable;
     `content_type`, `byte_size` and `analysis`, public; and the library's bookkeeping,
     private and not writable: `key`, `checksum`, `service_name`,
-    `service_opts`, `ash_storage`, `state`, `pending_analyzers`,
+    `ash_storage`, `state`, `pending_analyzers`,
     `inserted_at`, `updated_at`, `variant_of_blob_id`,
     `variant_name`, `variant_digest` and `variant_status`;
   - the identities `:unique_key` and `:unique_variant`;
