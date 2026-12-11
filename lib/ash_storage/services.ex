@@ -28,7 +28,8 @@ defmodule AshStorage.Services do
 
   ## Resolution
 
-  `fetch/3` gives the definition of a name:
+  `fetch/3` gives the definition of a name, for the tenant given as its
+  `:tenant` option:
 
   1. The name must be one the blob resource declares, or the result is
      `AshStorage.Error.UnknownService` with the reason `:not_declared`. A
@@ -39,6 +40,8 @@ defmodule AshStorage.Services do
      the `services` section, else `AshStorage.Error.UnknownService` with the
      reason `:not_defined`. A definition in the configuration replaces the
      one in the section whole.
+  3. `:tenant_opts` is taken out of the options and applied; see "Options
+     from the tenant" below. The definition returned never holds it.
 
   The configuration is read on each call, so a value set in
   `config/runtime.exs`, or changed while the application runs, is the one
@@ -47,6 +50,62 @@ defmodule AshStorage.Services do
 
   Two names can define the same place, such as one bucket. Do not do that:
   a key is unique per name, so two blobs could then be given one file.
+
+  ## Options from the tenant
+
+  A definition's options may come in part from a function of the tenant,
+  under the reserved key `:tenant_opts`. The module is fixed:
+
+      services do
+        service :primary,
+                {AshStorage.Service.S3,
+                 region: "eu-west-1", tenant_opts: &MyApp.Storage.s3_opts/1}
+      end
+
+      # in the configuration, where a release needs a value that can be
+      # written to a file
+      config :my_app, MyApp.Storage.Blob,
+        services: [
+          primary:
+            {AshStorage.Service.S3,
+             region: "eu-west-1", tenant_opts: {MyApp.Storage, :s3_opts, []}}
+        ]
+
+      # in MyApp.Storage
+      def s3_opts(tenant), do: [bucket: "acme-\#{tenant}"]
+
+  The value is a named capture of arity 1 or `{module, function,
+  extra_args}`, called as `apply(module, function, [tenant | extra_args])`.
+  In the `services` section an anonymous function is allowed as well: the
+  resource compiles it into a named function, so it cannot use variables
+  from around it (that does not compile). In the configuration it is
+  refused, since a release cannot write it to its configuration file; use
+  the `{module, function, extra_args}` form there. The function receives
+  the tenant in the form the data layer stores, as `Ash.ToTenant.to_tenant/2`
+  gives it, and returns a keyword list, which is merged over the fixed
+  options, so it wins where both give a key. Anything else is
+  `AshStorage.Error.Invalid` with the reason `:tenant_opts`. The key is
+  removed before the service sees its options, so a service cannot be
+  given an option of that name.
+
+  The tenant is the one of the call, a change or a calculation, or a job;
+  for an existing blob without one, the tenant the blob was read in, and
+  under attribute multitenancy the blob's tenant attribute, turned back
+  with the resource's `tenant_from_attribute`. Without a tenant the result
+  is `AshStorage.Error.Invalid` with the reason `:tenant_required`, and the
+  function is not called. A blob resource without multitenancy cannot use
+  `:tenant_opts`: its rows carry no tenant, so a purge that starts from a
+  row could not reach the file again. A definition without `:tenant_opts`
+  never looks for a tenant.
+
+  The function is called each time the service is resolved and is not
+  cached, so it must be cheap, and it must not raise. It must give the same
+  answer for the same tenant for as long as files stored under the name
+  exist: nothing it returns is stored on the blob. To put new files
+  elsewhere, declare a new name. A service that needs the tenant on every
+  call can take it this way: `tenant_opts: {MyApp.Storage, :tenant, []}`
+  with `def tenant(tenant), do: [tenant: tenant]`. `validate!/1` checks the
+  form of `:tenant_opts`, not what the function answers.
 
   ## Checking at boot
 
@@ -83,25 +142,115 @@ defmodule AshStorage.Services do
   """
   @spec fetch(Ash.Resource.t(), name() | String.t(), keyword()) ::
           {:ok, definition()} | {:error, UnknownService.t() | Invalid.t()}
-  def fetch(blob_resource, name, _opts \\ []) when is_atom(name) or is_binary(name) do
-    with {:ok, declared} <- declared(blob_resource, name) do
-      case configured(blob_resource, declared.name) do
-        {:ok, definition} ->
-          checked(definition, declared.name)
+  def fetch(blob_resource, name, opts \\ []) when is_atom(name) or is_binary(name) do
+    resolve(blob_resource, name, fn -> Keyword.get(opts, :tenant) end)
+  end
 
-        :error when is_nil(declared.definition) ->
-          {:error,
-           %UnknownService{
-             blob_resource: blob_resource,
-             name: declared.name,
-             reason: :not_defined
-           }}
-
-        :error ->
-          {:ok, declared.definition}
-      end
+  @doc false
+  # As `fetch/3`, with the tenant from `tenant_fun`, which is called only
+  # for a definition with `:tenant_opts`
+  @spec resolve(Ash.Resource.t(), name() | String.t(), (-> term())) ::
+          {:ok, definition()} | {:error, UnknownService.t() | Invalid.t()}
+  def resolve(blob_resource, name, tenant_fun) do
+    with {:ok, declared} <- declared(blob_resource, name),
+         {:ok, definition} <- defined(blob_resource, declared) do
+      apply_tenant_opts(blob_resource, declared.name, definition, tenant_fun)
     end
   end
+
+  defp defined(blob_resource, declared) do
+    case configured(blob_resource, declared.name) do
+      {:ok, definition} ->
+        checked(definition, declared.name)
+
+      :error when is_nil(declared.definition) ->
+        {:error,
+         %UnknownService{
+           blob_resource: blob_resource,
+           name: declared.name,
+           reason: :not_defined
+         }}
+
+      :error ->
+        {:ok, declared.definition}
+    end
+  end
+
+  defp apply_tenant_opts(blob_resource, name, {module, opts} = definition, tenant_fun) do
+    if Keyword.has_key?(opts, :tenant_opts) do
+      {tenant_opts, fixed} = Keyword.pop(opts, :tenant_opts)
+
+      with {:ok, tenant} <- tenant(blob_resource, name, tenant_fun),
+           {:ok, from_tenant} <- call_tenant_opts(tenant_opts, tenant, name) do
+        {:ok, {module, Keyword.merge(fixed, from_tenant)}}
+      end
+    else
+      {:ok, definition}
+    end
+  end
+
+  # The tenant in the form the data layer stores; never looked for on a
+  # blob resource without multitenancy
+  defp tenant(blob_resource, name, tenant_fun) do
+    tenant =
+      if Ash.Resource.Info.multitenancy_strategy(blob_resource) do
+        case tenant_fun.() do
+          nil -> nil
+          tenant -> Ash.ToTenant.to_tenant(tenant, blob_resource)
+        end
+      end
+
+    if is_nil(tenant),
+      do: {:error, %Invalid{service: name, operation: :resolve, reason: :tenant_required}},
+      else: {:ok, tenant}
+  end
+
+  defp call_tenant_opts(tenant_opts, tenant, name) do
+    result =
+      cond do
+        tenant_opts_problem(tenant_opts) ->
+          :invalid
+
+        is_function(tenant_opts) ->
+          tenant_opts.(tenant)
+
+        true ->
+          with {module, function, args} <- tenant_opts,
+               do: apply(module, function, [tenant | args])
+      end
+
+    if is_list(result) and Keyword.keyword?(result),
+      do: {:ok, result},
+      else: {:error, %Invalid{service: name, operation: :resolve, reason: :tenant_opts}}
+  end
+
+  @doc false
+  # What is wrong with the form of a `:tenant_opts` value, or `nil`. Holds no
+  # value from it.
+  @spec tenant_opts_problem(term()) :: String.t() | nil
+  def tenant_opts_problem(tenant_opts) when is_function(tenant_opts) do
+    info = Function.info(tenant_opts)
+
+    cond do
+      info[:type] != :external ->
+        "`:tenant_opts` is an anonymous function, which a release cannot write to its " <>
+          "configuration file; give a named capture, `&MyApp.Storage.opts/1`, " <>
+          "or `{module, function, extra_args}`"
+
+      info[:arity] != 1 ->
+        "`:tenant_opts` is a function of arity #{info[:arity]}; it takes the tenant only"
+
+      true ->
+        nil
+    end
+  end
+
+  def tenant_opts_problem({module, function, args})
+      when is_atom(module) and is_atom(function) and is_list(args),
+      do: nil
+
+  def tenant_opts_problem(_tenant_opts),
+    do: "`:tenant_opts` is not a named capture of arity 1 or `{module, function, extra_args}`"
 
   @doc "As `fetch/3`, but raises the error."
   @spec fetch!(Ash.Resource.t(), name() | String.t(), keyword()) :: definition()
@@ -121,11 +270,14 @@ defmodule AshStorage.Services do
   - a key of the configuration's `services` that the blob resource does not
     declare;
   - a definition that is not a `{module, options}` tuple with a keyword
-    list, or whose module cannot be loaded.
+    list, or whose module cannot be loaded;
+  - `:tenant_opts` that is not a named capture of arity 1 or `{module,
+    function, extra_args}`, whose function is not exported, or on a blob
+    resource without multitenancy.
 
   The message names the blob resources, the services and the modules, and
   holds no option value. It returns `:ok` when there is no problem. It calls
-  no service and opens no connection.
+  no service and no `:tenant_opts` function, and opens no connection.
   """
   @spec validate!(Ash.Resource.t() | [Ash.Resource.t()]) :: :ok
   def validate!(blob_resources) do
@@ -185,6 +337,9 @@ defmodule AshStorage.Services do
           "#{inspect(blob_resource)}: #{inspect(name)} names #{inspect(module)}, which cannot be loaded"
         ]
 
+      Keyword.has_key?(opts, :tenant_opts) ->
+        tenant_opts_problems(blob_resource, name, Keyword.get(opts, :tenant_opts))
+
       true ->
         []
     end
@@ -193,6 +348,35 @@ defmodule AshStorage.Services do
   defp definition_problems(blob_resource, name, _definition) do
     ["#{inspect(blob_resource)}: #{inspect(name)} is not defined as a `{module, options}` tuple"]
   end
+
+  defp tenant_opts_problems(blob_resource, name, tenant_opts) do
+    where = "#{inspect(blob_resource)}: #{inspect(name)}"
+
+    cond do
+      is_nil(Ash.Resource.Info.multitenancy_strategy(blob_resource)) ->
+        [
+          "#{where} takes options from the tenant, and the blob resource has no " <>
+            "multitenancy, so its rows carry no tenant"
+        ]
+
+      problem = tenant_opts_problem(tenant_opts) ->
+        ["#{where}: " <> problem]
+
+      not exported?(tenant_opts) ->
+        ["#{where}: the function of `:tenant_opts` is not exported"]
+
+      true ->
+        []
+    end
+  end
+
+  defp exported?(fun) when is_function(fun) do
+    info = Function.info(fun)
+    Code.ensure_loaded?(info[:module]) and function_exported?(info[:module], info[:name], 1)
+  end
+
+  defp exported?({module, function, args}),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, length(args) + 1)
 
   # The configuration's services as a list of pairs, and what is wrong with
   # its shape

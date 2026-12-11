@@ -30,6 +30,16 @@ defmodule AshStorage.Calculations.BlobUrl do
     end
   end
 
+  @doc """
+  Whether `error` says that a blob's service cannot be resolved: a name
+  the blob resource does not declare, or a definition that cannot be
+  applied, such as one that needs a tenant the call does not have.
+  """
+  @spec unresolvable?(term()) :: boolean()
+  def unresolvable?(%AshStorage.Error.UnknownService{}), do: true
+  def unresolvable?(%AshStorage.Error.Invalid{operation: :resolve}), do: true
+  def unresolvable?(_error), do: false
+
   @doc "Fails the calculation with `error`; inside `values/1` only."
   @spec fail!(term()) :: no_return()
   def fail!(error), do: throw({__MODULE__, error})

@@ -64,8 +64,7 @@ defmodule AshStorage.Calculations.VariantUrls do
     # the calculation
     case AshStorage.VariantGenerator.generate(source_blob, variant_def, target, scope, :read) do
       {:ok, variant_blob} -> variant_blob
-      {:error, %AshStorage.Error.UnknownService{} = error} -> BlobUrl.fail!(error)
-      {:error, _} -> nil
+      {:error, error} -> if BlobUrl.unresolvable?(error), do: BlobUrl.fail!(error)
     end
   end
 end

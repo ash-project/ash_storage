@@ -10,6 +10,9 @@ defmodule AshStorage.Test.StorageResources do
   #   * `:domain` - default `AshStorage.Test.OpenDomain`
   #   * `:multitenancy` - `nil`, `:context` (ETS only), or `:attribute` (on
   #     `:org_id`)
+  #   * `:global?` - `true` makes the attribute multitenancy of both
+  #     resources `global?`, so they can be read without a tenant (default
+  #     `false`)
   #   * `:policies` - `nil`; `:actor` for `authorize_if actor_present()`;
   #     `:deny`, where the rows allow nothing but the library's calls; or
   #     `:through_host`, which is `:deny` plus reads through the host record
@@ -70,6 +73,7 @@ defmodule AshStorage.Test.StorageResources do
     data_layer = Keyword.get(opts, :data_layer, :ets)
     domain = Keyword.get(opts, :domain, AshStorage.Test.OpenDomain)
     multitenancy = Keyword.get(opts, :multitenancy)
+    global? = Keyword.get(opts, :global?, false)
     policies = Keyword.get(opts, :policies)
     attachment_policies = Keyword.get(opts, :attachment_policies, policies)
     host = opts |> Keyword.get(:host) |> Macro.expand(__CALLER__)
@@ -103,7 +107,7 @@ defmodule AshStorage.Test.StorageResources do
               primary_read_warning?: unquote(is_nil(primary_read))
 
             unquote(storage(data_layer, blob_table))
-            unquote(tenancy(multitenancy))
+            unquote(tenancy(multitenancy, global?))
             unquote(blob_policies(policies, blob, attachment, oban))
 
             blob do
@@ -146,7 +150,7 @@ defmodule AshStorage.Test.StorageResources do
               primary_read_warning?: unquote(is_nil(primary_read))
 
             unquote(storage(data_layer, attachment_table))
-            unquote(tenancy(multitenancy))
+            unquote(tenancy(multitenancy, global?))
             unquote(attachment_policies(attachment_policies, host, attachments))
 
             attachment do
@@ -337,6 +341,19 @@ defmodule AshStorage.Test.StorageResources do
       end
     end
   end
+
+  @doc false
+  def tenancy(:attribute, true) do
+    quote do
+      multitenancy do
+        strategy :attribute
+        attribute :org_id
+        global? true
+      end
+    end
+  end
+
+  def tenancy(multitenancy, _global?), do: tenancy(multitenancy)
 
   @doc false
   def org_id(multitenancy, data_layer \\ :ets)

@@ -30,7 +30,12 @@ defmodule AshStorage.ServiceDefinition do
       doc: """
       The service, as `{module, options}`. Without it, the blob resource's
       configuration under its `otp_app` defines the service; a definition
-      there replaces this one.
+      there replaces this one. The options may hold `:tenant_opts`, a
+      function of the tenant whose result is merged over them: a named
+      capture of arity 1, an anonymous function (allowed here, not in the
+      configuration; it becomes a function of the resource, so it cannot use
+      variables from around it), or `{module, function, extra_args}`; see
+      `AshStorage.Services`.
       """
     ]
   ]
@@ -45,9 +50,18 @@ defmodule AshStorage.ServiceDefinition do
   @spec validate_definition(term()) ::
           {:ok, AshStorage.Services.definition()} | {:error, String.t()}
   def validate_definition({module, opts} = definition) when is_atom(module) and is_list(opts) do
-    if Keyword.keyword?(opts),
-      do: {:ok, definition},
-      else: {:error, "expected the options of #{inspect(module)} to be a keyword list"}
+    cond do
+      not Keyword.keyword?(opts) ->
+        {:error, "expected the options of #{inspect(module)} to be a keyword list"}
+
+      problem =
+          Keyword.has_key?(opts, :tenant_opts) &&
+            AshStorage.Services.tenant_opts_problem(Keyword.get(opts, :tenant_opts)) ->
+        {:error, problem}
+
+      true ->
+        {:ok, definition}
+    end
   end
 
   def validate_definition(_definition),
