@@ -35,7 +35,8 @@ defmodule AshStorage.OperationsDownloadTest do
       blob = attach!()
       TestService.upload(blob.key, source("tampered"), AshStorage.Service.Context.new([]))
 
-      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :md5}} =
+      assert {:error,
+              %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :sha256}} =
                Operations.download(blob)
     end
 
@@ -127,7 +128,8 @@ defmodule AshStorage.OperationsDownloadTest do
       blob = attach!()
       TestService.upload(blob.key, source("tampered"), Context.new([]))
 
-      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :md5}} =
+      assert {:error,
+              %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :sha256}} =
                Operations.download(blob)
 
       assert {:ok, enum} = Operations.stream_download(blob)

@@ -109,6 +109,188 @@ defmodule AshStorage.ChecksumTest do
     end
   end
 
+  describe "a new blob" do
+    test "has the SHA-256 the library computed, and a download is verified against it" do
+      post = Ash.create!(Post, %{title: "p"})
+
+      {:ok, %{blob: blob}} =
+        Operations.attach(post, :cover_image, @data,
+          filename: "h.txt",
+          content_type: "text/plain"
+        )
+
+      assert blob.checksum == "sha256:" <> @sha256
+      assert Operations.download(blob) == {:ok, @data}
+
+      tamper(blob)
+
+      assert {:error, %AshStorage.Error.ChecksumMismatch{algorithm: :sha256, expected: @sha256}} =
+               Operations.download(blob)
+    end
+
+    test "that adopts a stored blob confirms it without a checksum to compare" do
+      post = Ash.create!(Post, %{title: "p"})
+      {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, @data, filename: "h.txt")
+
+      # the service reports an MD5, which a SHA-256 cannot be compared with
+      assert {:ok, _} =
+               Ash.create!(Post, %{title: "q"})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, Post, :cover_image)
+               })
+               |> Ash.update()
+    end
+  end
+
+  # A service that takes direct uploads and does not grant
+  # `:logical_checksum`, telling the test process what each upload got
+  defmodule NoChecksumService do
+    @moduledoc false
+    use AshStorage.Test.DelegatingService
+
+    @impl true
+    def capabilities(_ctx), do: [:direct_upload]
+
+    @impl true
+    def upload(key, source, ctx) do
+      send(self(), {:uploaded, key, source.checksum})
+      AshStorage.Service.Test.upload(key, source, ctx)
+    end
+  end
+
+  defmodule NoChecksumStorage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      host: AshStorage.ChecksumTest.NoChecksumPost,
+      services: [
+        plain: {AshStorage.ChecksumTest.NoChecksumService, []},
+        checked: {AshStorage.Service.Test, []},
+        mirrored: {AshStorage.Service.Mirror, primary: :checked, mirrors: [:plain]}
+      ]
+  end
+
+  defmodule NoChecksumPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage]
+
+    ets do
+      private? true
+    end
+
+    storage do
+      service(:plain)
+      blob_resource(AshStorage.ChecksumTest.NoChecksumStorage.Blob)
+      attachment_resource(AshStorage.ChecksumTest.NoChecksumStorage.Attachment)
+
+      has_one_attached :doc do
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
+      end
+
+      has_one_attached(:mirrored_doc, service: :mirrored)
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    actions do
+      defaults [:read, :destroy, create: []]
+
+      update :set_doc_blob do
+        require_atomic? false
+        argument :doc_blob_id, :string, allow_nil?: true
+
+        change attach_blob(:doc, argument: :doc_blob_id)
+      end
+    end
+  end
+
+  describe "a service that does not grant :logical_checksum" do
+    alias AshStorage.ChecksumTest.{NoChecksumPost, NoChecksumStorage}
+
+    defp read_blob(blob),
+      do: Ash.get!(NoChecksumStorage.Blob, blob.id, action: :read_blobs, authorize?: false)
+
+    test "gets the SHA-256 in the source, and the row and the variant's hold none" do
+      post = Ash.create!(NoChecksumPost, %{})
+
+      {:ok, %{blob: blob}} =
+        Operations.attach(post, :doc, @data, filename: "h.txt", content_type: "text/plain")
+
+      key = blob.key
+      assert_received {:uploaded, ^key, {:sha256, @sha256}}
+      assert read_blob(blob).checksum == nil
+
+      [variant] = Ash.load!(read_blob(blob), :variants, authorize?: false).variants
+      variant_key = variant.key
+      assert_received {:uploaded, ^variant_key, {:sha256, _}}
+      assert variant.checksum == nil
+    end
+
+    test "has its downloads not verified by the library" do
+      post = Ash.create!(NoChecksumPost, %{})
+      {:ok, %{blob: blob}} = Operations.attach(post, :doc, @data, filename: "h.txt")
+
+      tamper(blob)
+
+      assert Operations.download(read_blob(blob)) == {:ok, "tampered"}
+    end
+
+    test "checks a direct upload's declared checksum at confirmation, and keeps none" do
+      {:ok, upload} =
+        Operations.prepare_direct_upload(NoChecksumPost, :doc,
+          filename: "h.txt",
+          checksum: "md5:" <> @md5
+        )
+
+      blob = prepared_blob!(upload, NoChecksumStorage.Blob)
+      {:ok, _} = Store.upload(blob.key, source("tampered"), Context.new([]))
+
+      attach = fn blob ->
+        NoChecksumPost
+        |> Ash.create!(%{})
+        |> Ash.Changeset.for_update(:set_doc_blob, %{
+          doc_blob_id: signed_id(blob, NoChecksumPost, :doc)
+        })
+        |> Ash.update()
+      end
+
+      assert {:error, error} = attach.(blob)
+      assert Exception.message(error) =~ "checksum"
+
+      {:ok, _} = Store.upload(blob.key, source(@data), Context.new([]))
+      assert {:ok, _} = attach.(blob)
+      assert read_blob(blob).checksum == nil
+    end
+
+    test "fills in none from the service at confirmation" do
+      {:ok, upload} = Operations.prepare_direct_upload(NoChecksumPost, :doc, filename: "h.txt")
+      blob = prepared_blob!(upload, NoChecksumStorage.Blob)
+      {:ok, _} = Store.upload(blob.key, source(@data), Context.new([]))
+
+      assert {:ok, _} =
+               NoChecksumPost
+               |> Ash.create!(%{})
+               |> Ash.Changeset.for_update(:set_doc_blob, %{
+                 doc_blob_id: signed_id(blob, NoChecksumPost, :doc)
+               })
+               |> Ash.update()
+
+      assert read_blob(blob).state == :stored
+      assert read_blob(blob).checksum == nil
+    end
+
+    test "as a child of a Mirror, takes the grant from the Mirror" do
+      post = Ash.create!(NoChecksumPost, %{})
+      {:ok, %{blob: blob}} = Operations.attach(post, :mirrored_doc, @data, filename: "h.txt")
+
+      assert read_blob(blob).checksum == nil
+    end
+  end
+
   describe "a row written before the tag" do
     test "is confirmed by the attach that adopts it" do
       blob = stored_blob(@md5, :pending)
@@ -175,7 +357,7 @@ defmodule AshStorage.ChecksumTest do
                AshStorage.VariantGenerator.generate(stored_blob(@md5), variant_def, target, scope)
 
       assert {:ok, "HELLO WORLD"} = Store.download(variant.key, [])
-      assert "md5:" <> _ = variant.checksum
+      assert "sha256:" <> _ = variant.checksum
 
       tampered = stored_blob(@md5)
       tamper(tampered)

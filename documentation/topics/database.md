@@ -36,7 +36,9 @@ be accepted by actions you declare. Private attributes are on the records your
 code loads but nowhere else: not in API layers, filters from outside, or the
 input of any action. Expose one with a calculation if you need to, such as
 `calculate :stored_checksum, :string, expr(checksum), public?: true`. `byte_size` is
-`NULL` until a direct upload is confirmed. `checksum` is `"md5:<base64>"`; a
+`NULL` until a direct upload is confirmed. `checksum` is `"sha256:<base64>"`
+for a file the library uploads, `"md5:<base64>"` for a direct upload, and
+`NULL` for a blob of a service that does not grant `:logical_checksum`; a
 value without a tag, written before the tag, is an MD5. See
 [Checksum verification](checksum-verification.md).
 

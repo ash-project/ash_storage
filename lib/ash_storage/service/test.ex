@@ -28,6 +28,7 @@ defmodule AshStorage.Service.Test do
 
   `:direct_upload`: `direct_upload/2` returns a URL under `:base_url`, which
   nothing receives; a test puts the bytes in with `upload/3`.
+  `:logical_checksum`.
   """
 
   use AshStorage.Service
@@ -74,7 +75,7 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def capabilities(_ctx), do: [:direct_upload]
+  def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do

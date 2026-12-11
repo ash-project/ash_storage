@@ -1,22 +1,37 @@
 # Checksum verification
 
-AshStorage verifies file integrity using base64-encoded MD5 checksums. The
-strategy differs by upload path and storage service. This page is the
-single source of truth for what is verified, when, and what's still planned.
+AshStorage verifies file integrity with a checksum stored on each blob, and
+an upload on its way into a service with an MD5. The strategy differs by
+upload path and storage service. This page is the single source of truth
+for what is verified, when, and what's still planned.
 
-A blob's `checksum` names its algorithm: `"md5:<base64>"`. A value without a
-tag, written before the tag existed, is read as an MD5. A `"sha256:<base64>"`
-value is read too, and checked after a download. The library computes MD5
-only. A value with any other tag cannot be read: a download of that
-blob fails with `{:error, {:invalid_checksum, :unknown_algorithm, value}}` rather than skip the
-check.
+A blob's `checksum` names its algorithm: `"sha256:<base64>"` or
+`"md5:<base64>"`. For a file the library uploads, it is the SHA-256 the
+library computes from the bytes it was given. A direct upload's is the MD5
+the client declared or the service reported. A value without a tag,
+written before the tag existed, is read as an MD5, and rows written before
+keep their MD5. A value with any other tag cannot be read: a download of
+that blob fails with `{:error, {:invalid_checksum, :unknown_algorithm,
+value}}` rather than skip the check.
+
+### Services that do not grant `:logical_checksum`
+
+The library stores a checksum only for a service that grants the
+`:logical_checksum` capability; the bundled services do, and a Mirror does
+when every child does. For any other service the blob's row holds no
+checksum: not after an upload, not after the confirmation of a direct
+upload, which still checks a declared checksum against the service, and
+not for the blob's variants. Its downloads are not verified by the
+library. The source the service's `upload/3` gets carries the SHA-256
+either way.
 
 ## Today's guarantees
 
 ### Server-side uploads (`Operations.attach`, file arguments, variants)
 
-The library computes the body's MD5 locally, sets it on the service context
-as `:expected_md5`, and the service sends it as `Content-MD5` on PUT. If the
+The library computes the body's SHA-256, which it stores on the row, and
+its MD5, which it sets on the service context as `:expected_md5`; the
+service sends that as `Content-MD5` on PUT. If the
 service-side hash disagrees, S3 returns `400 BadDigest` and Azure returns
 `400 Md5Mismatch`. The upload aborts and no blob row is created.
 
@@ -42,7 +57,9 @@ auto-confirm step before linking:
    downloading the body.
 2. Compares the service-reported MD5 against `blob.checksum`. A SHA-256 on
    a pending row, which `prepare_direct_upload/3` no longer writes, cannot be
-   compared with it and fails with `:checksum_unverifiable`.
+   compared with it and fails with `:checksum_unverifiable`. A blob the
+   library stored, whose SHA-256 was computed from the bytes it uploaded, is
+   adopted by another record without that comparison.
 3. If `blob.checksum` was empty, populates it from the service value, as
    `"md5:<base64>"`, so future downloads can verify.
 4. On mismatch, fails with `AshStorage.Error.ChecksumMismatch`. No

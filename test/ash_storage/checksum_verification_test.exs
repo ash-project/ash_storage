@@ -45,7 +45,7 @@ defmodule AshStorage.ChecksumVerificationTest do
                  content_type: "text/plain"
                )
 
-      assert blob.checksum == stored_md5("hello world")
+      assert blob.checksum == stored_sha256("hello world")
       assert {:ok, "hello world"} = AshStorage.Service.Test.download(blob.key, [])
     end
   end
@@ -66,7 +66,7 @@ defmodule AshStorage.ChecksumVerificationTest do
       post = Ash.load!(post, cover_image: :blob)
       blob = post.cover_image.blob
 
-      assert blob.checksum == stored_md5("from disk")
+      assert blob.checksum == stored_sha256("from disk")
       assert {:ok, "from disk"} = AshStorage.Service.Test.download(blob.key, [])
     end
   end
@@ -233,7 +233,7 @@ defmodule AshStorage.ChecksumVerificationTest do
       variant = Enum.find(blob.variants, &(&1.variant_name == "eager_uppercase"))
 
       assert variant
-      assert variant.checksum == stored_md5("HELLO WORLD")
+      assert variant.checksum == stored_sha256("HELLO WORLD")
       assert {:ok, "HELLO WORLD"} = AshStorage.Service.Test.download(variant.key, [])
     end
   end
@@ -242,4 +242,6 @@ defmodule AshStorage.ChecksumVerificationTest do
 
   # how the blob stores it: tagged with its algorithm
   defp stored_md5(data), do: "md5:" <> encoded_md5(data)
+
+  defp stored_sha256(data), do: "sha256:" <> Base.encode64(:crypto.hash(:sha256, data))
 end

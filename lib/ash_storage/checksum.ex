@@ -3,8 +3,10 @@ defmodule AshStorage.Checksum do
   # A blob's `checksum` is its algorithm and its base64 value, written as
   # `"<algorithm>:<base64>"`, from a closed set of algorithms: `md5` and
   # `sha256`. A value without a tag was written before the tag existed and is
-  # an MD5. The library computes and stores MD5 only; a SHA-256 can be read
-  # and is verified after a download.
+  # an MD5. The library stores the SHA-256 of a file it uploads, when the
+  # service grants `:logical_checksum`; an MD5 comes from rows written before
+  # and from the confirmation of a direct upload. Both are verified after a
+  # download.
 
   alias AshStorage.Service.Context
 

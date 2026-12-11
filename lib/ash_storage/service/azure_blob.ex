@@ -93,7 +93,7 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload`.
+    `:direct_upload` and `:logical_checksum`.
     """
 
     use AshStorage.Service
@@ -106,7 +106,7 @@ if Code.ensure_loaded?(Req) do
     @default_service_version "2020-12-06"
 
     @impl true
-    def capabilities(_ctx), do: [:direct_upload]
+    def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
 
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do

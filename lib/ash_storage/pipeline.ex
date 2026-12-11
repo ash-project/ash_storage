@@ -66,6 +66,7 @@ defmodule AshStorage.Pipeline do
           {:ok, struct(), :stored} | {:error, term()} | {:error, term(), struct()}
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
     with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
+         checksum = if(logical_checksum?(service_mod, ctx), do: source.checksum),
          {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
          :ok <- check_key_free(target, key, scope),
          # The row comes first, so that an object in the service always has
@@ -78,7 +79,7 @@ defmodule AshStorage.Pipeline do
                filename: source.filename,
                content_type: source.content_type,
                byte_size: source.byte_size,
-               checksum: source.checksum,
+               checksum: checksum,
                service_name: AshStorage.Pipeline.Service.stored_name(target.service),
                metadata: source.metadata
              },
@@ -94,7 +95,7 @@ defmodule AshStorage.Pipeline do
     # object (the S3 service sends the content type as `Content-Type`)
     ctx =
       ctx
-      |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
+      |> Context.put_expected_md5(source.md5)
       |> Context.put_blob_metadata(content_type: source.content_type, filename: source.filename)
 
     service_source = Source.to_service(source)
@@ -236,17 +237,32 @@ defmodule AshStorage.Pipeline do
     end
   end
 
+  # A declared checksum is checked whether or not the service grants
+  # `:logical_checksum`; without the grant none is kept on the row
   defp check_upload(blob, service_mod, ctx) do
-    with {:ok, info} <- service_mod.head(blob.key, ctx) do
-      compare_checksum(blob, service_md5(info), ctx)
+    with {:ok, info} <- service_mod.head(blob.key, ctx),
+         {:ok, changes} <- compare_checksum(blob, service_md5(info), ctx) do
+      cond do
+        logical_checksum?(service_mod, ctx) -> {:ok, changes}
+        is_nil(blob.checksum) -> {:ok, Map.delete(changes, :checksum)}
+        true -> {:ok, Map.put(changes, :checksum, nil)}
+      end
     end
   end
 
+  @doc false
+  # Whether the blob's row keeps a checksum of the bytes for this service
+  @spec logical_checksum?(module(), Context.t()) :: boolean()
+  def logical_checksum?(service_mod, ctx),
+    do: AshStorage.Pipeline.Service.granted?(service_mod, ctx, :logical_checksum)
+
   # The service reports an MD5. A declared MD5 must match it; a declared
   # SHA-256 cannot be compared with it, so it is unverifiable; none is filled
-  # in from the service.
+  # in from the service. The SHA-256 of a blob the library stored was
+  # computed from the bytes it uploaded, which the service checked then.
   defp compare_checksum(blob, service_md5, ctx) do
     case AshStorage.Checksum.parse(blob.checksum) do
+      {:ok, {:sha256, _}} when blob.state == :stored -> {:ok, %{}}
       {:ok, nil} when is_nil(service_md5) -> {:ok, %{}}
       {:ok, nil} -> {:ok, %{checksum: AshStorage.Checksum.tag(:md5, service_md5)}}
       {:ok, {:md5, ^service_md5}} -> {:ok, %{}}

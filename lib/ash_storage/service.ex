@@ -43,6 +43,14 @@ defmodule AshStorage.Service do
     on the service. Without it that call returns
     `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
     before any blob is created.
+  - `:logical_checksum` - the library stores the SHA-256 of the bytes it
+    uploads as the blob's checksum, and verifies a download against it.
+    Without it the blob's row holds no checksum: not after an upload, not
+    after the confirmation of a direct upload, not for the blob's variants,
+    and its downloads are not verified by the library. The source a
+    service's `c:upload/3` gets carries the SHA-256 either way. A service
+    that changes the bytes it stores, such as one that encrypts them, grants
+    it only if it gives back the bytes it was given.
 
   A name outside this list raises `ArgumentError` where the library reads
   the capabilities, and `AshStorage.Services.validate!/1` reports it. The
@@ -95,9 +103,9 @@ defmodule AshStorage.Service do
   alias AshStorage.Service.Context
 
   @type key :: String.t()
-  @type capability :: :direct_upload
+  @type capability :: :direct_upload | :logical_checksum
 
-  @capabilities [:direct_upload]
+  @capabilities [:direct_upload, :logical_checksum]
 
   @doc false
   defmacro __using__(_opts) do

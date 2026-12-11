@@ -341,8 +341,8 @@ defmodule AshStorage.Service.MirrorTest do
     assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx(:mirror))
   end
 
-  test "grants no capability, so a direct upload on a Mirror is refused" do
-    assert [] == Mirror.capabilities(ctx(:mirror))
+  test "grants :logical_checksum when every child does, and no direct upload" do
+    assert [:logical_checksum] == Mirror.capabilities(ctx(:mirror))
     refute function_exported?(Mirror, :direct_upload, 2)
   end
 

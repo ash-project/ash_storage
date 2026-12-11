@@ -37,7 +37,8 @@ defmodule AshStorage.Service.Mirror do
   | `download/2`, `stream_download/2`, `head/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
   | `url/2` | The primary's. |
 
-  A Mirror grants no capability, so it takes no direct uploads:
+  A Mirror grants `:logical_checksum` when every child grants it, and no
+  other capability, so it takes no direct uploads:
   `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on a Mirror.
 
@@ -154,8 +155,28 @@ defmodule AshStorage.Service.Mirror do
     end
   end
 
+  # A checksum of the bytes holds for the Mirror only if every child gives
+  # back what it was given. A child that is a Mirror, which is refused,
+  # grants nothing here, so that a Mirror naming itself is not asked again;
+  # nor do children not given as names, which `problems/4` reports.
   @impl true
-  def capabilities(_ctx), do: []
+  def capabilities(%Context{service_opts: opts} = ctx) do
+    with true <- names?(opts),
+         {:ok, children} <- children(ctx, :capabilities) do
+      if Enum.all?(children, fn {module, child_ctx} ->
+           AshStorage.Pipeline.Service.granted?(module, child_ctx, :logical_checksum)
+         end),
+         do: [:logical_checksum],
+         else: []
+    else
+      _ -> []
+    end
+  end
+
+  defp names?(opts) do
+    mirrors = Keyword.get(opts, :mirrors, [])
+    is_atom(Keyword.get(opts, :primary)) and is_list(mirrors) and Enum.all?(mirrors, &is_atom/1)
+  end
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %Context{} = ctx) do

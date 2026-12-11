@@ -45,7 +45,7 @@ if Code.ensure_loaded?(ReqS3) do
 
     ## Capabilities
 
-    `:direct_upload`.
+    `:direct_upload` and `:logical_checksum`.
     """
 
     use AshStorage.Service
@@ -61,7 +61,7 @@ if Code.ensure_loaded?(ReqS3) do
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
 
     @impl true
-    def capabilities(_ctx), do: [:direct_upload]
+    def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
 
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do

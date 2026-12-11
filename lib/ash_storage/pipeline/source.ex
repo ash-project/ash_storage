@@ -9,12 +9,17 @@ defmodule AshStorage.Pipeline.Source do
   #     `:path` string would be taken for the bytes.
   #   * binary             - the bytes themselves, not a path.
   #   * iodata             - flattened into a binary.
+  #
+  # `checksum` is the blob's checksum, the SHA-256 in its stored form;
+  # `sha256` and `md5` are the base64 digests. The MD5 is what the services
+  # still check an upload against.
 
   defstruct [
     :data,
     :byte_size,
     :checksum,
     :sha256,
+    :md5,
     :filename,
     :content_type,
     :path,
@@ -26,6 +31,7 @@ defmodule AshStorage.Pipeline.Source do
           byte_size: non_neg_integer(),
           checksum: String.t(),
           sha256: String.t(),
+          md5: String.t(),
           filename: String.t(),
           content_type: String.t(),
           metadata: map(),
@@ -41,15 +47,18 @@ defmodule AshStorage.Pipeline.Source do
   file.
   """
   @spec new(term(), keyword()) :: t()
+  # sobelow_skip ["Crypto.WeakHash"]
   def new(io, opts \\ []) do
     data = read(io)
     {filename, content_type} = name_and_type(io)
+    sha256 = Base.encode64(:crypto.hash(:sha256, data))
 
     %__MODULE__{
       data: data,
       byte_size: byte_size(data),
-      checksum: AshStorage.Checksum.compute(:md5, data),
-      sha256: Base.encode64(:crypto.hash(:sha256, data)),
+      checksum: AshStorage.Checksum.tag(:sha256, sha256),
+      sha256: sha256,
+      md5: Base.encode64(:crypto.hash(:md5, data)),
       filename: opts[:filename] || filename,
       content_type: opts[:content_type] || content_type,
       metadata: opts[:metadata] || %{},

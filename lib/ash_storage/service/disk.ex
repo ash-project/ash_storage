@@ -67,8 +67,8 @@ defmodule AshStorage.Service.Disk do
 
   ## Capabilities
 
-  None. Disk takes no direct uploads: no plug receives them, so
-  `AshStorage.Operations.prepare_direct_upload/3` returns
+  `:logical_checksum`. Disk takes no direct uploads: no plug receives
+  them, so `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
   """
 
@@ -81,7 +81,7 @@ defmodule AshStorage.Service.Disk do
   @directory_mode 0o700
 
   @impl true
-  def capabilities(_ctx), do: []
+  def capabilities(_ctx), do: [:logical_checksum]
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do

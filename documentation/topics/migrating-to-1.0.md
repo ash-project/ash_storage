@@ -1828,9 +1828,10 @@ This affects code that reads a blob's `checksum`.
 
 What changed: a blob's `checksum` is stored as `"<algorithm>:<base64>"`:
 `"md5:<base64>"` for what the library computes, or `"sha256:<base64>"` when a
-service's upload returns one. The algorithm the library computes has not
-changed: it is still an MD5. The tag is there so that a stronger
-algorithm can be added later without guessing what an existing value is.
+service's upload returns one. The algorithm the library computed did not
+change with the tag; a later change makes it a SHA-256, see "New blobs
+carry a SHA-256 checksum". The tag is there so that a stronger algorithm
+can be added without guessing what an existing value is.
 
 - A value without a tag, as every row written before has, is read as an MD5
   and verified as before. Existing rows need no migration.
@@ -2430,6 +2431,44 @@ section and by `AshStorage.Services.validate!/1` for one in the
 configuration, since nothing would copy the files: move the copies to a
 Mirror as above.
 
+## New blobs carry a SHA-256 checksum
+
+What changed: the checksum the library stores for a file it uploads, from
+an attach, a file argument or a variant, is the SHA-256 of the bytes it was
+given, `"sha256:<base64>"`, instead of the MD5. A download is verified
+against it after the bytes arrive. The MD5 is still computed and sent to
+the service with the upload, which checks it in transit.
+
+| | Before | After |
+|---|---|---|
+| a file the library uploads | `"md5:<base64>"` | `"sha256:<base64>"` |
+| a direct upload | the declared MD5, else the service's | unchanged |
+| rows written before | verified with their MD5 | unchanged |
+
+A service stores a checksum on its blobs only if it grants the new
+`:logical_checksum` capability. The bundled services grant it, and a Mirror
+grants it when every child does. For a service that does not, the blob's
+row holds no checksum: not after an upload, not after the confirmation of
+a direct upload (a declared checksum is still checked against the service
+there), and not for the blob's variants; its downloads are not verified by
+the library.
+
+Who this affects: code that reads `blob.checksum` and expects an MD5, for
+example to compare it with a client's value; custom services, which store
+no checksum on their blobs until they grant `:logical_checksum`.
+
+What to do: read the tag before comparing, and compare a `sha256:` value
+with a SHA-256. Existing rows are left as they are. In a custom service
+that stores the bytes it is given, grant the capability:
+
+```elixir
+# before
+def capabilities(_context), do: []
+
+# after
+def capabilities(_context), do: [:logical_checksum]
+```
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
@@ -2531,7 +2570,7 @@ optional callback a default without breaking it. The callbacks
 `exists?/2`, `upload_many/2` and `delete_many/2` are removed: the library
 never called the last two, and `head/2` answers what `exists?/2` did.
 
-The only capability so far is `:direct_upload`: a service that grants it
+One capability is `:direct_upload`: a service that grants it
 takes `AshStorage.Operations.prepare_direct_upload/3`, which calls its
 `direct_upload/2`. Without it that call returns
 `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
@@ -2544,7 +2583,8 @@ outside the known capabilities raises `ArgumentError` naming the module,
 and `AshStorage.Services.validate!/1` reports it, as it reports a module
 without `capabilities/1` or `head/2`, one whose `capabilities/1` does not
 return a list, and one that grants `:direct_upload` without
-`direct_upload/2`.
+`direct_upload/2`. The other is `:logical_checksum`; see "New blobs carry a
+SHA-256 checksum".
 
 A direct upload is confirmed with `head/2` before it is attached. A service
 without `head/2` used to skip that check; every service has it now.
@@ -2577,7 +2617,7 @@ defmodule MyApp.Storage.CustomService do
   use AshStorage.Service
 
   @impl true
-  def capabilities(_ctx), do: [:direct_upload]
+  def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
 
   @impl true
   def head(key, ctx) do
