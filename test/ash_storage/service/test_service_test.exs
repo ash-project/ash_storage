@@ -125,16 +125,27 @@ defmodule AshStorage.Service.TestServiceTest do
     end
   end
 
-  describe "direct_upload/2" do
+  describe "direct_upload/3" do
     test "generates upload URL and headers", %{ctx: ctx} do
-      assert {:ok, %{url: url, headers: headers}} = TestService.direct_upload("my-key", ctx)
+      assert {:ok,
+              %AshStorage.DirectUpload.Target{
+                url: url,
+                method: :put,
+                headers: headers,
+                expires_at: nil,
+                checksum_algorithm: nil
+              }} = TestService.direct_upload("my-key", ctx, %AshStorage.DirectUpload.Request{})
+
       assert url == "http://test.local/storage/direct/my-key"
       assert headers["content-type"] == "application/octet-stream"
     end
 
     test "uses provided content_type" do
       ctx = Context.new(name: @table, content_type: "image/png")
-      assert {:ok, %{headers: headers}} = TestService.direct_upload("my-key", ctx)
+
+      assert {:ok, %{headers: headers}} =
+               TestService.direct_upload("my-key", ctx, %AshStorage.DirectUpload.Request{})
+
       assert headers["content-type"] == "image/png"
     end
   end

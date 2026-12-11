@@ -2086,8 +2086,9 @@ What to do: hand the struct, or the fields you need, to the client; it
 encodes to JSON as it is. Where server code needs the blob row, verify the
 signed blob id with `AshStorage.Token.verify/3`, the blob resource's
 `signing_secret` and `purpose: :attach_blob`, and read the blob whose key is
-in the `b` claim. Read `:fields` as a map. A service of your own can return
-`:expires_at`, a `DateTime`, for the struct to carry.
+in the `b` claim. Read `:fields` as a map. A service of your own sets
+`:expires_at` in the target it returns, for the struct to carry (see "A
+direct upload takes a request and returns a target").
 
 ## Services are declared on the blob resource and named on the host
 
@@ -2651,7 +2652,8 @@ never called the last two, and `head/2` answers what `exists?/2` did.
 
 One capability is `:direct_upload`: a service that grants it
 takes `AshStorage.Operations.prepare_direct_upload/3`, which calls its
-`direct_upload/2`. Without it that call returns
+`direct_upload/3` (see "A direct upload takes a request and returns a
+target"). Without it that call returns
 `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
 before any blob is created. `AshStorage.Service.S3`,
 `AshStorage.Service.AzureBlob` and `AshStorage.Service.Test` grant it.
@@ -2662,8 +2664,9 @@ outside the known capabilities raises `ArgumentError` naming the module,
 and `AshStorage.Services.validate!/1` reports it, as it reports a module
 without `capabilities/1` or `head/2`, one whose `capabilities/1` does not
 return a list, and one that grants `:direct_upload` without
-`direct_upload/2`. The other is `:logical_checksum`; see "New blobs carry a
-SHA-256 checksum".
+`direct_upload/3`. The other capabilities are listed under "Capabilities"
+in `AshStorage.Service`; `:logical_checksum` is described in "New blobs
+carry a SHA-256 checksum".
 
 A direct upload is confirmed with `head/2` before it is attached. A service
 without `head/2` used to skip that check; every service has it now.
@@ -2707,7 +2710,9 @@ defmodule MyApp.Storage.CustomService do
   end
 
   @impl true
-  def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
+  def direct_upload(key, ctx, %AshStorage.DirectUpload.Request{}) do
+    {:ok, %AshStorage.DirectUpload.Target{url: MyApp.Store.signed_put(key, ctx), method: :put}}
+  end
 
   # upload/3, stream/3, delete/2, url/3 ...
 end
@@ -3086,3 +3091,49 @@ url = AshStorage.Service.S3.url(blob.key, ctx)
 # after
 {:ok, url} = AshStorage.Service.S3.url(blob.key, ctx, %AshStorage.Service.UrlOptions{})
 ```
+
+### A direct upload takes a request and returns a target
+
+What changed: a service implements `direct_upload/3` instead of
+`direct_upload/2`. It receives an `AshStorage.DirectUpload.Request` with
+what the client declared to `AshStorage.Operations.prepare_direct_upload/3`
+(the filename, and the content type, size and checksum when given; `nil`
+when not) and returns `{:ok, %AshStorage.DirectUpload.Target{}}` instead of
+a map. The target's `:headers` and `:fields` are maps of strings, and its
+`:checksum_algorithm` names the algorithm in which the service verifies
+the declared checksum, `nil` when it verifies none. Any other result fails
+`prepare_direct_upload/3` with `{:error, %ArgumentError{}}` and removes the
+blob row it made. S3 and Azure now report `:expires_at`: a day after
+signing for an S3 `PUT`, an hour for an S3 `POST` form, and the expiry of
+the SAS for Azure.
+
+Who this affects: custom services that grant `:direct_upload`, and code
+that calls `direct_upload/2` of a bundled service.
+
+What to do: add the request argument and return a target.
+
+```elixir
+# before
+@impl true
+def direct_upload(key, ctx) do
+  {:ok, %{url: signed_url(key, ctx), method: :put, headers: [{"x-upload", "1"}]}}
+end
+
+# after
+@impl true
+def direct_upload(key, ctx, %AshStorage.DirectUpload.Request{} = request) do
+  {:ok,
+   %AshStorage.DirectUpload.Target{
+     url: signed_url(key, ctx),
+     method: :put,
+     headers: %{"x-upload" => "1"},
+     expires_at: DateTime.add(DateTime.utc_now(), 900),
+     checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+   }}
+end
+```
+
+Set `:checksum_algorithm` when the service can confirm the declared
+checksum in that algorithm, as S3 and Azure do for an MD5: the attach
+confirms the upload with `head/2`.
+See [Direct uploads](direct-uploads.md#step-1-prepare-the-upload).

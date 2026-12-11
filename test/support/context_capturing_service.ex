@@ -1,7 +1,7 @@
 defmodule AshStorage.Test.ContextCapturingService do
   @moduledoc false
   # Records the `Context` it was called with on each `upload/3`, `stream/3`,
-  # `direct_upload/2` and `url/3`, keyed by `key`, in the calling process's
+  # `direct_upload/3` and `url/3`, keyed by `key`, in the calling process's
   # dictionary, and the source of each `upload/3` and the URL options of each
   # `url/3`, and delegates to
   # `AshStorage.Service.Test`. Shows what a real service would see, for upload
@@ -30,9 +30,9 @@ defmodule AshStorage.Test.ContextCapturingService do
   end
 
   @impl true
-  def direct_upload(key, ctx) do
+  def direct_upload(key, ctx, request) do
     Process.put({__MODULE__, :direct_upload, key}, ctx)
-    AshStorage.Service.Test.direct_upload(key, ctx)
+    AshStorage.Service.Test.direct_upload(key, ctx, request)
   end
 
   def captured_context(key), do: Process.get({__MODULE__, key})

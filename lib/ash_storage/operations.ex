@@ -176,10 +176,20 @@ defmodule AshStorage.Operations do
                # of the library's calls; the caller authorizes beforehand
                Scope.to_opts(scope)
              ) do
-        case service_mod.direct_upload(key, ctx) do
-          {:ok, upload_info} ->
+        # the row holds a checksum that parses, so this is what it records
+        {:ok, declared} = AshStorage.Checksum.parse(blob.checksum)
+
+        request = %AshStorage.DirectUpload.Request{
+          content_type: Keyword.get(arg_opts, :content_type),
+          filename: filename,
+          byte_size: Keyword.get(arg_opts, :byte_size),
+          checksum: declared
+        }
+
+        case AshStorage.Pipeline.Service.direct_upload(service_mod, key, ctx, request) do
+          {:ok, upload_target} ->
             {:ok, signed_id, expires_at} = SignedId.sign(blob, target, scope, plan)
-            {:ok, AshStorage.DirectUpload.new(upload_info, signed_id, expires_at)}
+            {:ok, AshStorage.DirectUpload.new(upload_target, signed_id, expires_at)}
 
           # nothing will be uploaded for the row
           {:error, _} = error ->

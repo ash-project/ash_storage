@@ -334,8 +334,8 @@ defmodule AshStorage.Services do
   - a module that does not export `capabilities/1` or `head/2`, whose
     `capabilities/1` does not return a list, that grants a capability
     outside those `AshStorage.Service` lists, or grants `:direct_upload`
-    without `direct_upload/2` or `:url` without `url/3`; the capabilities are read once, with the
-    options the definition fixes;
+    without `direct_upload/3` or `:url` without `url/3`; the capabilities
+    are read once, with the options the definition fixes;
   - `:tenant_opts` that is not a named capture of arity 1 or `{module,
     function, extra_args}`, whose function is not exported, or on a blob
     resource without multitenancy;
@@ -519,7 +519,7 @@ defmodule AshStorage.Services do
       end
 
     missing =
-      for {capability, function, arity} <- [{:direct_upload, :direct_upload, 2}, {:url, :url, 3}],
+      for {capability, function, arity} <- [{:direct_upload, :direct_upload, 3}, {:url, :url, 3}],
           capability in granted,
           not function_exported?(module, function, arity),
           do: "#{where}, which grants #{inspect(capability)} without #{function}/#{arity}"

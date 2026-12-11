@@ -359,7 +359,7 @@ defmodule AshStorage.Service.MirrorTest do
     assert [:logical_checksum, :range, :serve_by_key, :url, :url_disposition] ==
              Mirror.capabilities(ctx(:mirror))
 
-    refute function_exported?(Mirror, :direct_upload, 2)
+    refute function_exported?(Mirror, :direct_upload, 3)
 
     # a primary that grants nothing, and a mirror that grants all of them
     assert [] == Mirror.capabilities(ctx(:erroring_mirror))

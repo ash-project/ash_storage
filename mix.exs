@@ -98,7 +98,9 @@ defmodule AshStorage.MixProject do
         AshStorage: [
           AshStorage,
           AshStorage.Operations,
-          AshStorage.DirectUpload
+          AshStorage.DirectUpload,
+          AshStorage.DirectUpload.Request,
+          AshStorage.DirectUpload.Target
         ],
         "DSL Extensions": [
           AshStorage,

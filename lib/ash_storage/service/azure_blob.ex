@@ -264,13 +264,21 @@ if Code.ensure_loaded?(Req) do
     defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
 
     @doc """
-    Generate a SAS-signed PUT URL for direct client-side upload.
+    A SAS-signed `PUT` URL for a direct client-side upload.
 
     Azure Blob Storage direct uploads require the `x-ms-blob-type: BlockBlob`
-    header. The returned map includes this header.
+    header, which the target's headers include, with `content-type` when the
+    service has a `:content_type` option. The target expires when the SAS
+    does. A declared MD5 is verified when the upload is attached, against
+    the blob's `Content-MD5`: the target's `:checksum_algorithm` is then
+    `:md5`.
     """
     @impl true
-    def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
+    def direct_upload(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.DirectUpload.Request{} = request
+        ) do
       full_key = prefixed_key(key, ctx)
 
       with {:ok, url} <-
@@ -282,7 +290,14 @@ if Code.ensure_loaded?(Req) do
           %{"x-ms-blob-type" => "BlockBlob"}
           |> maybe_put("content-type", Keyword.get(ctx.service_opts, :content_type))
 
-        {:ok, %{url: url, method: :put, headers: headers}}
+        {:ok,
+         %AshStorage.DirectUpload.Target{
+           url: url,
+           method: :put,
+           headers: headers,
+           expires_at: sas_expiry(url),
+           checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+         }}
       end
     end
 
@@ -303,6 +318,17 @@ if Code.ensure_loaded?(Req) do
              expected: expected,
              actual: actual
            }}
+      end
+    end
+
+    # The `se` of a SAS URL, or `nil` when it has none that reads as a time
+    defp sas_expiry(url) do
+      with %URI{query: query} when is_binary(query) <- URI.parse(url),
+           %{"se" => se} <- URI.decode_query(query),
+           {:ok, expires_at, _offset} <- DateTime.from_iso8601(se) do
+        expires_at
+      else
+        _ -> nil
       end
     end
 

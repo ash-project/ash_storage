@@ -26,7 +26,7 @@ defmodule AshStorage.Service.Test do
 
   ## Capabilities
 
-  `:direct_upload`: `direct_upload/2` returns a URL under `:base_url`, which
+  `:direct_upload`: `direct_upload/3` returns a URL under `:base_url`, which
   nothing receives; a test puts the bytes in with `upload/3`.
   `:logical_checksum`, `:range` and `:serve_by_key`. `:url` and
   `:url_disposition`: `url/3`
@@ -191,11 +191,15 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
+  def direct_upload(
+        key,
+        %AshStorage.Service.Context{} = ctx,
+        %AshStorage.DirectUpload.Request{}
+      ) do
     base_url = Keyword.get(ctx.service_opts, :base_url, "http://test.local/storage")
 
     {:ok,
-     %{
+     %AshStorage.DirectUpload.Target{
        url: "#{base_url}/direct/#{key}",
        method: :put,
        headers: %{

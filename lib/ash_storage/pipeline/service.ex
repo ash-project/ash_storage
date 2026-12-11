@@ -137,6 +137,33 @@ defmodule AshStorage.Pipeline.Service do
   end
 
   @doc """
+  The target of a direct upload of `key` from `module.direct_upload/3`. A
+  result other than `{:ok, %AshStorage.DirectUpload.Target{}}` or
+  `{:error, error}` is `{:error, %ArgumentError{}}` naming the module, and
+  not the result, which can hold a signed URL.
+  """
+  @spec direct_upload(module(), String.t(), Context.t(), AshStorage.DirectUpload.Request.t()) ::
+          {:ok, AshStorage.DirectUpload.Target.t()} | {:error, term()}
+  def direct_upload(module, key, %Context{} = ctx, %AshStorage.DirectUpload.Request{} = request) do
+    case module.direct_upload(key, ctx, request) do
+      {:ok, %AshStorage.DirectUpload.Target{url: url, method: method}} = ok
+      when is_binary(url) and method in [:put, :post] ->
+        ok
+
+      {:error, _} = error ->
+        error
+
+      _other ->
+        {:error,
+         ArgumentError.exception(
+           "#{inspect(module)}.direct_upload/3 must return " <>
+             "{:ok, %AshStorage.DirectUpload.Target{}} with a URL and a method of :put " <>
+             "or :post, or {:error, error}"
+         )}
+    end
+  end
+
+  @doc """
   Reads all of `key` with `module.stream/3` into a binary. An
   `AshStorage.Error` raised in the middle of the read is returned as
   `{:error, error}`.

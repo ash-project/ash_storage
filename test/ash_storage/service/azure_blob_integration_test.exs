@@ -352,12 +352,16 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
   end
 
-  describe "direct_upload/2" do
+  describe "direct_upload/3" do
     test "generates a presigned PUT URL that accepts a browser-style upload" do
       key = unique_key()
 
       assert {:ok, %{url: upload_url, method: :put, headers: headers}} =
-               AzureBlob.direct_upload(key, ctx(content_type: "text/plain"))
+               AzureBlob.direct_upload(
+                 key,
+                 ctx(content_type: "text/plain"),
+                 %AshStorage.DirectUpload.Request{}
+               )
 
       assert headers["x-ms-blob-type"] == "BlockBlob"
       assert headers["content-type"] == "text/plain"

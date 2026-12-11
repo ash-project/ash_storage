@@ -43,7 +43,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     end
 
     @impl true
-    def direct_upload(_key, _ctx), do: {:error, :not_signed}
+    def direct_upload(_key, _ctx, _request), do: {:error, :not_signed}
   end
 
   # A variant that tells the test process whether a transaction is open

@@ -52,20 +52,17 @@ defmodule AshStorage.DirectUpload do
         }
 
   @doc false
-  # Builds the struct from the map a service's `direct_upload/2` returned
-  @spec new(map(), String.t(), DateTime.t()) :: t()
-  def new(upload_info, signed_blob_id, signed_blob_id_expires_at) do
+  # Builds the struct from the target a service's `direct_upload/3` returned
+  @spec new(AshStorage.DirectUpload.Target.t(), String.t(), DateTime.t()) :: t()
+  def new(%AshStorage.DirectUpload.Target{} = target, signed_blob_id, signed_blob_id_expires_at) do
     %__MODULE__{
       signed_blob_id: signed_blob_id,
       signed_blob_id_expires_at: signed_blob_id_expires_at,
-      url: Map.fetch!(upload_info, :url),
-      method: Map.get(upload_info, :method) || :put,
-      headers: to_map(Map.get(upload_info, :headers)),
-      fields: to_map(Map.get(upload_info, :fields)),
-      expires_at: Map.get(upload_info, :expires_at)
+      url: target.url,
+      method: target.method,
+      headers: target.headers,
+      fields: target.fields,
+      expires_at: target.expires_at
     }
   end
-
-  defp to_map(nil), do: %{}
-  defp to_map(pairs), do: Map.new(pairs)
 end

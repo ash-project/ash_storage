@@ -80,7 +80,7 @@ Use at least 32 random bytes, for example from
 `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`. A list of secrets
 signs with the first and verifies with all of them, for rotating the secret.
 
-Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/2` includes that header in the returned upload info.
+Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns.
 
 Azure terminology note: Azure SAS URLs can be handed to clients for a specific blob,
 so they cover AshStorage's single-blob read and direct `Put Blob` upload flows. They
@@ -154,13 +154,20 @@ The result is an `AshStorage.DirectUpload`, with:
   service requires them
 - `:fields` — a map of the form fields of an S3 presigned POST; empty for a PUT
 - `:expires_at` — when the signed URL stops accepting the upload, or `nil`
-  when the service does not report it
+  when the service does not report it; S3 and Azure report it, except for a
+  configured Azure SAS token without an expiry
 
 The two expiries are apart: the file has to reach storage before
 `:expires_at`, and the attach has to happen before
 `:signed_blob_id_expires_at`. Everything in the struct is meant for the
 client, and it encodes to JSON as it is. It does not hold the blob record,
 which is created but not yet attached to anything.
+
+`prepare_direct_upload/3` asks the service for the target with an
+`AshStorage.DirectUpload.Request`, which holds what the client declared:
+the filename, and the content type, size and checksum when they are given.
+The service answers with an `AshStorage.DirectUpload.Target`, whose fields
+the result copies.
 
 When the service refuses to sign the upload, `prepare_direct_upload/3` returns
 its error and removes the blob record again.
@@ -450,7 +457,7 @@ end
 
 The client flow:
 
-1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"signed_blob_id": "...", "signed_blob_id_expires_at": "...", "url": "https://...", "method": "put", "headers": {}, "fields": {}, "expires_at": null}` (`expires_at` is `null` for the built-in services, which do not report it)
+1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"signed_blob_id": "...", "signed_blob_id_expires_at": "...", "url": "https://...", "method": "put", "headers": {}, "fields": {}, "expires_at": "..."}` (`expires_at` is when the signed URL stops accepting the upload, `null` when the service does not report it)
 2. `PUT` the file directly to the signed storage URL with any returned headers
 3. `POST /posts` with `{"title": "My Post", "cover_image_signed_id": "..."}` — creates the post with the image attached
 

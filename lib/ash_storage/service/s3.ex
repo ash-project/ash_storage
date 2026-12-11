@@ -241,13 +241,14 @@ if Code.ensure_loaded?(ReqS3) do
     end
 
     @doc """
-    Generate a presigned URL or form for direct client-side upload.
+    A presigned URL or form for a direct client-side upload.
 
-    By default, generates a presigned PUT URL (`:method` option defaults to `:put`).
-    Set `method: :post` in service_opts to use presigned POST forms instead.
-
-    For `:put`, returns `%{url: presigned_url, method: :put}`.
-    For `:post`, returns `%{url: form_url, method: :post, fields: [...]}`.
+    By default a presigned `PUT` URL, valid for a day. Set
+    `direct_upload_method: :post` in the service options for a presigned
+    `POST` form, valid for an hour, with the `:content_type` and `:max_size`
+    options as its conditions. A declared MD5 is verified when the upload is
+    attached, against the object's ETag: the target's `:checksum_algorithm`
+    is then `:md5`.
 
     Note: this currently returns no `:headers`. If you add request headers that
     SigV4 signs (any `x-amz-*` header, e.g. SSE or `x-amz-meta-*`), they must be
@@ -255,10 +256,16 @@ if Code.ensure_loaded?(ReqS3) do
     mismatch.
     """
     @impl true
-    def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
+    def direct_upload(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.DirectUpload.Request{} = request
+        ) do
       opts = ctx.service_opts
       full_key = prefixed_key(key, ctx)
       method = Keyword.get(opts, :direct_upload_method, :put)
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+      algorithm = if match?({:md5, _}, request.checksum), do: :md5
 
       with {:ok, {access_key_id, secret_access_key}} <-
              credentials(ctx, :direct_upload, key) do
@@ -268,23 +275,43 @@ if Code.ensure_loaded?(ReqS3) do
             key: full_key,
             region: Keyword.get(opts, :region, "us-east-1"),
             access_key_id: access_key_id,
-            secret_access_key: secret_access_key
+            secret_access_key: secret_access_key,
+            datetime: now
           ]
           |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
 
         case method do
           :put ->
-            url = ReqS3.presign_url(Keyword.put(presign_base, :method, :put))
-            {:ok, %{url: url, method: :put}}
+            expires = 86_400
+            url = ReqS3.presign_url(presign_base ++ [method: :put, expires: expires])
+
+            {:ok,
+             %AshStorage.DirectUpload.Target{
+               url: url,
+               method: :put,
+               expires_at: DateTime.add(now, expires),
+               checksum_algorithm: algorithm
+             }}
 
           :post ->
+            expires = 3600
+
             presign_opts =
               presign_base
               |> maybe_put(:content_type, Keyword.get(opts, :content_type))
               |> maybe_put(:max_size, Keyword.get(opts, :max_size))
+              |> Keyword.put(:expires_in, expires * 1000)
 
             form = ReqS3.presign_form(presign_opts)
-            {:ok, %{url: form.url, method: :post, fields: form.fields}}
+
+            {:ok,
+             %AshStorage.DirectUpload.Target{
+               url: form.url,
+               method: :post,
+               fields: Map.new(form.fields),
+               expires_at: DateTime.add(now, expires),
+               checksum_algorithm: algorithm
+             }}
         end
       end
     end

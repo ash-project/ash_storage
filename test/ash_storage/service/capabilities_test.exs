@@ -155,7 +155,7 @@ defmodule AshStorage.Service.CapabilitiesTest do
              ":unknown names #{inspect(GrantsUnknown)}, whose capabilities/1 grants :teleport"
 
     assert error.message =~
-             ":without names #{inspect(GrantsWithoutCallback)}, which grants :direct_upload without direct_upload/2"
+             ":without names #{inspect(GrantsWithoutCallback)}, which grants :direct_upload without direct_upload/3"
 
     assert error.message =~ ":no_url names #{inspect(NoUrl)}, which grants :url without url/3"
 

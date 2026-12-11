@@ -28,21 +28,31 @@ defmodule AshStorage.DirectUploadTest do
 
   defmodule FormService do
     @moduledoc false
-    # A service that signs a POST form, with its fields and headers as pairs
-    # and the time its target expires, which the test process puts
+    # A service that signs a POST form, with its fields and headers and the
+    # time its target expires, which the test process puts, and tells the
+    # test process the request it got
     use AshStorage.Test.DelegatingService
 
     @impl true
-    def direct_upload(_key, _ctx) do
+    def direct_upload(_key, _ctx, request) do
+      send(self(), {:direct_upload_request, request})
+      answer(Process.get({__MODULE__, :answer}))
+    end
+
+    # the answer the test process put, else a target
+    defp answer(nil) do
       {:ok,
-       %{
+       %AshStorage.DirectUpload.Target{
          url: "https://upload.example/bucket",
          method: :post,
-         headers: [{"x-extra", "1"}],
-         fields: [{"key", "k"}, {"policy", "p"}],
-         expires_at: Process.get(__MODULE__)
+         headers: %{"x-extra" => "1"},
+         fields: %{"key" => "k", "policy" => "p"},
+         expires_at: Process.get(__MODULE__),
+         checksum_algorithm: :md5
        }}
     end
+
+    defp answer(answer), do: answer
   end
 
   # A polymorphic attachment resource for the hosts of this file
@@ -180,11 +190,28 @@ defmodule AshStorage.DirectUploadTest do
       assert DateTime.to_unix(id_expires_at) == claims(result.signed_blob_id)["e"]
     end
 
-    test "reads :method, :headers, :fields and :expires_at from the service's map" do
+    test "passes what the client declared and copies the service's target" do
       expires_at = ~U[2030-01-02 03:04:05Z]
       Process.put(FormService, expires_at)
+      md5 = :erlang.md5("photo") |> Base.encode64()
 
-      {:ok, result} = Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg")
+      {:ok, result} =
+        Operations.prepare_direct_upload(FormPost, :form,
+          filename: "a.jpg",
+          content_type: "image/jpeg",
+          byte_size: 5,
+          checksum: md5
+        )
+
+      assert_received {:direct_upload_request,
+                       %AshStorage.DirectUpload.Request{
+                         filename: "a.jpg",
+                         content_type: "image/jpeg",
+                         byte_size: 5,
+                         checksum: {:md5, ^md5},
+                         expires_in: nil,
+                         max_size: nil
+                       }}
 
       assert %AshStorage.DirectUpload{
                url: "https://upload.example/bucket",
@@ -193,6 +220,30 @@ defmodule AshStorage.DirectUploadTest do
                fields: %{"key" => "k", "policy" => "p"},
                expires_at: ^expires_at
              } = result
+    end
+
+    test "a service answering with a map fails the call and leaves no row" do
+      Process.put({FormService, :answer}, {:ok, %{url: "https://upload.example", method: :put}})
+      before = Ash.count!(AshStorage.Test.Blob)
+
+      assert {:error, %ArgumentError{message: message}} =
+               Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg")
+
+      assert message =~ "FormService.direct_upload/3 must return"
+      refute message =~ "upload.example"
+      assert Ash.count!(AshStorage.Test.Blob) == before
+    end
+
+    test "declares nil for what the client did not" do
+      {:ok, _} = Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg")
+
+      assert_received {:direct_upload_request,
+                       %AshStorage.DirectUpload.Request{
+                         filename: "a.jpg",
+                         content_type: nil,
+                         byte_size: nil,
+                         checksum: nil
+                       }}
     end
 
     test "encodes to JSON" do

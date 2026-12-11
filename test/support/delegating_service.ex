@@ -26,7 +26,8 @@ defmodule AshStorage.Test.DelegatingService do
       def url(key, ctx, options), do: AshStorage.Service.Test.url(key, ctx, options)
 
       @impl true
-      def direct_upload(key, ctx), do: AshStorage.Service.Test.direct_upload(key, ctx)
+      def direct_upload(key, ctx, request),
+        do: AshStorage.Service.Test.direct_upload(key, ctx, request)
 
       defoverridable capabilities: 1,
                      upload: 3,
@@ -34,7 +35,7 @@ defmodule AshStorage.Test.DelegatingService do
                      head: 2,
                      delete: 2,
                      url: 3,
-                     direct_upload: 2
+                     direct_upload: 3
     end
   end
 end

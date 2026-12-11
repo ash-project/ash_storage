@@ -38,7 +38,7 @@ defmodule AshStorage.Service do
   `c:capabilities/1` lists what may be done with the service as the context
   configures it. What it does not list is refused:
 
-  - `:direct_upload` - `c:direct_upload/2` may be called, so
+  - `:direct_upload` - `c:direct_upload/3` may be called, so
     `AshStorage.Operations.prepare_direct_upload/3` works for attachments
     on the service. Without it that call returns
     `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
@@ -89,7 +89,7 @@ defmodule AshStorage.Service do
   ## Keys
 
   The key of a new file has passed `AshStorage.Key.validate/1` before `upload/3`
-  or `direct_upload/2` is called. A service must still not trust the keys it
+  or `direct_upload/3` is called. A service must still not trust the keys it
   is given. Reads and deletes pass the key stored on the blob record, which may
   be older than those rules, and the serving plugs pass keys taken from
   request paths after a looser check. Keep your own containment, as
@@ -245,27 +245,22 @@ defmodule AshStorage.Service do
               {:ok, String.t()} | {:error, AshStorage.Error.t()}
 
   @doc """
-  Generate a signed URL or form for direct client-side upload.
+  Where a client uploads the file of `key` directly: a signed URL or form.
 
   Needed, and called, only when `c:capabilities/1` grants `:direct_upload`.
 
-  Returns a map with at minimum a `:url` key. Depending on the service,
-  it may also include `:headers` (for signed PUT URLs such as S3 presigned
-  URLs or Azure SAS URLs) or `:fields` (for S3 presigned POST/form uploads).
-
-  `AshStorage.Operations.prepare_direct_upload/3` reads these keys into an
-  `AshStorage.DirectUpload`, and ignores any other:
-
-  - `:url` - (required) where the client uploads the file
-  - `:method` - `:put` or `:post` (default: `:put`)
-  - `:headers` - a map, or a list of `{name, value}` pairs (default: none)
-  - `:fields` - the form fields of a `:post` upload, a map or a list of
-    `{name, value}` pairs (default: none)
-  - `:expires_at` - a `DateTime`, when the target stops accepting the upload
-    (default: `nil`, not reported)
+  Receives what the client declared as an `AshStorage.DirectUpload.Request`
+  and returns `{:ok, %AshStorage.DirectUpload.Target{}}`: the URL, the
+  method, the headers of a signed `PUT` (such as an S3 presigned URL or an
+  Azure SAS URL) or the fields of a signed form, when the target stops
+  accepting the upload, and the algorithm in which the service verifies
+  the declared checksum. `AshStorage.Operations.prepare_direct_upload/3`
+  copies it into the `AshStorage.DirectUpload` it returns. Any other result
+  fails the call with `{:error, %ArgumentError{}}`, and the blob row made
+  for the upload is removed.
   """
-  @callback direct_upload(key(), Context.t()) ::
-              {:ok, map()} | {:error, AshStorage.Error.t()}
+  @callback direct_upload(key(), Context.t(), AshStorage.DirectUpload.Request.t()) ::
+              {:ok, AshStorage.DirectUpload.Target.t()} | {:error, AshStorage.Error.t()}
 
   @doc """
   What the service knows about a stored object, without its body.
@@ -283,5 +278,5 @@ defmodule AshStorage.Service do
   @callback head(key(), Context.t()) ::
               {:ok, head()} | {:error, AshStorage.Error.t()}
 
-  @optional_callbacks direct_upload: 2, url: 3
+  @optional_callbacks direct_upload: 3, url: 3
 end

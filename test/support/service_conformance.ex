@@ -39,7 +39,7 @@ defmodule AshStorage.Test.ServiceConformance do
       "upload/3 refuses a source whose checksum does not match its bytes, and stores nothing",
     missing: "a missing key is NotFound from stream/3 and head/2, and :ok from delete/2",
     delete: "delete/2 removes the file, and a second delete is :ok",
-    direct_upload: "direct_upload/2 returns a URL, a method and string headers",
+    direct_upload: "direct_upload/3 returns a target with a URL, a method and string headers",
     url: "url/3 returns a URL for no options and for each disposition",
     range:
       "stream/3 with :range gives the first bytes, a middle, the rest, and nothing past the end"
@@ -99,8 +99,8 @@ defmodule AshStorage.Test.ServiceConformance do
       (unknown = Enum.reject(granted, &(&1 in known))) != [] ->
         {:error, "capabilities/1 grants unknown names: #{inspect(unknown)}"}
 
-      :direct_upload in granted and not function_exported?(module, :direct_upload, 2) ->
-        {:error, "grants :direct_upload without direct_upload/2"}
+      :direct_upload in granted and not function_exported?(module, :direct_upload, 3) ->
+        {:error, "grants :direct_upload without direct_upload/3"}
 
       :url in granted and not function_exported?(module, :url, 3) ->
         {:error, "grants :url without url/3"}
@@ -298,20 +298,33 @@ defmodule AshStorage.Test.ServiceConformance do
     end
   end
 
+  defp string_map?(map),
+    do: is_map(map) and Enum.all?(map, fn {k, v} -> is_binary(k) and is_binary(v) end)
+
   @doc false
   def direct_upload(module, ctx) do
     if :direct_upload in module.capabilities(ctx) do
-      case module.direct_upload("conformance/direct.txt", ctx) |> error_check(:direct_upload) do
-        {:ok, %{url: url} = target} when is_binary(url) ->
-          headers = Map.get(target, :headers, %{})
+      request = %AshStorage.DirectUpload.Request{
+        filename: "direct.txt",
+        content_type: "text/plain",
+        byte_size: 5,
+        checksum: {:md5, Base.encode64(:erlang.md5("hello"))}
+      }
 
-          if Map.get(target, :method, :put) in [:put, :post] and
-               Enum.all?(headers, fn {k, v} -> is_binary(k) and is_binary(v) end),
+      case module.direct_upload("conformance/direct.txt", ctx, request)
+           |> error_check(:direct_upload) do
+        {:ok, %AshStorage.DirectUpload.Target{url: url, method: method} = target}
+        when is_binary(url) and method in [:put, :post] ->
+          if string_map?(target.headers) and string_map?(target.fields) and
+               (is_nil(target.expires_at) or is_struct(target.expires_at, DateTime)) and
+               target.checksum_algorithm in [nil, :md5, :sha256],
              do: :ok,
-             else: {:error, "direct_upload/2 returned #{inspect(target)}"}
+             else: {:error, "direct_upload/3 returned a target #{inspect(target)}"}
 
         {:ok, other} ->
-          {:error, "direct_upload/2 returned #{inspect(other)}, without a :url"}
+          {:error,
+           "direct_upload/3 returned #{inspect(other)}, not an " <>
+             "AshStorage.DirectUpload.Target with a URL and a method of :put or :post"}
 
         {:error, _} = error ->
           error
