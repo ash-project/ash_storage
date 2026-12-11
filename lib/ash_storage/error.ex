@@ -13,11 +13,14 @@ defmodule AshStorage.Error do
   | `AshStorage.Error.Invalid` | the request cannot succeed as made: a key or option the service rejects, missing credentials | `:invalid` |
   | `AshStorage.Error.ChecksumMismatch` | the bytes are not the ones announced | `:invalid` |
   | `AshStorage.Error.Unsupported` | the service cannot do what was asked | `:framework` |
+  | `AshStorage.Error.UnknownService` | a service name the blob resource does not declare, or does not define | `:framework` |
 
   The library uses the same exceptions for the same conditions when it checks
   something itself: a file that is missing when a direct upload is confirmed
   is `NotFound`, bytes that do not match the blob's checksum after a download
-  are `ChecksumMismatch`.
+  are `ChecksumMismatch`. `UnknownService` is the library's alone: it comes
+  from `AshStorage.Services` when a name cannot be resolved, before any
+  service is called.
 
   Each is a `Splode.Error` with the class in the table, so one that leaves an
   Ash action is reported inside the Ash error of that class
@@ -26,7 +29,7 @@ defmodule AshStorage.Error do
 
   ## Fields
 
-  Every exception has these fields:
+  Every exception but `UnknownService` has these fields:
 
   - `:service` - the name of the service, or `nil` when the call has none
   - `:operation` - the callback that failed, such as `:upload` or
@@ -58,6 +61,7 @@ defmodule AshStorage.Error do
           | Error.Invalid.t()
           | Error.ChecksumMismatch.t()
           | Error.Unsupported.t()
+          | Error.UnknownService.t()
 
   @doc false
   # The part of a message that says where the error came from: the

@@ -115,6 +115,7 @@ defmodule AshStorage.MixProject do
         ],
         Services: [
           AshStorage.Service,
+          AshStorage.Services,
           AshStorage.Service.AzureBlob,
           AshStorage.Service.Disk,
           AshStorage.Service.S3,
@@ -136,6 +137,7 @@ defmodule AshStorage.MixProject do
           AshStorage.Error.Denied,
           AshStorage.Error.Invalid,
           AshStorage.Error.NotFound,
+          AshStorage.Error.UnknownService,
           AshStorage.Error.Unavailable,
           AshStorage.Error.Unsupported
         ],
@@ -146,6 +148,7 @@ defmodule AshStorage.MixProject do
           AshStorage.Info,
           AshStorage.AttachmentDefinition,
           AshStorage.AnalyzerDefinition,
+          AshStorage.ServiceDefinition,
           AshStorage.VariantDefinition
         ]
       ]

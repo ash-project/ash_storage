@@ -78,6 +78,19 @@ defmodule AshStorage.BlobResource do
   None of them is primary. Declare create, update and destroy actions as you
   need them.
 
+  ## Services
+
+  The `services` section declares the storage services of the blob
+  resource, each under a name, and may define them; the application's
+  configuration can define them too:
+
+      services do
+        service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+        service :primary
+      end
+
+  See `AshStorage.Services`.
+
   ## `:complete_analysis`
 
   The library runs `:complete_analysis` once for each analyzer each time the
@@ -257,6 +270,57 @@ defmodule AshStorage.BlobResource do
     ]
   }
 
+  @service %Spark.Dsl.Entity{
+    name: :service,
+    args: [:name, {:optional, :definition}],
+    identifier: :name,
+    describe: """
+    Declares a storage service under a name. Hosts name the service, and a
+    blob's row stores the name of the service that holds its file.
+
+    The definition is `{module, options}`. Leave it out to define the
+    service in the application's configuration instead, under the blob
+    resource's `otp_app`; a definition there replaces the one given here.
+    """,
+    examples: [
+      ~s(service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}),
+      "service :primary"
+    ],
+    schema: AshStorage.ServiceDefinition.schema(),
+    target: AshStorage.ServiceDefinition
+  }
+
+  @services %Spark.Dsl.Section{
+    name: :services,
+    describe: """
+    The storage services of the blob resource, each under a name.
+
+    ```elixir
+    services do
+      service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+      service :primary
+    end
+    ```
+
+    A service declared without a definition is defined in the application's
+    configuration, which needs `otp_app` on the blob resource:
+
+    ```elixir
+    config :my_app, MyApp.Storage.Blob,
+      services: [
+        primary: {AshStorage.Service.S3, bucket: "acme", region: "eu-west-1"}
+      ]
+    ```
+
+    A definition in the configuration replaces the one in the section whole;
+    the options of the two are not merged. The configuration is read each
+    time a name is resolved, so `config/runtime.exs` can set it. See
+    `AshStorage.Services`, and call `AshStorage.Services.validate!/1` when the
+    application starts to find a name without a definition early.
+    """,
+    entities: [@service]
+  }
+
   @doc false
   # Checks the form of `signing_secret` and never puts the value into the
   # message, which Spark prints in the compile error.
@@ -283,6 +347,7 @@ defmodule AshStorage.BlobResource do
   end
 
   use Spark.Dsl.Extension,
-    sections: [@blob],
-    transformers: [AshStorage.BlobResource.Transformers.SetupBlob]
+    sections: [@blob, @services],
+    transformers: [AshStorage.BlobResource.Transformers.SetupBlob],
+    verifiers: [AshStorage.BlobResource.Verifiers.ValidateServices]
 end

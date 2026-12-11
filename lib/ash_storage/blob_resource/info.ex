@@ -25,6 +25,11 @@ defmodule AshStorage.BlobResource.Info do
   def signing_secret(blob_resource),
     do: Spark.Dsl.Extension.get_opt(blob_resource, [:blob], :signing_secret, nil)
 
+  @doc "The services the blob resource declares, in the order of its `services` section."
+  @spec services(Ash.Resource.t() | Spark.Dsl.t()) :: [AshStorage.ServiceDefinition.t()]
+  def services(blob_resource),
+    do: Spark.Dsl.Extension.get_entities(blob_resource, [:services])
+
   @doc "A `grace_period` or `variant_timeout` in seconds."
   @spec seconds({pos_integer(), atom()}) :: pos_integer()
   def seconds({amount, unit}) do
