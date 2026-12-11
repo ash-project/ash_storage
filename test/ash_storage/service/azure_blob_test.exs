@@ -347,7 +347,12 @@ defmodule AshStorage.Service.AzureBlobTest do
     test "returns an error without credentials" do
       ctx = Context.new(account: @account, container: @container)
 
-      assert {:error, :missing_credentials} = AzureBlob.direct_upload("blob.txt", ctx)
+      assert {:error,
+              %AshStorage.Error.Invalid{
+                operation: :direct_upload,
+                key: "blob.txt",
+                reason: :missing_credentials
+              }} = AzureBlob.direct_upload("blob.txt", ctx)
     end
   end
 
@@ -360,12 +365,14 @@ defmodule AshStorage.Service.AzureBlobTest do
           sas_token: "?sv=2020-12-06&sp=r&sig=abc123"
         )
 
-      assert {:error, {:sas_missing_permissions, details}} =
+      assert {:error,
+              %AshStorage.Error.Invalid{reason: {:sas_missing_permissions, details}} = error} =
                AzureBlob.direct_upload("blob.txt", ctx)
 
       assert details[:required] == "cw"
       assert details[:granted] == "r"
       assert details[:missing] in ["cw", "wc"]
+      assert Exception.message(error) =~ "sas_missing_permissions"
     end
 
     test "url/2 raises a helpful error when the presign token lacks read" do
@@ -427,7 +434,9 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert {:ok, "hello azure"} = AzureBlob.download(key, ctx)
       assert :ok = AzureBlob.delete(key, ctx)
       assert {:ok, false} = AzureBlob.exists?(key, ctx)
-      assert {:error, :not_found} = AzureBlob.download(key, ctx)
+
+      assert {:error, %AshStorage.Error.NotFound{operation: :download, key: ^key}} =
+               AzureBlob.download(key, ctx)
 
       [put_request, head_request, get_request, delete_request, missing_head, missing_get] =
         recorded_requests(server_state)
@@ -486,7 +495,36 @@ defmodule AshStorage.Service.AzureBlobTest do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
 
-      assert {:error, {400, _body}} = AzureBlob.upload(key, "boom", ctx)
+      assert {:error, %AshStorage.Error.Invalid{operation: :upload, reason: 400}} =
+               AzureBlob.upload(key, "boom", ctx)
+    end
+
+    test "maps Azure's statuses and codes to errors", %{endpoint_url: endpoint_url} do
+      ctx = http_context(endpoint_url) |> Context.put_expected_md5("YWJjMTIz")
+
+      assert {:error,
+              %AshStorage.Error.ChecksumMismatch{
+                operation: :upload,
+                algorithm: :md5,
+                expected: "YWJjMTIz"
+              }} = AzureBlob.upload("force-status-400-Md5Mismatch/a.txt", "data", ctx)
+
+      assert {:error, %AshStorage.Error.Invalid{reason: "InvalidHeaderValue"}} =
+               AzureBlob.upload("force-status-400-InvalidHeaderValue/a.txt", "data", ctx)
+
+      assert {:error, %AshStorage.Error.Denied{reason: "AuthenticationFailed"}} =
+               AzureBlob.upload("force-status-403-AuthenticationFailed/a.txt", "data", ctx)
+
+      # 501, which Req does not retry
+      assert {:error, %AshStorage.Error.Unavailable{reason: 501}} =
+               AzureBlob.upload("force-status-501/a.txt", "data", ctx)
+
+      # a DELETE, which Req does not retry
+      assert {:error, %AshStorage.Error.Unavailable{reason: 429}} =
+               AzureBlob.delete("force-status-429/a.txt", ctx)
+
+      assert {:error, %AshStorage.Error.Unavailable{reason: 408}} =
+               AzureBlob.delete("force-status-408/a.txt", ctx)
     end
 
     test "sends Content-MD5 and x-ms-blob-content-md5 headers on PUT when ctx has expected_md5",
@@ -515,21 +553,50 @@ defmodule AshStorage.Service.AzureBlobTest do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
 
-      assert {:error, {400, _body}} = AzureBlob.download(key, ctx)
+      assert {:error, %AshStorage.Error.Invalid{operation: :download, reason: 400}} =
+               AzureBlob.download(key, ctx)
     end
 
     test "surfaces unexpected delete statuses as errors", %{endpoint_url: endpoint_url} do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
 
-      assert {:error, {400, _body}} = AzureBlob.delete(key, ctx)
+      assert {:error, %AshStorage.Error.Invalid{operation: :delete, reason: 400}} =
+               AzureBlob.delete(key, ctx)
     end
 
     test "surfaces unexpected exists? statuses as errors", %{endpoint_url: endpoint_url} do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
 
-      assert {:error, {:unexpected_status, 400}} = AzureBlob.exists?(key, ctx)
+      assert {:error, %AshStorage.Error.Invalid{operation: :exists?, reason: 400}} =
+               AzureBlob.exists?(key, ctx)
+    end
+  end
+
+  describe "errors from Azure" do
+    alias AshStorage.Test.FixedHttpServer
+
+    test "the code in x-ms-error-code is read when the body has none" do
+      endpoint_url =
+        FixedHttpServer.start(403, [{"x-ms-error-code", "AuthorizationPermissionMismatch"}])
+
+      assert {:error,
+              %AshStorage.Error.Denied{
+                operation: :delete,
+                reason: "AuthorizationPermissionMismatch"
+              }} = AzureBlob.delete("k", http_context(endpoint_url))
+    end
+
+    test "a request that gets no response is Unavailable, with the transport's reason" do
+      # a port that nothing listens on
+      {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(socket)
+      :ok = :gen_tcp.close(socket)
+
+      # a DELETE, which Req does not retry
+      assert {:error, %AshStorage.Error.Unavailable{operation: :delete, reason: :econnrefused}} =
+               AzureBlob.delete("k", http_context("http://127.0.0.1:#{port}"))
     end
   end
 
@@ -668,8 +735,14 @@ defmodule AshStorage.Service.AzureBlobTest do
         record_request(server_state, request)
 
         case forced_status(key) do
-          {:ok, status} -> {status, ""}
-          :none -> handle_blob_request(request, server_state)
+          {:ok, status, nil} ->
+            {status, ""}
+
+          {:ok, status, code} ->
+            {status, "<?xml version=\"1.0\"?><Error><Code>#{code}</Code></Error>"}
+
+          :none ->
+            handle_blob_request(request, server_state)
         end
 
       :error ->
@@ -678,8 +751,9 @@ defmodule AshStorage.Service.AzureBlobTest do
   end
 
   defp forced_status(key) do
-    case Regex.run(~r/^force-status-(\d{3})\//, key) do
-      [_, status] -> {:ok, String.to_integer(status)}
+    case Regex.run(~r/^force-status-(\d{3})(?:-(\w+))?\//, key) do
+      [_, status] -> {:ok, String.to_integer(status), nil}
+      [_, status, code] -> {:ok, String.to_integer(status), code}
       _ -> :none
     end
   end
@@ -787,6 +861,7 @@ defmodule AshStorage.Service.AzureBlobTest do
   defp reason_phrase(403), do: "Forbidden"
   defp reason_phrase(404), do: "Not Found"
   defp reason_phrase(405), do: "Method Not Allowed"
+  defp reason_phrase(_status), do: "Status"
 
   defp expected_signature(
          permissions,

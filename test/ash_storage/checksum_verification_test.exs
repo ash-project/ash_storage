@@ -22,12 +22,15 @@ defmodule AshStorage.ChecksumVerificationTest do
 
     test "rejects when expected_md5 doesn't match the body" do
       ctx = Context.put_expected_md5(Context.new([]), encoded_md5("other"))
-      assert {:error, :checksum_mismatch} = ChecksumVerifyingService.upload("k", "hello", ctx)
+
+      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, key: "k"}} =
+               ChecksumVerifyingService.upload("k", "hello", ctx)
+
       refute AshStorage.Service.Test.exists?("k")
     end
 
     test "rejects when expected_md5 is missing" do
-      assert {:error, :missing_expected_md5} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :missing_expected_md5}} =
                ChecksumVerifyingService.upload("k", "hello", Context.new([]))
     end
   end
@@ -119,7 +122,12 @@ defmodule AshStorage.ChecksumVerificationTest do
                })
                |> Ash.update()
 
-      assert Exception.message(error) =~ "checksum_mismatch"
+      assert %Ash.Error.Invalid{
+               errors: [%AshStorage.Error.ChecksumMismatch{expected: expected, actual: actual}]
+             } = error
+
+      assert expected == encoded_md5("expected")
+      assert actual == encoded_md5("actual")
     end
 
     test "populates blob.checksum from storage when empty at prepare time" do
@@ -225,7 +233,7 @@ defmodule AshStorage.ChecksumVerificationTest do
                |> Ash.update()
 
       assert Exception.message(error) =~ "checksum_unverifiable"
-      refute Exception.message(error) =~ "checksum_mismatch"
+      refute Exception.message(error) =~ "does not match"
     end
   end
 

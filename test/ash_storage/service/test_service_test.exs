@@ -26,7 +26,8 @@ defmodule AshStorage.Service.TestServiceTest do
     end
 
     test "returns not_found for missing key", %{ctx: ctx} do
-      assert {:error, :not_found} = TestService.download("missing", ctx)
+      assert {:error, %AshStorage.Error.NotFound{operation: :download, key: "missing"}} =
+               TestService.download("missing", ctx)
     end
 
     test "overwrites existing key", %{ctx: ctx} do
@@ -40,7 +41,7 @@ defmodule AshStorage.Service.TestServiceTest do
     test "removes a stored file", %{ctx: ctx} do
       TestService.upload("file.txt", "data", ctx)
       assert :ok = TestService.delete("file.txt", ctx)
-      assert {:error, :not_found} = TestService.download("file.txt", ctx)
+      assert {:error, %AshStorage.Error.NotFound{}} = TestService.download("file.txt", ctx)
     end
 
     test "succeeds for missing key", %{ctx: ctx} do

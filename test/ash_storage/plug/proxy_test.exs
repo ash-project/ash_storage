@@ -6,10 +6,6 @@ defmodule AshStorage.Plug.ProxyTest do
   import Plug.Test
 
   alias AshStorage.Plug.Proxy
-  alias AshStorage.Test.KnownGap
-
-  # Fails today, with the issue that explains it; flunks once it passes
-  @gaps %{disk_key_not_a_file: "#175"}
 
   import AshStorage.Test.SignedUrls
 
@@ -278,17 +274,26 @@ defmodule AshStorage.Plug.ProxyTest do
     end
 
     test "a key that is not a file over the Disk service is a 404", %{tmp_dir: root} do
-      KnownGap.check(@gaps, :disk_key_not_a_file, fn ->
-        File.mkdir_p!(Path.join(root, "a-dir"))
-        File.write!(Path.join(root, "a-file.txt"), "data")
+      File.mkdir_p!(Path.join(root, "a-dir"))
+      File.write!(Path.join(root, "a-file.txt"), "data")
 
-        service = {AshStorage.Service.Disk, root: root, base_url: "/files"}
+      service = {AshStorage.Service.Disk, root: root, base_url: "/files"}
 
-        # a directory, and a path below a file
-        for path <- ["/a-dir", "/a-file.txt/below"] do
-          assert call(path, service: service).status == 404, "expected 404 for #{path}"
-        end
-      end)
+      # a directory, a path below a file, and a key with nothing under it
+      for path <- ["/a-dir", "/a-file.txt/below", "/missing.txt"] do
+        assert call(path, service: service).status == 404, "expected 404 for #{path}"
+      end
+    end
+
+    test "any other error of the service is a 502", %{tmp_dir: root} do
+      path = Path.join(root, "locked.txt")
+      File.write!(path, "data")
+      File.chmod!(path, 0o000)
+      on_exit(fn -> File.chmod(path, 0o600) end)
+
+      service = {AshStorage.Service.Disk, root: root, base_url: "/files"}
+
+      assert call("/locked.txt", service: service).status == 502
     end
 
     test "still serves keys that the write-side rules now reject" do

@@ -247,10 +247,20 @@ defmodule AshStorage.Pipeline do
       {:ok, nil} -> {:ok, %{checksum: AshStorage.Checksum.tag(:md5, service_md5)}}
       {:ok, {:md5, ^service_md5}} -> {:ok, %{}}
       {:ok, {:md5, _}} when is_nil(service_md5) -> {:error, :checksum_unverifiable}
-      {:ok, {:md5, _}} -> {:error, :checksum_mismatch}
+      {:ok, {:md5, declared}} -> {:error, mismatch(blob, declared, service_md5)}
       {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
       {:error, _} = error -> error
     end
+  end
+
+  defp mismatch(blob, declared, service_md5) do
+    %AshStorage.Error.ChecksumMismatch{
+      operation: :head,
+      key: blob.key,
+      algorithm: :md5,
+      expected: declared,
+      actual: service_md5
+    }
   end
 
   defp service_md5(%{content_md5: md5}) when is_binary(md5), do: md5

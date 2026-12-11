@@ -44,7 +44,8 @@ defmodule AshStorage.Service.MirrorTest do
         use AshStorage.Test.StubService
 
         @impl true
-        def upload(_, _, _), do: {:error, :boom}
+        def upload(key, _, _),
+          do: {:error, %AshStorage.Error.Unavailable{operation: :upload, key: key, reason: 503}}
       end
 
       services = [
@@ -54,7 +55,9 @@ defmodule AshStorage.Service.MirrorTest do
 
       ctx = Context.new(services: services)
 
-      assert {:error, :boom} = Mirror.upload("file.txt", "hi", ctx)
+      assert {:error, %AshStorage.Error.Unavailable{reason: 503}} =
+               Mirror.upload("file.txt", "hi", ctx)
+
       assert TestService.exists?("file.txt", name: @primary_table)
     end
   end
@@ -67,14 +70,15 @@ defmodule AshStorage.Service.MirrorTest do
       assert {:ok, "primary-bytes"} = Mirror.download("file.txt", ctx)
     end
 
-    test "falls through to secondary on :not_found", %{ctx: ctx} do
+    test "falls through to secondary on NotFound", %{ctx: ctx} do
       TestService.upload("file.txt", "secondary-bytes", Context.new(name: @secondary_table))
 
       assert {:ok, "secondary-bytes"} = Mirror.download("file.txt", ctx)
     end
 
-    test "returns :not_found when no child has the file", %{ctx: ctx} do
-      assert {:error, :not_found} = Mirror.download("missing.txt", ctx)
+    test "returns NotFound when no child has the file", %{ctx: ctx} do
+      assert {:error, %AshStorage.Error.NotFound{operation: :download, key: "missing.txt"}} =
+               Mirror.download("missing.txt", ctx)
     end
 
     test "propagates non-not_found errors from primary" do
@@ -82,7 +86,10 @@ defmodule AshStorage.Service.MirrorTest do
         use AshStorage.Test.StubService
 
         @impl true
-        def download(_, _), do: {:error, :timeout}
+        def download(key, _),
+          do:
+            {:error,
+             %AshStorage.Error.Unavailable{operation: :download, key: key, reason: :timeout}}
       end
 
       services = [
@@ -91,7 +98,9 @@ defmodule AshStorage.Service.MirrorTest do
       ]
 
       ctx = Context.new(services: services)
-      assert {:error, :timeout} = Mirror.download("file.txt", ctx)
+
+      assert {:error, %AshStorage.Error.Unavailable{reason: :timeout}} =
+               Mirror.download("file.txt", ctx)
     end
   end
 
@@ -121,7 +130,8 @@ defmodule AshStorage.Service.MirrorTest do
         use AshStorage.Test.StubService
 
         @impl true
-        def delete(_, _), do: {:error, :forbidden}
+        def delete(key, _),
+          do: {:error, %AshStorage.Error.Denied{operation: :delete, key: key, reason: 403}}
       end
 
       services = [
@@ -132,7 +142,7 @@ defmodule AshStorage.Service.MirrorTest do
       ctx = Context.new(services: services)
       TestService.upload("file.txt", "data", Context.new(name: @secondary_table))
 
-      assert {:error, :forbidden} = Mirror.delete("file.txt", ctx)
+      assert {:error, %AshStorage.Error.Denied{reason: 403}} = Mirror.delete("file.txt", ctx)
       assert TestService.exists?("file.txt", name: @secondary_table)
     end
   end
@@ -167,7 +177,8 @@ defmodule AshStorage.Service.MirrorTest do
 
       ctx_with_bad_md5 = Context.put_expected_md5(ctx, Base.encode64(:erlang.md5("not-hello")))
 
-      assert {:error, :checksum_mismatch} = Mirror.download("file.txt", ctx_with_bad_md5)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{}} =
+               Mirror.download("file.txt", ctx_with_bad_md5)
     end
 
     test "download succeeds when expected_md5 matches", %{ctx: ctx} do
@@ -185,7 +196,7 @@ defmodule AshStorage.Service.MirrorTest do
       assert {:ok, "secondary-bytes"} = Mirror.download("file.txt", good)
 
       bad = Context.put_expected_md5(ctx, Base.encode64(:erlang.md5("wrong")))
-      assert {:error, :checksum_mismatch} = Mirror.download("file.txt", bad)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{}} = Mirror.download("file.txt", bad)
     end
   end
 

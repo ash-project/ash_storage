@@ -79,6 +79,13 @@ if Code.ensure_loaded?(ReqS3) do
 
     @behaviour AshStorage.Service
 
+    alias AshStorage.Error
+    alias AshStorage.Service.HttpErrors
+
+    # The codes with which S3 refuses a body that does not match the checksum
+    # sent with it
+    @checksum_codes ["BadDigest", "InvalidDigest", "XAmzContentSHA256Mismatch"]
+
     @default_access_key_id_env "AWS_ACCESS_KEY_ID"
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
 
@@ -107,11 +114,25 @@ if Code.ensure_loaded?(ReqS3) do
         |> maybe_put_content_md5(ctx, data)
         |> maybe_put_content_type(ctx)
 
-      with {:ok, request} <- req(ctx) do
+      with {:ok, request} <- req(ctx, :upload, key) do
         case Req.put(request, put_opts) do
-          {:ok, %{status: status}} when status in 200..299 -> :ok
-          {:ok, %{status: status, body: body}} -> {:error, {status, body}}
-          {:error, reason} -> {:error, reason}
+          {:ok, %{status: status}} when status in 200..299 ->
+            :ok
+
+          {:ok, %{status: status, body: body}} ->
+            {:error,
+             HttpErrors.from_status(
+               :upload,
+               key,
+               status,
+               HttpErrors.xml_code(body),
+               @checksum_codes,
+               algorithm: :md5,
+               expected: ctx.expected_md5
+             )}
+
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(:upload, key, exception)}
         end
       end
     end
@@ -122,15 +143,17 @@ if Code.ensure_loaded?(ReqS3) do
 
       decode_body? = Keyword.get(ctx.service_opts, :decode_body, false)
 
-      with {:ok, request} <- req(ctx),
+      with {:ok, request} <- req(ctx, :download, key),
            {:ok, %{status: 200, body: body}} <-
              Req.get(request, url: "/#{full_key}", decode_body: decode_body?),
-           :ok <- verify_md5(body, ctx.expected_md5) do
+           :ok <- verify_md5(body, ctx.expected_md5, key) do
         {:ok, body}
       else
-        {:ok, %{status: 404}} -> {:error, :not_found}
-        {:ok, %{status: status, body: body}} -> {:error, {status, body}}
-        {:error, reason} -> {:error, reason}
+        {:ok, %{status: status, body: body}} ->
+          {:error, HttpErrors.from_status(:download, key, status, HttpErrors.xml_code(body))}
+
+        {:error, %{__exception__: true} = error} ->
+          {:error, transport_or_error(:download, key, error)}
       end
     end
 
@@ -138,12 +161,19 @@ if Code.ensure_loaded?(ReqS3) do
     def delete(key, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
-      with {:ok, request} <- req(ctx) do
+      with {:ok, request} <- req(ctx, :delete, key) do
         case Req.delete(request, url: "/#{full_key}") do
-          {:ok, %{status: status}} when status in [200, 204] -> :ok
-          {:ok, %{status: 404}} -> :ok
-          {:ok, %{status: status, body: body}} -> {:error, {status, body}}
-          {:error, reason} -> {:error, reason}
+          {:ok, %{status: status}} when status in [200, 204] ->
+            :ok
+
+          {:ok, %{status: 404}} ->
+            :ok
+
+          {:ok, %{status: status, body: body}} ->
+            {:error, HttpErrors.from_status(:delete, key, status, HttpErrors.xml_code(body))}
+
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(:delete, key, exception)}
         end
       end
     end
@@ -152,12 +182,12 @@ if Code.ensure_loaded?(ReqS3) do
     def exists?(key, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
-      with {:ok, request} <- req(ctx) do
+      with {:ok, request} <- req(ctx, :exists?, key) do
         case Req.head(request, url: "/#{full_key}") do
           {:ok, %{status: 200}} -> {:ok, true}
           {:ok, %{status: 404}} -> {:ok, false}
-          {:ok, %{status: status}} -> {:error, {:unexpected_status, status}}
-          {:error, reason} -> {:error, reason}
+          {:ok, %{status: status}} -> {:error, HttpErrors.from_status(:exists?, key, status, nil)}
+          {:error, exception} -> {:error, HttpErrors.from_transport(:exists?, key, exception)}
         end
       end
     end
@@ -166,7 +196,7 @@ if Code.ensure_loaded?(ReqS3) do
     def head(key, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
-      with {:ok, request} <- req(ctx) do
+      with {:ok, request} <- req(ctx, :head, key) do
         case Req.head(request, url: "/#{full_key}") do
           {:ok, %{status: 200, headers: headers}} ->
             etag = headers |> header(["etag"]) |> unquote_etag()
@@ -178,14 +208,11 @@ if Code.ensure_loaded?(ReqS3) do
                byte_size: parse_int(header(headers, ["content-length"]))
              }}
 
-          {:ok, %{status: 404}} ->
-            {:error, :not_found}
+          {:ok, %{status: status}} ->
+            {:error, HttpErrors.from_status(:head, key, status, nil)}
 
-          {:ok, %{status: status, body: body}} ->
-            {:error, {status, body}}
-
-          {:error, reason} ->
-            {:error, reason}
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(:head, key, exception)}
         end
       end
     end
@@ -247,7 +274,8 @@ if Code.ensure_loaded?(ReqS3) do
       full_key = prefixed_key(key, ctx)
       method = Keyword.get(opts, :direct_upload_method, :put)
 
-      with {:ok, {access_key_id, secret_access_key}} <- resolve_credentials(opts) do
+      with {:ok, {access_key_id, secret_access_key}} <-
+             credentials(opts, :direct_upload, key) do
         presign_base =
           [
             bucket: Keyword.fetch!(opts, :bucket),
@@ -277,10 +305,10 @@ if Code.ensure_loaded?(ReqS3) do
 
     # -- Private helpers --
 
-    defp req(%AshStorage.Service.Context{} = ctx) do
+    defp req(%AshStorage.Service.Context{} = ctx, operation, key) do
       opts = ctx.service_opts
 
-      with {:ok, {access_key_id, secret_access_key}} <- resolve_credentials(opts) do
+      with {:ok, {access_key_id, secret_access_key}} <- credentials(opts, operation, key) do
         bucket = Keyword.fetch!(opts, :bucket)
         endpoint = endpoint_url(opts)
 
@@ -351,6 +379,22 @@ if Code.ensure_loaded?(ReqS3) do
       end
     end
 
+    defp credentials(opts, operation, key) do
+      case resolve_credentials(opts) do
+        {:ok, credentials} ->
+          {:ok, credentials}
+
+        {:error, reason} ->
+          {:error, %Error.Invalid{operation: operation, key: key, reason: reason}}
+      end
+    end
+
+    defp transport_or_error(_operation, _key, %Error.Invalid{} = error), do: error
+    defp transport_or_error(_operation, _key, %Error.ChecksumMismatch{} = error), do: error
+
+    defp transport_or_error(operation, key, exception),
+      do: HttpErrors.from_transport(operation, key, exception)
+
     defp resolve_credential(opts, key, env_key, default_env) do
       case Keyword.get(opts, key) || System.get_env(Keyword.get(opts, env_key) || default_env) do
         nil -> {:error, :missing_credentials}
@@ -388,13 +432,24 @@ if Code.ensure_loaded?(ReqS3) do
 
     defp maybe_put_content_type(put_opts, _ctx), do: put_opts
 
-    defp verify_md5(_data, nil), do: :ok
+    defp verify_md5(_data, nil, _key), do: :ok
 
     # sobelow_skip ["Crypto.WeakHash"]
-    defp verify_md5(data, expected) do
-      if Base.encode64(:erlang.md5(data)) == expected,
-        do: :ok,
-        else: {:error, :checksum_mismatch}
+    defp verify_md5(data, expected, key) do
+      case Base.encode64(:erlang.md5(data)) do
+        ^expected ->
+          :ok
+
+        actual ->
+          {:error,
+           %Error.ChecksumMismatch{
+             operation: :download,
+             key: key,
+             algorithm: :md5,
+             expected: expected,
+             actual: actual
+           }}
+      end
     end
 
     defp header(headers, names) do

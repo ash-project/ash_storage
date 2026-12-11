@@ -1,6 +1,7 @@
 defmodule AshStorage.Service.DiskTest do
   use ExUnit.Case, async: true
 
+  alias AshStorage.Error
   alias AshStorage.Service.Context
   alias AshStorage.Service.Disk
 
@@ -104,7 +105,7 @@ defmodule AshStorage.Service.DiskTest do
         File.mkdir!(Path.join(root, "dir"))
         File.chmod!(Path.join(root, "dir"), 0o755)
 
-        assert {:error, :eisdir} = Disk.upload("dir", "data", ctx)
+        assert {:error, %Error.Invalid{reason: :eisdir}} = Disk.upload("dir", "data", ctx)
         assert mode(Path.join(root, "dir")) == 0o755
       end
 
@@ -126,8 +127,9 @@ defmodule AshStorage.Service.DiskTest do
   describe "upload/3 errors" do
     test "returns the error when a directory cannot be created", %{ctx: ctx, root: root} do
       File.write!(Path.join(root, "file"), "x")
-      assert {:error, reason} = Disk.upload("file/nested/test.txt", "data", ctx)
-      assert reason in [:enotdir, :eexist]
+
+      assert {:error, %Error.Invalid{operation: :upload, reason: :enotdir}} =
+               Disk.upload("file/nested/test.txt", "data", ctx)
     end
 
     test "an invalid :owner_only option raises before anything is created", %{root: root} do
@@ -148,7 +150,8 @@ defmodule AshStorage.Service.DiskTest do
     end
 
     test "returns error for missing file", %{ctx: ctx} do
-      assert {:error, :not_found} = Disk.download("nonexistent.txt", ctx)
+      assert {:error, %Error.NotFound{operation: :download, key: "nonexistent.txt"}} =
+               Disk.download("nonexistent.txt", ctx)
     end
   end
 
@@ -181,13 +184,13 @@ defmodule AshStorage.Service.DiskTest do
     end
 
     test "returns not_found for a missing file", %{ctx: ctx} do
-      assert {:error, :not_found} = Disk.stream_download("nonexistent.txt", ctx)
+      assert {:error, %Error.NotFound{}} = Disk.stream_download("nonexistent.txt", ctx)
     end
 
-    test "returns eisdir for a directory key, matching download/2", %{ctx: ctx, root: root} do
+    test "returns not_found for a directory key, matching download/2", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
-      assert {:error, :eisdir} = Disk.stream_download("a", ctx)
-      assert {:error, :eisdir} = Disk.download("a", ctx)
+      assert {:error, %Error.NotFound{}} = Disk.stream_download("a", ctx)
+      assert {:error, %Error.NotFound{}} = Disk.download("a", ctx)
     end
   end
 
@@ -332,6 +335,81 @@ defmodule AshStorage.Service.DiskTest do
     {url, claims}
   end
 
+  describe "errors" do
+    test "a key that names a directory holds no file", %{ctx: ctx, root: root} do
+      File.mkdir_p!(Path.join(root, "dir"))
+
+      for read <- [&Disk.download/2, &Disk.stream_download/2, &Disk.head/2, &Disk.file_path/2] do
+        assert {:error, %Error.NotFound{key: "dir"}} = read.("dir", ctx)
+      end
+    end
+
+    test "a key below a file holds no file, and deleting it is :ok", %{ctx: ctx, root: root} do
+      File.write!(Path.join(root, "file.txt"), "hello")
+
+      for read <- [&Disk.download/2, &Disk.stream_download/2, &Disk.head/2, &Disk.file_path/2] do
+        assert {:error, %Error.NotFound{key: "file.txt/below"}} = read.("file.txt/below", ctx)
+      end
+
+      assert :ok = Disk.delete("file.txt/below", ctx)
+      assert File.read!(Path.join(root, "file.txt")) == "hello"
+    end
+
+    test "a file that cannot be read is denied", %{ctx: ctx, root: root} do
+      path = Path.join(root, "locked.txt")
+      File.write!(path, "hello")
+      File.chmod!(path, 0o000)
+      on_exit(fn -> File.chmod(path, 0o600) end)
+
+      assert {:error, %Error.Denied{operation: :download, key: "locked.txt", reason: :eacces}} =
+               Disk.download("locked.txt", ctx)
+
+      assert {:error, %Error.Denied{operation: :head, reason: :eacces}} =
+               Disk.head("locked.txt", ctx)
+    end
+
+    test "a download whose bytes do not match the expected MD5", %{ctx: ctx, root: root} do
+      File.write!(Path.join(root, "test.txt"), "hello")
+      expected = :erlang.md5("other") |> Base.encode64()
+      ctx = Context.put_expected_md5(ctx, expected)
+
+      assert {:error,
+              %Error.ChecksumMismatch{
+                operation: :download,
+                key: "test.txt",
+                algorithm: :md5,
+                expected: ^expected,
+                actual: actual
+              }} = Disk.download("test.txt", ctx)
+
+      assert actual == :erlang.md5("hello") |> Base.encode64()
+    end
+
+    test "without a :root every call is invalid" do
+      ctx = Context.new(base_url: "/files")
+
+      assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.upload("k", "data", ctx)
+      assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.download("k", ctx)
+      assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.head("k", ctx)
+      assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.delete("k", ctx)
+    end
+
+    test "a direct upload without a :base_url is invalid", %{root: root} do
+      ctx = Context.new(root: root)
+
+      assert {:error, %Error.Invalid{operation: :direct_upload, reason: :missing_base_url}} =
+               Disk.direct_upload("k", ctx)
+    end
+
+    test "any other file-system error is unavailable", %{ctx: ctx} do
+      # A name longer than the file system allows: :enametoolong
+      key = String.duplicate("a", 300)
+
+      assert {:error, %Error.Unavailable{operation: :download, key: ^key, reason: :enametoolong}} =
+               Disk.download(key, ctx)
+    end
+  end
+
   describe "file_path/2" do
     test "returns the path of a regular file", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
@@ -342,12 +420,12 @@ defmodule AshStorage.Service.DiskTest do
     end
 
     test "returns not_found for a missing file", %{ctx: ctx} do
-      assert {:error, :not_found} = Disk.file_path("nonexistent.txt", ctx)
+      assert {:error, %Error.NotFound{}} = Disk.file_path("nonexistent.txt", ctx)
     end
 
-    test "returns eisdir for a directory", %{ctx: ctx, root: root} do
+    test "returns not_found for a directory", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
-      assert {:error, :eisdir} = Disk.file_path("a", ctx)
+      assert {:error, %Error.NotFound{}} = Disk.file_path("a", ctx)
     end
   end
 
@@ -394,36 +472,43 @@ defmodule AshStorage.Service.DiskTest do
       tmp_dir: tmp_dir
     } do
       for key <- unsafe_keys(outside) do
-        assert {:error, :einval} = Disk.upload(key, "overwritten", ctx), "key: #{key}"
+        assert {:error, %Error.Invalid{reason: :invalid_key}} =
+                 Disk.upload(key, "overwritten", ctx),
+               "key: #{key}"
       end
 
       assert File.read!(outside) == "secret"
 
-      assert {:error, :einval} = Disk.upload("../new_dir/file.txt", "data", ctx)
+      assert {:error, %Error.Invalid{reason: :invalid_key}} =
+               Disk.upload("../new_dir/file.txt", "data", ctx)
+
       refute File.exists?(Path.join(tmp_dir, "new_dir"))
     end
 
     test "download/2 rejects them", %{ctx: ctx, outside: outside} do
       for key <- unsafe_keys(outside) do
-        assert {:error, :einval} = Disk.download(key, ctx), "key: #{key}"
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.download(key, ctx),
+               "key: #{key}"
       end
     end
 
     test "stream_download/2 rejects them", %{ctx: ctx, outside: outside} do
       for key <- unsafe_keys(outside) do
-        assert {:error, :einval} = Disk.stream_download(key, ctx), "key: #{key}"
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.stream_download(key, ctx),
+               "key: #{key}"
       end
     end
 
     test "file_path/2 rejects them", %{ctx: ctx, outside: outside} do
       for key <- unsafe_keys(outside) do
-        assert {:error, :einval} = Disk.file_path(key, ctx), "key: #{key}"
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.file_path(key, ctx),
+               "key: #{key}"
       end
     end
 
     test "head/2 rejects them", %{ctx: ctx, outside: outside} do
       for key <- unsafe_keys(outside) do
-        assert {:error, :einval} = Disk.head(key, ctx), "key: #{key}"
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.head(key, ctx), "key: #{key}"
       end
     end
 
@@ -432,7 +517,8 @@ defmodule AshStorage.Service.DiskTest do
       outside: outside
     } do
       for key <- unsafe_keys(outside) do
-        assert {:error, :einval} = Disk.delete(key, ctx), "key: #{key}"
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.delete(key, ctx),
+               "key: #{key}"
       end
 
       assert File.exists?(outside)
@@ -440,7 +526,8 @@ defmodule AshStorage.Service.DiskTest do
 
     test "exists?/2 rejects them", %{ctx: ctx, outside: outside} do
       for key <- unsafe_keys(outside) do
-        assert {:error, :einval} = Disk.exists?(key, ctx), "key: #{key}"
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.exists?(key, ctx),
+               "key: #{key}"
       end
     end
 

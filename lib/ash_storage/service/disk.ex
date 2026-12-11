@@ -57,9 +57,22 @@ defmodule AshStorage.Service.Disk do
   Set `owner_only: false` when another user has to read the files, for example
   a web server that serves the root itself, and control the modes with the
   umask. On Windows the option has no effect.
+
+  ## Errors
+
+  File-system errors are returned as `AshStorage.Error` exceptions. A read
+  of a key that holds no regular file (nothing there, a directory, a path
+  below a file) is `AshStorage.Error.NotFound`; `:eacces` and `:eperm` are
+  `AshStorage.Error.Denied`; a key that leaves the root, a missing `:root`,
+  or an upload to a path that cannot take a file is
+  `AshStorage.Error.Invalid`; any other error of the file system, such as
+  `:enospc`, is `AshStorage.Error.Unavailable` with the POSIX error as its
+  `:reason`. `delete/2` returns `:ok` for a key that holds no file.
   """
 
   @behaviour AshStorage.Service
+
+  alias AshStorage.Error
 
   @default_chunk_size 65_536
   @file_mode 0o600
@@ -74,13 +87,15 @@ defmodule AshStorage.Service.Disk do
 
   @impl true
   def upload(key, io, %AshStorage.Service.Context{} = ctx) do
-    root = Keyword.fetch!(ctx.service_opts, :root)
     owner_only? = owner_only!(ctx.service_opts)
 
-    with {:ok, safe_path} <- safe_file_path(root, key),
+    with {:ok, safe_path} <- path(key, ctx),
          :ok <- ensure_directory(Path.dirname(safe_path), owner_only?),
-         :ok <- prepare_file(safe_path, owner_only?) do
-      write_file(safe_path, io)
+         :ok <- prepare_file(safe_path, owner_only?),
+         :ok <- write_file(safe_path, io) do
+      :ok
+    else
+      {:error, reason} -> {:error, error(:upload, key, reason)}
     end
   end
 
@@ -149,14 +164,23 @@ defmodule AshStorage.Service.Disk do
   # sobelow_skip ["Traversal.FileModule"]
   @impl true
   def download(key, %AshStorage.Service.Context{} = ctx) do
-    root = Keyword.fetch!(ctx.service_opts, :root)
-
-    with {:ok, safe_path} <- safe_file_path(root, key),
-         {:ok, data} <- File.read(safe_path),
-         :ok <- verify_md5(data, ctx.expected_md5) do
+    with {:ok, safe_path} <- path(key, ctx),
+         {:ok, data} <- read_regular_file(safe_path),
+         :ok <- verify_md5(data, ctx.expected_md5, key) do
       {:ok, data}
     else
-      {:error, :enoent} -> {:error, :not_found}
+      {:error, %{__exception__: true} = error} -> {:error, error}
+      {:error, reason} -> {:error, error(:download, key, reason)}
+    end
+  end
+
+  # `File.read/1` reads whatever the path opens, so a device or a FIFO under
+  # the root would be read too; only a regular file holds a stored file.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_regular_file(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular}} -> File.read(path)
+      {:ok, %File.Stat{}} -> {:error, :not_regular}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -176,65 +200,48 @@ defmodule AshStorage.Service.Disk do
   # sobelow_skip ["Traversal.FileModule"]
   @doc false
   @spec file_path(AshStorage.Service.key(), AshStorage.Service.Context.t()) ::
-          {:ok, Path.t()} | {:error, :not_found | :einval | :eisdir | File.posix()}
+          {:ok, Path.t()} | {:error, AshStorage.Error.t()}
   def file_path(key, %AshStorage.Service.Context{} = ctx) do
-    root = Keyword.fetch!(ctx.service_opts, :root)
-
-    with {:ok, safe_path} <- safe_file_path(root, key),
+    with {:ok, safe_path} <- path(key, ctx),
          {:ok, %File.Stat{type: :regular}} <- File.stat(safe_path) do
       {:ok, safe_path}
     else
-      {:ok, %File.Stat{}} ->
-        {:error, :eisdir}
-
-      {:error, :enoent} ->
-        {:error, :not_found}
-
-      {:error, reason} ->
-        {:error, reason}
+      {:ok, %File.Stat{}} -> {:error, error(:stream_download, key, :not_regular)}
+      {:error, reason} -> {:error, error(:stream_download, key, reason)}
     end
   end
 
   # sobelow_skip ["Traversal.FileModule"]
   @impl true
   def delete(key, %AshStorage.Service.Context{} = ctx) do
-    root = Keyword.fetch!(ctx.service_opts, :root)
-
-    with {:ok, safe_path} <- safe_file_path(root, key),
+    with {:ok, safe_path} <- path(key, ctx),
          :ok <- File.rm(safe_path) do
       :ok
     else
-      {:error, :enoent} -> :ok
-      {:error, reason} -> {:error, reason}
+      # No file under the key: nothing there, or a path below a file
+      {:error, reason} when reason in [:enoent, :enotdir] -> :ok
+      {:error, reason} -> {:error, error(:delete, key, reason)}
     end
   end
 
   # sobelow_skip ["Traversal.FileModule"]
   @impl true
   def exists?(key, %AshStorage.Service.Context{} = ctx) do
-    root = Keyword.fetch!(ctx.service_opts, :root)
-
-    case safe_file_path(root, key) do
-      {:ok, safe_path} ->
-        {:ok, File.exists?(safe_path)}
-
-      {:error, _} = err ->
-        err
+    case path(key, ctx) do
+      {:ok, safe_path} -> {:ok, File.exists?(safe_path)}
+      {:error, reason} -> {:error, error(:exists?, key, reason)}
     end
   end
 
   # sobelow_skip ["Crypto.WeakHash", "Traversal.FileModule"]
   @impl true
   def head(key, %AshStorage.Service.Context{} = ctx) do
-    root = Keyword.fetch!(ctx.service_opts, :root)
-
-    with {:ok, safe_path} <- safe_file_path(root, key),
-         {:ok, %File.Stat{size: size}} <- File.stat(safe_path),
-         {:ok, data} <- File.read(safe_path) do
-      {:ok, %{etag: nil, content_md5: Base.encode64(:erlang.md5(data)), byte_size: size}}
+    with {:ok, safe_path} <- path(key, ctx),
+         {:ok, data} <- read_regular_file(safe_path) do
+      {:ok,
+       %{etag: nil, content_md5: Base.encode64(:erlang.md5(data)), byte_size: byte_size(data)}}
     else
-      {:error, :enoent} -> {:error, :not_found}
-      {:error, reason} -> {:error, reason}
+      {:error, reason} -> {:error, error(:head, key, reason)}
     end
   end
 
@@ -268,26 +275,49 @@ defmodule AshStorage.Service.Disk do
 
   @impl true
   def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
-    base_url = Keyword.fetch!(ctx.service_opts, :base_url)
+    case Keyword.get(ctx.service_opts, :base_url) do
+      base_url when is_binary(base_url) ->
+        {:ok,
+         %{
+           url: "#{base_url}/disk/#{key}",
+           method: :put,
+           headers: %{
+             "content-type" =>
+               Keyword.get(ctx.service_opts, :content_type, "application/octet-stream")
+           }
+         }}
 
-    {:ok,
-     %{
-       url: "#{base_url}/disk/#{key}",
-       method: :put,
-       headers: %{
-         "content-type" =>
-           Keyword.get(ctx.service_opts, :content_type, "application/octet-stream")
-       }
-     }}
+      _ ->
+        {:error, error(:direct_upload, key, :missing_base_url)}
+    end
   end
 
-  defp verify_md5(_data, nil), do: :ok
+  defp verify_md5(_data, nil, _key), do: :ok
 
   # sobelow_skip ["Crypto.WeakHash"]
-  defp verify_md5(data, expected) do
-    if Base.encode64(:erlang.md5(data)) == expected,
-      do: :ok,
-      else: {:error, :checksum_mismatch}
+  defp verify_md5(data, expected, key) do
+    case Base.encode64(:erlang.md5(data)) do
+      ^expected ->
+        :ok
+
+      actual ->
+        {:error,
+         %Error.ChecksumMismatch{
+           operation: :download,
+           key: key,
+           algorithm: :md5,
+           expected: expected,
+           actual: actual
+         }}
+    end
+  end
+
+  # The path a key names under the root, or the reason there is none
+  defp path(key, %AshStorage.Service.Context{} = ctx) do
+    case Keyword.get(ctx.service_opts, :root) do
+      root when is_binary(root) and root != "" -> safe_file_path(root, key)
+      _ -> {:error, :missing_root}
+    end
   end
 
   defp safe_file_path(root, key) do
@@ -296,7 +326,34 @@ defmodule AshStorage.Service.Disk do
         {:ok, Path.join(root, path)}
 
       :error ->
-        {:error, :einval}
+        {:error, :invalid_key}
     end
+  end
+
+  # How a file-system error reads as an `AshStorage.Error`. On a read, a path
+  # that is a directory, that goes below a file, or that is not a regular file
+  # holds no file, as a path that does not exist. On an upload such a path
+  # cannot take the file, which is the key's fault.
+  defp error(operation, key, reason)
+       when operation == :upload and reason in [:eisdir, :enotdir] do
+    %Error.Invalid{operation: operation, key: key, reason: reason}
+  end
+
+  defp error(operation, key, reason)
+       when operation != :upload and reason in [:enoent, :enotdir, :eisdir, :not_regular] do
+    %Error.NotFound{operation: operation, key: key}
+  end
+
+  defp error(operation, key, reason)
+       when reason in [:invalid_key, :missing_root, :missing_base_url] do
+    %Error.Invalid{operation: operation, key: key, reason: reason}
+  end
+
+  defp error(operation, key, reason) when reason in [:eacces, :eperm] do
+    %Error.Denied{operation: operation, key: key, reason: reason}
+  end
+
+  defp error(operation, key, reason) do
+    %Error.Unavailable{operation: operation, key: key, reason: reason}
   end
 end

@@ -130,6 +130,15 @@ defmodule AshStorage.MixProject do
           AshStorage.Key,
           AshStorage.Token
         ],
+        Errors: [
+          AshStorage.Error,
+          AshStorage.Error.ChecksumMismatch,
+          AshStorage.Error.Denied,
+          AshStorage.Error.Invalid,
+          AshStorage.Error.NotFound,
+          AshStorage.Error.Unavailable,
+          AshStorage.Error.Unsupported
+        ],
         Checks: [
           AshStorage.Checks.AshStorageInteraction
         ],

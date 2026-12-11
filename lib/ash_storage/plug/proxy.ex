@@ -50,7 +50,9 @@ defmodule AshStorage.Plug.Proxy do
 
   A request whose key is empty, contains a control character, starts with `/`
   or `\\`, or has a `..` segment gets `404` before the signature is checked and
-  without a call to the service. See [Storage keys](storage-keys.md).
+  without a call to the service. See [Storage keys](storage-keys.md). A key
+  for which the service returns `AshStorage.Error.NotFound` gets `404`, and
+  any other error of the service `502`.
 
   On a signed mount the content type comes from the token's content type, else
   from the extension of the token's filename, else from the key. On an unsigned
@@ -108,7 +110,7 @@ defmodule AshStorage.Plug.Proxy do
               |> Plug.Conn.send_resp(200, data)
               |> Plug.Conn.halt()
 
-            {:error, :not_found} ->
+            {:error, %AshStorage.Error.NotFound{}} ->
               conn |> Plug.Conn.send_resp(404, "Not Found") |> Plug.Conn.halt()
 
             {:error, _reason} ->

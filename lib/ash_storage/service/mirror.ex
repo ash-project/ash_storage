@@ -16,7 +16,7 @@ defmodule AshStorage.Service.Mirror do
   The first child is the *primary*. All write operations fan out to every
   child sequentially in declaration order; reads, `url/2`, and `direct_upload/2`
   go through the primary (with read-time fall-through to secondaries on
-  `:not_found`).
+  `AshStorage.Error.NotFound`).
 
   ## Semantics
 
@@ -24,12 +24,13 @@ defmodule AshStorage.Service.Mirror do
   |-------------------|-------------------------------------------------------------|
   | `upload/3`        | Each child in order. First error halts and propagates.      |
   | `delete/2`        | Each child in order. First error halts and propagates.      |
-  | `download/2`      | Primary first; on `:not_found` fall through to secondaries. |
+  | `download/2`      | Primary first; on `NotFound` fall through to secondaries.   |
   | `exists?/2`       | Primary first; same fall-through as `download/2`.           |
   | `url/2`           | Primary only.                                               |
   | `direct_upload/2` | Primary only.                                               |
 
-  Non-`:not_found` read errors are not swallowed — they propagate immediately.
+  Read errors other than `AshStorage.Error.NotFound` are not swallowed — they
+  propagate immediately.
 
   ## Partial-failure cleanup
 
@@ -158,7 +159,7 @@ defmodule AshStorage.Service.Mirror do
 
   @impl true
   def download(key, %Context{} = ctx) do
-    try_in_order(children!(ctx), & &1.module.download(key, build_child_ctx(&1, ctx)))
+    try_in_order(children!(ctx), key, & &1.module.download(key, build_child_ctx(&1, ctx)))
   end
 
   @impl true
@@ -220,12 +221,13 @@ defmodule AshStorage.Service.Mirror do
     %{parent | service_opts: child.opts}
   end
 
-  defp try_in_order([], _fun), do: {:error, :not_found}
+  defp try_in_order([], key, _fun),
+    do: {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
 
-  defp try_in_order([child | rest], fun) do
+  defp try_in_order([child | rest], key, fun) do
     case fun.(child) do
       {:ok, _} = ok -> ok
-      {:error, :not_found} -> try_in_order(rest, fun)
+      {:error, %AshStorage.Error.NotFound{}} -> try_in_order(rest, key, fun)
       {:error, _} = error -> error
     end
   end
@@ -236,7 +238,7 @@ defmodule AshStorage.Service.Mirror do
     case fun.(child) do
       {:ok, true} -> {:ok, true}
       {:ok, false} -> try_in_order_exists(rest, fun)
-      {:error, :not_found} -> try_in_order_exists(rest, fun)
+      {:error, %AshStorage.Error.NotFound{}} -> try_in_order_exists(rest, fun)
       {:error, _} = error -> error
     end
   end

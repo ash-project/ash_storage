@@ -2109,3 +2109,88 @@ signed blob id with `AshStorage.Token.verify/3`, the blob resource's
 `signing_secret` and `purpose: :attach_blob`, and read the blob whose key is
 in the `b` claim. Read `:fields` as a map. A service of your own can return
 `:expires_at`, a `DateTime`, for the struct to carry.
+
+## Custom services
+
+The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
+section lists each change a custom service has to make, and what
+changes for code that calls a service.
+
+### Errors are structs
+
+What changed: a service returns `{:error, error}` where `error` is one of the
+exceptions in `AshStorage.Error`, instead of an atom or a provider's term.
+The bundled services do so, and the library uses the same exceptions where
+it checks something itself.
+
+| Condition | Before | After |
+|---|---|---|
+| no file under the key | `:not_found` | `%AshStorage.Error.NotFound{}` |
+| a Disk key that names a directory, or a path below a file | `:eisdir`, `:enotdir` | `%AshStorage.Error.NotFound{}` |
+| credentials or signature refused | `{401, body}`, `{403, body}`, `:eacces` | `%AshStorage.Error.Denied{}` |
+| the service failed or could not be reached | `{500, body}`, a transport error, `:enospc` | `%AshStorage.Error.Unavailable{}` |
+| the request cannot succeed | `:missing_credentials`, `:einval`, `{400, body}` | `%AshStorage.Error.Invalid{}` |
+| the bytes do not match their checksum | `:checksum_mismatch`, `{400, body}` | `%AshStorage.Error.ChecksumMismatch{}` |
+
+`AshStorage.Error.Unsupported` is for a service that cannot do what was
+asked. Each exception has `:service`, `:operation` and `:key`, and some a
+`:reason`, which is a status, an error code of the provider or a POSIX
+error. None holds a response body or an option value. Each is reported
+inside the Ash error of its class when it leaves an action, so
+`Exception.message/1` of the action's error names it.
+
+`AshStorage.Plug.Proxy` answers `404` for `NotFound` and `502` for any other
+error. A Disk key that names a directory or a path below a file now gets
+`404` there, as it does from `AshStorage.Plug.DiskServe`, where it got `502`.
+
+Who this affects: code that matches the error of
+`AshStorage.Operations.download/2`, `stream_download/2` or a service
+callback, and custom services.
+
+What to do: match the struct instead of the atom.
+
+```elixir
+# before
+case AshStorage.Operations.download(blob) do
+  {:error, :not_found} -> :gone
+  {:error, :checksum_mismatch} -> :corrupt
+  other -> other
+end
+
+# after
+case AshStorage.Operations.download(blob) do
+  {:error, %AshStorage.Error.NotFound{}} -> :gone
+  {:error, %AshStorage.Error.ChecksumMismatch{}} -> :corrupt
+  other -> other
+end
+```
+
+In a custom service, return the exception that fits, with the
+callback's name and the key:
+
+```elixir
+# before
+def download(key, ctx) do
+  case fetch(key, ctx) do
+    {:ok, data} -> {:ok, data}
+    {:error, :missing} -> {:error, :not_found}
+    {:error, reason} -> {:error, reason}
+  end
+end
+
+# after
+def download(key, ctx) do
+  case fetch(key, ctx) do
+    {:ok, data} ->
+      {:ok, data}
+
+    {:error, :missing} ->
+      {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
+
+    {:error, reason} ->
+      {:error, %AshStorage.Error.Unavailable{operation: :download, key: key, reason: reason}}
+  end
+end
+```
+
+`delete/2` returns `:ok` for a key with no file, not `NotFound`.

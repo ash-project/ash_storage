@@ -338,7 +338,7 @@ defmodule AshStorage.VariantClaimsPgTest do
       source = source!("refuse")
       RefusingUploadService.watch_missing_deletes()
 
-      assert {:error, :upload_refused} = generate(source, :thumb)
+      assert {:error, %AshStorage.Error.Denied{reason: 403}} = generate(source, :thumb)
       assert %{variant_status: :failed, key: key} = row(source, :thumb)
       assert_received {:missing_delete, ^key}
     end
