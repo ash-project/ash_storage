@@ -21,7 +21,6 @@ defmodule AshStorage.Pipeline.Rows do
     :byte_size,
     :checksum,
     :service_name,
-    :service_opts,
     :metadata
   ]
 
@@ -53,7 +52,6 @@ defmodule AshStorage.Pipeline.Rows do
     :variant_status,
     :key,
     :service_name,
-    :service_opts,
     :filename,
     :content_type,
     :byte_size,
@@ -81,9 +79,9 @@ defmodule AshStorage.Pipeline.Rows do
   with the extra attributes the service returned from `upload/3`. They are
   held to what a new blob takes, since the row was created without them.
   """
-  @spec store_blob(struct(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
-  def store_blob(blob, extra, opts) do
-    with :ok <- check_new_blob(extra, @blob_attributes, blob.service_name),
+  @spec store_blob(struct(), map(), module(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def store_blob(blob, extra, service_mod, opts) do
+    with :ok <- check_new_blob(extra, @blob_attributes, service_mod),
          {:ok, extra} <- normalize_checksum(extra) do
       blob
       |> Ash.Changeset.for_update(:update_blob, %{}, Keyword.take(opts, @changeset_opts))

@@ -15,37 +15,4 @@ defmodule AshStorage.Pipeline.Target do
           attachment_resource: Ash.Resource.t(),
           owner: AshStorage.Pipeline.Owner.t()
         }
-
-  @doc "The service options persisted on `blob`, cast back to a keyword list."
-  @spec persisted_service_opts(struct()) :: keyword()
-  def persisted_service_opts(blob) do
-    service_mod = blob.service_name
-
-    if Code.ensure_loaded?(service_mod) and
-         function_exported?(service_mod, :service_opts_fields, 0) do
-      fields = service_mod.service_opts_fields()
-
-      case Ash.Type.cast_stored(Ash.Type.Keyword, blob.service_opts || %{}, fields: fields) do
-        {:ok, opts} -> opts
-        _ -> []
-      end
-    else
-      []
-    end
-  end
-
-  @doc "The part of `service_opts` that is stored on a new blob."
-  @spec persistable_service_opts(module(), keyword()) :: map()
-  def persistable_service_opts(service_mod, service_opts) do
-    if Code.ensure_loaded?(service_mod) and
-         function_exported?(service_mod, :service_opts_fields, 0) do
-      field_names = Keyword.keys(service_mod.service_opts_fields())
-
-      service_opts
-      |> Keyword.take(field_names)
-      |> Map.new()
-    else
-      %{}
-    end
-  end
 end

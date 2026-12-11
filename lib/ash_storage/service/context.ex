@@ -9,8 +9,15 @@ defmodule AshStorage.Service.Context do
 
   ## Fields
 
-  - `:service_opts` - keyword options from the `{ServiceModule, opts}` tuple
-  - `:resource` - the host resource module (e.g. `MyApp.Post`), or `nil`
+  - `:service_opts` - keyword options from the service's `{module, opts}`
+    definition
+  - `:service` - the name of the service, as the blob resource declares it
+    (e.g. `:primary`), or `nil` when the service was not resolved by name
+  - `:blob_resource` - the blob resource that declares the service, or `nil`
+  - `:blob` - the blob row the call is for, when it is for an existing
+    blob; `nil` for a new upload
+  - `:resource` - the host resource module (e.g. `MyApp.Post`) when the call
+    comes through one, or `nil`
   - `:attachment` - the `%AttachmentDefinition{}` struct, or `nil`
   - `:actor` - the current actor, or `nil`
   - `:tenant` - the current tenant, or `nil`
@@ -40,6 +47,9 @@ defmodule AshStorage.Service.Context do
   `put_blob_metadata/2` before invoking a service callback directly.
   """
   defstruct [
+    :service,
+    :blob_resource,
+    :blob,
     :resource,
     :attachment,
     :actor,
@@ -51,6 +61,9 @@ defmodule AshStorage.Service.Context do
   ]
 
   @type t :: %__MODULE__{
+          service: atom() | nil,
+          blob_resource: module() | nil,
+          blob: struct() | nil,
           resource: module() | nil,
           attachment: struct() | nil,
           actor: term(),
@@ -64,12 +77,16 @@ defmodule AshStorage.Service.Context do
   @doc """
   Build a context from service opts and optional extras.
 
-  Recognized keys in `extras`: `:resource`, `:attachment`, `:actor`,
-  `:tenant`, `:content_type`, `:filename`. Anything else is ignored.
+  Recognized keys in `extras`: `:service`, `:blob_resource`, `:blob`,
+  `:resource`, `:attachment`, `:actor`, `:tenant`, `:content_type`,
+  `:filename`. Anything else is ignored.
   """
   def new(service_opts, extras \\ []) when is_list(service_opts) do
     %__MODULE__{
       service_opts: service_opts,
+      service: Keyword.get(extras, :service),
+      blob_resource: Keyword.get(extras, :blob_resource),
+      blob: Keyword.get(extras, :blob),
       resource: Keyword.get(extras, :resource),
       attachment: Keyword.get(extras, :attachment),
       actor: Keyword.get(extras, :actor),

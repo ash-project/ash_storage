@@ -266,7 +266,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     assert Store.list_keys() == [blob.key]
 
     # once the service deletes again, a later purge removes it
-    Ash.Seed.update!(blob, %{service_name: Store})
+    Ash.Seed.update!(blob, %{service_name: "test"})
 
     capture_log(fn ->
       assert {:ok, %{purged: 1}} = Operations.purge_marked(Undeletable.Blob)

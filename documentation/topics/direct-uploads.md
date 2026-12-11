@@ -86,7 +86,7 @@ Azure-specific checklist:
 
 - Create the blob container before uploads begin; the service creates blobs, not containers.
 - Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers your client sends, including `x-ms-blob-type` and `content-type`.
-- Prefer `:account_key_env` or `:sas_token_env` over literal secrets. Literal `:account_key` and `:sas_token` values work for immediate service requests but are not persisted on blob records. Use env-backed credentials for attachment flows that later operate from stored blobs, including purge, analysis, and variants.
+- Prefer `:account_key_env` or `:sas_token_env` over literal secrets in source. Literal `:account_key` and `:sas_token` values, set in `config/runtime.exs` for example, work as well: a blob's row holds only the name of its service, so every operation uses the definition as it is configured then.
 - If shared-key access is disabled on the storage account, configure a pre-generated SAS with `:sas_token_env` for now; managed identity / Azure AD user-delegation SAS support is not implemented yet.
 - If you provide a static SAS token via `:sas_token`/`:sas_token_env`, it is reused for every Azure operation. Use a container/account SAS with the needed permissions: read (`r`) for URLs/downloads/existence checks, create/write (`c`, `w`) for uploads/direct uploads, and delete (`d`) for purges.
 

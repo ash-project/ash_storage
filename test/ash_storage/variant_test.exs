@@ -93,6 +93,8 @@ defmodule AshStorage.VariantTest do
       assert ctx != nil
       assert ctx.content_type == "text/plain"
       assert ctx.filename == "eager_uppercase_test.txt"
+      # the call is for the variant's row, not the source's
+      assert ctx.blob.id == eager.id
     end
 
     test "passes opts to transform" do

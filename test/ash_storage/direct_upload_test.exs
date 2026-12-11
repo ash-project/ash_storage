@@ -156,7 +156,7 @@ defmodule AshStorage.DirectUploadTest do
       assert blob.filename == "photo.jpg"
       assert blob.content_type == "image/jpeg"
       assert blob.byte_size == 12_345
-      assert blob.service_name == AshStorage.Service.Test
+      assert blob.service_name == "test"
 
       assert result.url =~ "http://test.local/storage/direct/"
       assert result.method == :put
@@ -414,7 +414,7 @@ defmodule AshStorage.DirectUploadTest do
         Ash.Seed.seed!(AshStorage.Test.Blob, %{
           key: "variant-#{System.unique_integer([:positive])}",
           filename: "v.txt",
-          service_name: CountingService,
+          service_name: "counting",
           state: :stored,
           variant_of_blob_id: source.id,
           variant_name: "v",

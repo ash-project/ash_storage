@@ -37,7 +37,7 @@ defmodule AshStorage.BlobResourceTest do
 
     test "has service_name attribute" do
       attr = Ash.Resource.Info.attribute(Blob, :service_name)
-      assert attr.type == Ash.Type.Atom
+      assert attr.type == Ash.Type.String
       assert attr.allow_nil? == false
     end
 

@@ -162,7 +162,7 @@ defmodule AshStorage.AttributeVisibilityTest do
       assert error.message =~ "Cannot accept `[:key]` because they are not writable"
 
       blob =
-        Ash.Seed.seed!(module, %{key: "k", filename: "f", service_name: AshStorage.Service.Test})
+        Ash.Seed.seed!(module, %{key: "k", filename: "f", service_name: "test"})
 
       assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Invalid.NoSuchInput{input: :key}]}} =
                Ash.update(blob, %{key: "other"}, action: :rekey)
@@ -254,7 +254,7 @@ defmodule AshStorage.AttributeVisibilityTest do
 
       # the caller's metadata is not the library's to change
       for attrs <- [
-            %{service_name: AshStorage.Service.Disk},
+            %{service_name: "other"},
             %{key: "elsewhere"},
             %{metadata: %{"a" => 1}}
           ] do

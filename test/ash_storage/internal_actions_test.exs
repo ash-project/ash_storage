@@ -63,7 +63,7 @@ defmodule AshStorage.InternalActionsTest do
       attachment = compile(:attachment, :paged)
 
       for key <- ["a", "b"] do
-        Ash.Seed.seed!(blob, %{key: key, filename: "f", service_name: AshStorage.Service.Test})
+        Ash.Seed.seed!(blob, %{key: key, filename: "f", service_name: "test"})
         Ash.Seed.seed!(attachment, %{name: key, blob_id: Ash.UUID.generate()})
       end
 

@@ -299,7 +299,7 @@ defmodule AshStorage.VariantJobPgTest do
           %{
             key: AshStorage.generate_key(),
             filename: "#{name}.txt",
-            service_name: Store,
+            service_name: "test",
             variant_of_blob_id: blob.id,
             variant_name: name,
             variant_digest: digest
@@ -352,7 +352,7 @@ defmodule AshStorage.VariantJobPgTest do
         %{
           key: AshStorage.generate_key(),
           filename: "#{name}.txt",
-          service_name: Store,
+          service_name: "test",
           variant_of_blob_id: blob.id,
           variant_name: name,
           variant_digest: digest

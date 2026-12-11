@@ -250,12 +250,11 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:ok, %{status: 200, body: "expiry test"}} = Req.get(url)
     end
 
-    test "expires_in survives a context rebuilt from blob.parsed_service_opts" do
-      # Async/blob-driven flows (custom URL calcs operating on a stored blob,
-      # background workers, etc.) reconstruct the service context from
-      # blob.parsed_service_opts. A documented service option that silently
-      # falls back to defaults in that path is a footgun: the user configures
-      # `expires_in: 120` in the DSL and gets 3600s SAS URLs in async code.
+    test "expires_in reaches a context resolved from the blob's row" do
+      # Flows that start from a stored blob (custom URL calcs, background
+      # workers, etc.) resolve the service from the name on the row. A
+      # documented service option that fell back to its default there would
+      # give 3600s SAS URLs where `expires_in: 120` is configured.
       Application.put_env(:ash_storage, AshStorage.Test.Blob,
         services: [
           configurable:
@@ -277,8 +276,9 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
           content_type: "text/plain"
         )
 
-      blob = Ash.load!(blob, :parsed_service_opts)
-      ctx = Context.new(blob.parsed_service_opts || [])
+      {:ok, {AzureBlob, ctx}} =
+        AshStorage.Pipeline.Service.for_blob(blob, %AshStorage.Pipeline.Scope{})
+
       url = AzureBlob.url(blob.key, ctx)
 
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
@@ -286,7 +286,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       diff = DateTime.diff(expires_at, DateTime.utc_now(), :second)
 
       assert diff in 60..240,
-             "expected SAS expiry ~120s away, got #{diff}s — :expires_in did not survive parsed_service_opts"
+             "expected SAS expiry ~120s away, got #{diff}s — :expires_in did not reach the context"
     after
       Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
@@ -393,7 +393,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         )
 
       assert blob.filename == "azuretest.txt"
-      assert blob.service_name == AshStorage.Service.AzureBlob
+      assert blob.service_name == "configurable"
 
       # Verify file is actually in Azure Blob Storage.
       assert {:ok, "azure file content"} = AzureBlob.download(blob.key, ctx())
@@ -420,21 +420,19 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert post.avatar_url =~ "sig="
       assert {:ok, %{status: 200, body: "azure file content"}} = Req.get(post.avatar_url)
 
-      # Purge should remove from Azure Blob Storage. The persisted service opts only
-      # contain the env var name, so this also verifies env-backed async credentials.
+      # Purge should remove from Azure Blob Storage, through the service the
+      # row names.
       {:ok, _} = AshStorage.Operations.purge(post, :avatar)
       assert {:ok, false} = AzureBlob.exists?(blob.key, ctx())
     after
       Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
 
-    test "literal :account_key is not persisted on blob records, breaking async flows" do
-      # Regression test for the documented gotcha: literal :account_key works for
-      # the immediate request path because the live context has it, but the credential
-      # is intentionally excluded from service_opts_fields. Async/blob-driven flows
-      # rebuild the context from blob.parsed_service_opts and must therefore fall
-      # back to env-backed credentials. Pointing :account_key_env at a deliberately
-      # missing env var proves the literal credential never reaches that code path.
+    test "a literal :account_key carries a purge that starts from the row" do
+      # The row holds only the service's name, so a flow that starts from it
+      # uses the definition as configured, literal credentials included.
+      # Pointing :account_key_env at a missing variable proves the literal one
+      # is used.
       missing_env = "MISSING_AZURE_KEY_FOR_TEST_#{System.unique_integer([:positive])}"
       System.delete_env(missing_env)
 
@@ -453,7 +451,6 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         |> Ash.Changeset.for_create(:create, %{title: "literal cred post"})
         |> Ash.create!()
 
-      # Attach succeeds — the live changeset context carries the literal account key.
       {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(post, :avatar, "literal cred content",
           filename: "literal.txt",
@@ -461,28 +458,15 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         )
 
       assert {:ok, "literal cred content"} = AzureBlob.download(blob.key, ctx())
-
-      # The persisted map only contains fields declared in service_opts_fields/0.
-      stored_opts = blob.service_opts || %{}
-      refute Map.has_key?(stored_opts, :account_key)
-      refute Map.has_key?(stored_opts, "account_key")
-
-      # parsed_service_opts is what async/blob-driven flows rebuild a context from.
-      blob = Ash.load!(blob, :parsed_service_opts)
-      parsed = blob.parsed_service_opts || []
-      refute Keyword.has_key?(parsed, :account_key)
+      refute inspect(blob) =~ @account_key
 
       # :purge_blob refuses a blob an attachment still references, so detach
       # first; that leaves the blob and its file in place.
       {:ok, _} = AshStorage.Operations.detach(post, :avatar)
 
-      # Calling :purge_blob directly drives the same code path AshOban would:
-      # without an env-backed credential it cannot resolve the account key.
-      assert {:error, error} = Ash.destroy(blob, action: :purge_blob, return_destroyed?: true)
-      assert Exception.message(error) =~ "missing_credentials"
-
-      # The file is still in storage — clean it up via the env-backed test context.
-      assert :ok = AzureBlob.delete(blob.key, ctx())
+      # Calling :purge_blob directly drives the same code path AshOban would.
+      assert :ok = Ash.destroy(blob, action: :purge_blob)
+      assert {:ok, false} = AzureBlob.exists?(blob.key, ctx())
     after
       Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
@@ -511,7 +495,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       blob = AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)
 
       assert blob.filename == "direct.txt"
-      assert blob.service_name == AshStorage.Service.AzureBlob
+      assert blob.service_name == "configurable"
       assert upload_url =~ "sig="
       assert headers["x-ms-blob-type"] == "BlockBlob"
 

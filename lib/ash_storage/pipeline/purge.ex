@@ -110,17 +110,19 @@ defmodule AshStorage.Pipeline.Purge do
   gone, so that a row that can't be destroyed keeps its file and a file that
   can't be deleted rolls the destroy back. Where it has none, nothing could
   be rolled back, so the file is deleted now, before the row: a file that
-  can't be deleted fails the purge with the row still there.
+  can't be deleted fails the purge with the row still there. A blob whose
+  service cannot be resolved by the name on its row fails with that error,
+  and its row stays.
   """
   @spec delete_or_defer(struct(), Scope.t(), Target.t() | nil) ::
-          {:ok, [deletion()]} | {:error, String.t()}
+          {:ok, [deletion()]} | {:error, term()}
   def delete_or_defer(blob, %Scope{} = scope, target \\ nil) do
-    deletion = deletion(blob, scope, target)
-
-    if Ash.DataLayer.data_layer_can?(blob.__struct__, :transact) do
-      {:ok, [deletion]}
-    else
-      with :ok <- delete_file(deletion), do: {:ok, []}
+    with {:ok, deletion} <- deletion(blob, scope, target) do
+      if Ash.DataLayer.data_layer_can?(blob.__struct__, :transact) do
+        {:ok, [deletion]}
+      else
+        with :ok <- delete_file(deletion), do: {:ok, []}
+      end
     end
   end
 
@@ -303,8 +305,10 @@ defmodule AshStorage.Pipeline.Purge do
   @spec discard_files(struct(), Scope.t(), Target.t()) :: :ok
   def discard_files(blob, %Scope{} = scope, %Target{} = target) do
     for discarded <- variants(blob, scope) ++ [blob] do
-      case delete_file(deletion(discarded, scope, target)) do
-        :ok -> :ok
+      with {:ok, deletion} <- deletion(discarded, scope, target),
+           :ok <- delete_file(deletion) do
+        :ok
+      else
         {:error, reason} -> log_discard_error(blob, reason)
       end
     end
@@ -352,8 +356,10 @@ defmodule AshStorage.Pipeline.Purge do
     )
   end
 
+  # The file of `blob`, with the service its row names
   defp deletion(blob, scope, target) do
-    {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(blob, scope, target)
-    {service_mod, ctx, blob.key}
+    with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_blob(blob, scope, target) do
+      {:ok, {service_mod, ctx, blob.key}}
+    end
   end
 end

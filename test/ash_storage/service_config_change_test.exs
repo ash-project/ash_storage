@@ -18,11 +18,13 @@ defmodule AshStorage.ServiceConfigChangeTest do
     end)
   end
 
-  defp use_root(root) do
+  defp use_root(root, services \\ []) do
     Application.put_env(:ash_storage, AshStorage.Test.Blob,
-      services: [configurable: {AshStorage.Service.Disk, root: root, base_url: "/files"}]
+      services: [configurable: disk(root)] ++ services
     )
   end
+
+  defp disk(root), do: {AshStorage.Service.Disk, root: root, base_url: "/files"}
 
   # A post whose avatar was uploaded while files went to the old root, after
   # which the configured service moved to the new root.
@@ -43,6 +45,16 @@ defmodule AshStorage.ServiceConfigChangeTest do
     {post, blob}
   end
 
+  # A post whose avatar went to the old root under the name `:archive`, which
+  # the host named then; it names `:configurable`, on the new root, now. The
+  # row names the service its file is in.
+  defp post_with_avatar_in_archive do
+    {post, blob} = post_with_avatar_in_old_root()
+    use_root(@new_root, archive: disk(@old_root))
+    blob = Ash.Seed.update!(blob, %{service_name: "archive"})
+    {post, blob}
+  end
+
   test "a name redefined in config is used by the next upload" do
     {post, blob} = post_with_avatar_in_old_root()
 
@@ -54,7 +66,7 @@ defmodule AshStorage.ServiceConfigChangeTest do
   end
 
   test "purge deletes the file from the blob's service" do
-    {post, blob} = post_with_avatar_in_old_root()
+    {post, blob} = post_with_avatar_in_archive()
 
     assert {:ok, _} = Operations.purge(post, :avatar)
 
@@ -63,7 +75,7 @@ defmodule AshStorage.ServiceConfigChangeTest do
   end
 
   test "replacing via attach deletes the old file from the blob's service" do
-    {post, blob} = post_with_avatar_in_old_root()
+    {post, blob} = post_with_avatar_in_archive()
 
     {:ok, %{blob: new_blob}} = Operations.attach(post, :avatar, "new avatar", filename: "new.jpg")
 
@@ -72,7 +84,7 @@ defmodule AshStorage.ServiceConfigChangeTest do
   end
 
   test "replacing via AttachBlob deletes the old file from the blob's service" do
-    {post, blob} = post_with_avatar_in_old_root()
+    {post, blob} = post_with_avatar_in_archive()
 
     {:ok, upload} =
       Operations.prepare_direct_upload(ConfigurablePost, :avatar, filename: "new.jpg")
@@ -96,7 +108,7 @@ defmodule AshStorage.ServiceConfigChangeTest do
   end
 
   test "replacing via a file argument deletes the old file from the blob's service" do
-    {post, blob} = post_with_avatar_in_old_root()
+    {post, blob} = post_with_avatar_in_archive()
 
     path = Path.join(@root, "new.jpg")
     File.write!(path, "new avatar")

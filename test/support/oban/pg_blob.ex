@@ -17,6 +17,9 @@ defmodule AshStorage.Test.PgBlob do
   services do
     service :test, {AshStorage.Service.Test, []}
     service :refusing, {AshStorage.Test.RefusingUploadService, []}
+    service :failing_delete, {AshStorage.Test.FailingDeleteService, []}
+    # a Mirror with no children, which raises when it is called
+    service :raising, {AshStorage.Service.Mirror, []}
   end
 
   oban do

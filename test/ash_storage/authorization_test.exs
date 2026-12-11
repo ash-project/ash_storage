@@ -391,7 +391,7 @@ defmodule AshStorage.AuthorizationTest do
         Ash.Seed.seed!(PurgePolicyBlob, %{
           key: "k",
           filename: "f",
-          service_name: AshStorage.Service.Test
+          service_name: "test"
         })
 
       refute Ash.can?({blob, action}, %{role: :user})

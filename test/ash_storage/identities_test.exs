@@ -376,7 +376,7 @@ defmodule AshStorage.IdentitiesTest do
 
   describe "a blob's key" do
     test "names one file on a service" do
-      attrs = %{key: "taken/one", filename: "f", service_name: AshStorage.Service.Test}
+      attrs = %{key: "taken/one", filename: "f", service_name: "test"}
 
       assert {:ok, _} = Rows.create_blob(Keyed.Blob, attrs, :stored, [])
 
@@ -385,14 +385,14 @@ defmodule AshStorage.IdentitiesTest do
     end
 
     test "may be used by another service" do
-      attrs = %{key: "taken/two", filename: "f", service_name: AshStorage.Service.Test}
+      attrs = %{key: "taken/two", filename: "f", service_name: "test"}
 
       assert {:ok, _} = Rows.create_blob(Keyed.Blob, attrs, :stored, [])
 
       assert {:ok, _} =
                Rows.create_blob(
                  Keyed.Blob,
-                 %{attrs | service_name: AshStorage.Service.Disk},
+                 %{attrs | service_name: "no_head"},
                  :stored,
                  []
                )
@@ -492,7 +492,7 @@ defmodule AshStorage.IdentitiesTest do
 
   describe "under attribute multitenancy" do
     test "the same key is accepted in two tenants, and refused twice in one" do
-      attrs = %{key: "tenant/one", filename: "f", service_name: AshStorage.Service.Test}
+      attrs = %{key: "tenant/one", filename: "f", service_name: "test"}
       [a, b] = [Ash.UUID.generate(), Ash.UUID.generate()]
 
       assert {:ok, _} = Rows.create_blob(Tenanted.Blob, attrs, :stored, tenant: a)
@@ -581,7 +581,7 @@ defmodule AshStorage.IdentitiesTest do
 
       attrs = %{
         filename: "v",
-        service_name: AshStorage.Service.Test,
+        service_name: "test",
         variant_of_blob_id: source.id,
         variant_name: "upper",
         variant_digest: "d"

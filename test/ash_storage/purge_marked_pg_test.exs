@@ -30,14 +30,14 @@ defmodule AshStorage.PurgeMarkedPgTest do
 
     Ash.Seed.seed!(
       PgBlob,
-      Map.merge(%{key: key, filename: "x.txt", service_name: Store, state: state}, attrs)
+      Map.merge(%{key: key, filename: "x.txt", service_name: "test", state: state}, attrs)
     )
   end
 
   defp mark!(blob), do: Ash.Seed.update!(blob, %{state: :purging})
 
   defp fail_deletes!(blob),
-    do: Ash.Seed.update!(blob, %{service_name: AshStorage.Test.FailingDeleteService})
+    do: Ash.Seed.update!(blob, %{service_name: "failing_delete"})
 
   defp reload(blob), do: Ash.get!(PgBlob, blob.id, action: :read_blobs)
 
@@ -107,16 +107,16 @@ defmodule AshStorage.PurgeMarkedPgTest do
       assert reload(blob).state == :purging
       assert Store.exists?(blob.key)
 
-      Ash.Seed.update!(blob, %{service_name: Store})
+      Ash.Seed.update!(blob, %{service_name: "test"})
 
       assert {:ok, %{purged: 1, errors: []}} = Operations.purge_marked(PgBlob)
       assert {:error, _} = Ash.get(PgBlob, blob.id)
       refute Store.exists?(blob.key)
     end
 
-    # `Mirror` with no children on the row raises from `delete/2`
+    # the `:raising` service, a Mirror with no children, raises from `delete/2`
     test "keeps and logs a blob whose service raises" do
-      blob = :purging |> seeded!() |> Ash.Seed.update!(%{service_name: AshStorage.Service.Mirror})
+      blob = :purging |> seeded!() |> Ash.Seed.update!(%{service_name: "raising"})
 
       log =
         capture_log(fn ->

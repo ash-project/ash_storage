@@ -146,7 +146,7 @@ defmodule AshStorage.SweepPgTest do
         %{
           key: key,
           filename: "x.txt",
-          service_name: Store,
+          service_name: "test",
           state: :stored,
           inserted_at: past,
           updated_at: past

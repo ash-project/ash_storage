@@ -419,7 +419,7 @@ end
 
 is equivalent to writing the Mirror definition yourself, as above. The expansion happens each time the service is resolved, so the `:mirrors` form works the same way in the DSL and in app config.
 
-Mirror is configured at runtime via the blob resource's `services` section or app config; the child services are *not* persisted on the blob row. Attach, upload, url, download and delete from the host's actions work normally because the live config is in scope. A purge that starts from the blob row has only the stored options and fails with a clear error: with a `:purge_blob` trigger that is every purge, and `AshStorage.Operations.purge_marked/2` always ([#78](https://github.com/ash-project/ash_storage/issues/78)).
+A mirrored blob's row holds the name of the Mirror, so every operation on it, a purge that starts from the row included, reaches each child service as it is configured then.
 
 ### Live service integration tests
 

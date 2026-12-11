@@ -20,7 +20,10 @@ defmodule AshStorage.Test.Blob do
   services do
     service :test, {AshStorage.Service.Test, []}
     service :refusing, {AshStorage.Test.RefusingUploadService, []}
+    service :failing_delete, {AshStorage.Test.FailingDeleteService, []}
     service :configurable, {AshStorage.Service.Test, []}
+    # where blobs of `:configurable` lived before, in ServiceConfigChangeTest
+    service :archive, {AshStorage.Service.Test, []}
     service :variant, {AshStorage.Service.Test, []}
 
     service :mirrored,

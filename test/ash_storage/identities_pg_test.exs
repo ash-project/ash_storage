@@ -152,7 +152,7 @@ defmodule AshStorage.IdentitiesPgTest do
     test "a key another service uses is taken, with nothing uploaded (#{inspect(name)})" do
       for statement <- String.split(@index, "; "), do: TestRepo.query!(statement)
 
-      Ash.Seed.seed!(@blob, %{key: "fixed/pg", filename: "f", service_name: Store})
+      Ash.Seed.seed!(@blob, %{key: "fixed/pg", filename: "f", service_name: "test"})
 
       assert {:error, error} =
                Operations.attach(post!(@post), :fixed, "bytes", filename: "f")
@@ -166,7 +166,7 @@ defmodule AshStorage.IdentitiesPgTest do
   end
 
   test "a blob's key names one file on a service" do
-    attrs = %{key: "pg/taken", filename: "f", service_name: AshStorage.Service.Test}
+    attrs = %{key: "pg/taken", filename: "f", service_name: "test"}
 
     assert {:ok, _} = Rows.create_blob(PgBlob, attrs, :stored, [])
 
@@ -245,7 +245,7 @@ defmodule AshStorage.IdentitiesPgTest do
 
     attrs = %{
       filename: "v",
-      service_name: AshStorage.Service.Test,
+      service_name: "test",
       variant_of_blob_id: source.id,
       variant_name: "by_hand",
       variant_digest: "d"

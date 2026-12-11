@@ -2,6 +2,8 @@ defmodule AshStorage.Calculations.VariantUrls do
   @moduledoc false
   use Ash.Resource.Calculation
 
+  alias AshStorage.Calculations.BlobUrl
+
   @impl true
   def strict_loads?, do: false
 
@@ -18,42 +20,34 @@ defmodule AshStorage.Calculations.VariantUrls do
     {:ok, target} = AshStorage.Pipeline.resolve(resource, attachment_name)
     variant_def = Enum.find(target.attachment.variants, &(&1.name == variant_name))
     scope = AshStorage.Pipeline.Scope.from_calculation(context)
-    {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Service.for_target(target, scope)
 
-    {:ok,
-     Enum.map(records, fn record ->
-       case Map.get(record, attachment_name) do
-         nil ->
-           []
+    BlobUrl.values(fn ->
+      Enum.map(records, fn record ->
+        case Map.get(record, attachment_name) do
+          nil ->
+            []
 
-         attachments when is_list(attachments) ->
-           Enum.map(attachments, fn
-             # a blob the reader may not read
-             %{blob: nil} ->
-               nil
+          attachments when is_list(attachments) ->
+            Enum.map(attachments, fn
+              # a blob the reader may not read
+              %{blob: nil} ->
+                nil
 
-             attachment ->
-               source_blob = attachment.blob
+              attachment ->
+                source_blob = attachment.blob
 
-               variant_blob =
-                 find_variant_blob(source_blob, variant_def) ||
-                   generate_variant(source_blob, variant_def, target, scope)
+                variant_blob =
+                  find_variant_blob(source_blob, variant_def) ||
+                    generate_variant(source_blob, variant_def, target, scope)
 
-               if variant_blob do
-                 url_ctx =
-                   AshStorage.Service.Context.put_blob_metadata(ctx,
-                     content_type: variant_blob.content_type,
-                     filename: variant_blob.filename
-                   )
+                if variant_blob, do: BlobUrl.url!(variant_blob, scope, target)
+            end)
 
-                 service_mod.url(variant_blob.key, url_ctx)
-               end
-           end)
-
-         _single ->
-           []
-       end
-     end)}
+          _single ->
+            []
+        end
+      end)
+    end)
   end
 
   defp find_variant_blob(source_blob, variant_def) do
@@ -66,9 +60,11 @@ defmodule AshStorage.Calculations.VariantUrls do
 
   defp generate_variant(source_blob, variant_def, target, scope) do
     # a read that loses the claim to another call, or finds the variant
-    # failed, gets no URL
+    # failed, gets no URL; a source whose service cannot be resolved fails
+    # the calculation
     case AshStorage.VariantGenerator.generate(source_blob, variant_def, target, scope, :read) do
       {:ok, variant_blob} -> variant_blob
+      {:error, %AshStorage.Error.UnknownService{} = error} -> BlobUrl.fail!(error)
       {:error, _} -> nil
     end
   end

@@ -53,7 +53,7 @@ defmodule AshStorage.StateUpdatePgTest do
       Ash.Seed.seed!(Blob, %{
         key: "state/" <> AshStorage.generate_key(),
         filename: "s.txt",
-        service_name: AshStorage.Service.Test
+        service_name: "test"
       })
 
     %{blob: blob}

@@ -195,13 +195,13 @@ defmodule AshStorage.BlobResource do
   (`state: :purging`) in that action. With the `:purge_blob` trigger its job
   is enqueued there, and the job runs `:purge_blob`, which removes the blob's
   variants first and then the blob, with their files. Without the trigger
-  the action runs `:purge_blob` itself once its transaction has ended, with
-  the host's service options; inside a transaction the caller opened it
+  the action runs `:purge_blob` itself once its transaction has ended;
+  inside a transaction the caller opened it
   leaves the blob `:purging`.
 
   `AshStorage.Operations.purge_marked/2` purges the `:purging` blobs no job
-  took care of, with or without the trigger. It and the job have only the
-  service options stored on the blob row.
+  took care of, with or without the trigger. It and the job use the service
+  the blob's row names.
 
   A blob that no attachment row references and that was never marked, such
   as a detached blob or a direct upload that was never attached, is kept

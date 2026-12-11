@@ -25,7 +25,7 @@ defmodule AshStorage.OperationsTest do
       assert blob.content_type == "text/plain"
       assert blob.byte_size == 11
       assert blob.checksum == "md5:" <> Base.encode64(:crypto.hash(:md5, "hello world"))
-      assert blob.service_name == AshStorage.Service.Test
+      assert blob.service_name == "test"
 
       assert attachment.name == "cover_image"
       assert attachment.blob_id == blob.id

@@ -481,7 +481,7 @@ defmodule AshStorage.SignedIdTest do
         Ash.Seed.seed!(Blob, %{
           key: "variant-#{System.unique_integer([:positive])}",
           filename: "v.txt",
-          service_name: AshStorage.Service.Test,
+          service_name: "test",
           state: :stored,
           variant_of_blob_id: source.id,
           variant_name: "v",
@@ -543,7 +543,7 @@ defmodule AshStorage.SignedIdTest do
         Ash.Seed.seed!(NoSecret.Blob, %{
           key: "k-#{System.unique_integer([:positive])}",
           filename: "x.txt",
-          service_name: AshStorage.Service.Test,
+          service_name: "test",
           state: :stored
         })
 
@@ -565,7 +565,7 @@ defmodule AshStorage.SignedIdTest do
         Ash.Seed.seed!(BadSecret.Blob, %{
           key: "k-#{System.unique_integer([:positive])}",
           filename: "x.txt",
-          service_name: AshStorage.Service.Test,
+          service_name: "test",
           state: :stored
         })
 

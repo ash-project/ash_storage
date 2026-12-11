@@ -78,7 +78,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:content_type, :string, [allow_nil?: true] ++ read_only},
       {:byte_size, :integer, [allow_nil?: true] ++ read_only},
       {:checksum, :string, [allow_nil?: true] ++ internal},
-      {:service_name, :atom, [allow_nil?: false] ++ internal},
+      # the name of the service, as the blob resource declares it
+      {:service_name, :string, [allow_nil?: false] ++ internal},
       {:service_opts, :map, [allow_nil?: true, default: %{}] ++ internal},
       {:metadata, :map, [allow_nil?: true, default: %{}] ++ public},
       # what the analyzers found, by analyzer name, and on a variant's row

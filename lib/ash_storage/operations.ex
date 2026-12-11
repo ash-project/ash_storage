@@ -19,7 +19,7 @@ defmodule AshStorage.Operations do
   require Ash.Query
 
   alias AshStorage.Pipeline
-  alias AshStorage.Pipeline.{Scope, SignedId, Target}
+  alias AshStorage.Pipeline.{Scope, SignedId}
   alias AshStorage.Service.Context
 
   @doc """
@@ -156,8 +156,7 @@ defmodule AshStorage.Operations do
                  content_type: content_type,
                  byte_size: byte_size,
                  checksum: checksum,
-                 service_name: service_mod,
-                 service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
+                 service_name: AshStorage.Pipeline.Service.stored_name(target.service),
                  metadata: metadata
                },
                # until an attach confirms the upload
@@ -507,8 +506,9 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   def download(blob, opts \\ []) do
-    {:ok, {_service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(blob, Scope.from_opts(opts))
-    AshStorage.Checksum.download(blob, ctx)
+    with {:ok, service} <- AshStorage.Pipeline.Service.for_blob(blob, Scope.from_opts(opts)) do
+      AshStorage.Checksum.download(blob, service)
+    end
   end
 
   @doc """
@@ -537,9 +537,10 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   def stream_download(blob, opts \\ []) do
-    {:ok, {_service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(blob, Scope.from_opts(opts))
-
-    stream_download_from_service(blob.service_name, ctx, blob.key)
+    with {:ok, {service_mod, ctx}} <-
+           AshStorage.Pipeline.Service.for_blob(blob, Scope.from_opts(opts)) do
+      stream_download_from_service(service_mod, ctx, blob.key)
+    end
   end
 
   @doc """

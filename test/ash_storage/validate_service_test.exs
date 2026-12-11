@@ -73,7 +73,7 @@ defmodule AshStorage.ValidateServiceTest do
              ValidateService.verify(module.spark_dsl_config())
 
     assert message =~ "names the service :primary, which its blob resource"
-    assert message =~ "It declares: :test, :refusing, :local, :archive."
+    assert message =~ "It declares: :test, :refusing, :failing_delete, :local, :archive."
     # Spark prints a verifier's error as a compile warning
     assert output =~ "names the service :primary"
   end

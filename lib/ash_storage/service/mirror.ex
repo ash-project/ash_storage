@@ -42,18 +42,12 @@ defmodule AshStorage.Service.Mirror do
   earlier children's copies go with it. A `delete/2` that fails on a child
   leaves the blob marked for purge; see below for what a later purge has.
 
-  ## Runtime-config requirement
+  ## A blob's row names the Mirror
 
-  Mirror is configured at runtime via the blob resource's `services` section
-  or app config. The blob row stores `service_name: AshStorage.Service.Mirror` with an
-  empty `service_opts` map — the child services are *not* persisted. This
-  means:
-
-  - Synchronous attach/upload/url/download/delete work normally — the live
-    config is in scope.
-  - A purge that starts from the blob row has only the stored options and
-    fails with a clear error: with a `:purge_blob` trigger that is every
-    purge, and `AshStorage.Operations.purge_marked/2` always (#78).
+  A blob's row holds the name the Mirror is declared under, and every
+  operation on the blob resolves that name, so a purge that starts from the
+  row, the `:purge_blob` job or `AshStorage.Operations.purge_marked/2`,
+  reaches every child as it is configured then.
 
   ## Limitations
 
@@ -161,7 +155,7 @@ defmodule AshStorage.Service.Mirror do
 
   @impl true
   def download(key, %Context{} = ctx) do
-    try_in_order(children!(ctx), key, & &1.module.download(key, build_child_ctx(&1, ctx)))
+    try_in_order(children!(ctx), key, ctx, & &1.module.download(key, build_child_ctx(&1, ctx)))
   end
 
   @impl true
@@ -208,9 +202,8 @@ defmodule AshStorage.Service.Mirror do
       :error ->
         raise ArgumentError,
               "AshStorage.Service.Mirror was invoked without a :services list in service_opts. " <>
-                "Mirror requires runtime configuration via the resource's `storage` DSL or app " <>
-                "config; it is not persisted on the blob row, so a purge that starts from the " <>
-                "row (the :purge_blob job, purge_marked/2) does not have it (#78)."
+                "Mirror requires runtime configuration via the blob resource's `services` " <>
+                "section or app config."
     end
   end
 
@@ -223,13 +216,13 @@ defmodule AshStorage.Service.Mirror do
     %{parent | service_opts: child.opts}
   end
 
-  defp try_in_order([], key, _fun),
-    do: {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
+  defp try_in_order([], key, ctx, _fun),
+    do: {:error, %AshStorage.Error.NotFound{service: ctx.service, operation: :download, key: key}}
 
-  defp try_in_order([child | rest], key, fun) do
+  defp try_in_order([child | rest], key, ctx, fun) do
     case fun.(child) do
       {:ok, _} = ok -> ok
-      {:error, %AshStorage.Error.NotFound{}} -> try_in_order(rest, key, fun)
+      {:error, %AshStorage.Error.NotFound{}} -> try_in_order(rest, key, ctx, fun)
       {:error, _} = error -> error
     end
   end

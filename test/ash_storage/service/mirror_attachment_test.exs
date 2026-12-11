@@ -63,6 +63,24 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
       refute TestService.exists?(blob.key, name: @sugar_primary)
       refute TestService.exists?(blob.key, name: @sugar_secondary)
     end
+
+    test "a purge that starts from the row reaches every backend" do
+      post = create_post("sugar-purge-marked")
+
+      {:ok, %{blob: blob}} =
+        AshStorage.Operations.attach(post, :mirrored_avatar, "purged from the row", @opts)
+
+      assert blob.service_name == "mirrored"
+      {:ok, _} = AshStorage.Operations.detach(post, :mirrored_avatar)
+      Ash.Seed.update!(blob, %{state: :purging})
+
+      assert {:ok, %{purged: 1, errors: []}} =
+               AshStorage.Operations.purge_marked(AshStorage.Test.Blob)
+
+      refute TestService.exists?(blob.key, [])
+      refute TestService.exists?(blob.key, name: @sugar_primary)
+      refute TestService.exists?(blob.key, name: @sugar_secondary)
+    end
   end
 
   describe "has_one_attached with the explicit Mirror form (:legacy_mirror_avatar)" do

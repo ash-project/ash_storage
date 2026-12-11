@@ -77,7 +77,7 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
       Ash.Seed.seed!(Blob, %{
         key: key,
         filename: "x.txt",
-        service_name: AshStorage.Service.Test,
+        service_name: "test",
         state: :purging
       })
 

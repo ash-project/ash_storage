@@ -133,7 +133,7 @@ defmodule AshStorage.ChecksumTest do
       content_type: "text/plain",
       byte_size: byte_size(@data),
       checksum: checksum,
-      service_name: AshStorage.Service.Test,
+      service_name: "test",
       state: state
     })
   end

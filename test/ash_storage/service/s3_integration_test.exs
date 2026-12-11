@@ -286,7 +286,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
         )
 
       assert blob.filename == "s3test.txt"
-      assert blob.service_name == AshStorage.Service.S3
+      assert blob.service_name == "configurable"
 
       # Verify file is actually in S3
       assert {:ok, "s3 file content"} = S3.download(blob.key, ctx())
@@ -342,7 +342,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       blob = AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)
 
       assert blob.filename == "direct.txt"
-      assert blob.service_name == AshStorage.Service.S3
+      assert blob.service_name == "configurable"
       assert upload_url != nil
 
       # Step 2: Client uploads directly to S3 using presigned PUT URL

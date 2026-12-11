@@ -34,8 +34,9 @@ defmodule AshStorage.Test.StorageResources do
   #     `AshStorage.Test.Helpers.signing_secret/0` returns; `nil` leaves it out
   #   * `:grace_period` - `Blob`'s `grace_period`, default the library's
   #   * `:services` - services `Blob` declares, `[name: {module, opts}]`, in
-  #     addition to `:test` (`AshStorage.Service.Test`) and `:refusing`
-  #     (`AshStorage.Test.RefusingUploadService`); a name given here replaces
+  #     addition to `:test` (`AshStorage.Service.Test`), `:refusing`
+  #     (`AshStorage.Test.RefusingUploadService`) and `:failing_delete`
+  #     (`AshStorage.Test.FailingDeleteService`); a name given here replaces
   #     the default of that name
   #   * `:oban` - Postgres only: `false` (default), or a keyword list with
   #     `:triggers` (from `:purge_blob`, `:generate_variant`,
@@ -171,7 +172,8 @@ defmodule AshStorage.Test.StorageResources do
 
   @default_services [
     test: quote(do: {AshStorage.Service.Test, []}),
-    refusing: quote(do: {AshStorage.Test.RefusingUploadService, []})
+    refusing: quote(do: {AshStorage.Test.RefusingUploadService, []}),
+    failing_delete: quote(do: {AshStorage.Test.FailingDeleteService, []})
   ]
 
   defp services(given) do

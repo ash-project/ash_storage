@@ -482,7 +482,7 @@ defmodule AshStorage.AttachMatrixTest do
       KnownGap.check(gaps(m), {:purge, :delete_fails}, fn ->
         post = post!(m)
         {:ok, %{blob: blob}} = attach(m, :action, post, :plain, "stuck")
-        blob = Ash.Seed.update!(blob, %{service_name: AshStorage.Test.FailingDeleteService})
+        blob = Ash.Seed.update!(blob, %{service_name: "failing_delete"})
 
         log = capture_log(fn -> assert {:ok, [_]} = Operations.purge(post, :plain, m.caller) end)
 
@@ -495,7 +495,7 @@ defmodule AshStorage.AttachMatrixTest do
         marked = Ash.get!(m.blob, blob.id, m.rows)
         assert marked.state == :purging
 
-        Ash.Seed.update!(marked, %{service_name: Store})
+        Ash.Seed.update!(marked, %{service_name: "test"})
         assert {:ok, %{purged: 1}} = Operations.purge_marked(m.blob, m.caller)
         assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
         refute Store.exists?(blob.key)

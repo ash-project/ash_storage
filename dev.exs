@@ -9,8 +9,7 @@ s3_access_key = "rustfsadmin"
 s3_secret_key = "rustfsadmin"
 
 # The :s3 service of Demo.Blob and the /s3_files mount read their credentials
-# from these variables: credentials are not persisted on blob records, so a
-# purge, analysis or variant that starts from a record needs them here.
+# from these variables.
 System.put_env("ASH_STORAGE_DEV_S3_ACCESS_KEY_ID", s3_access_key)
 System.put_env("ASH_STORAGE_DEV_S3_SECRET_ACCESS_KEY", s3_secret_key)
 

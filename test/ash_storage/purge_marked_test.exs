@@ -37,7 +37,7 @@ defmodule AshStorage.PurgeMarkedTest do
     Ash.Seed.seed!(
       resource,
       Map.merge(
-        %{key: key, filename: "x.txt", service_name: Store, state: state},
+        %{key: key, filename: "x.txt", service_name: "test", state: state},
         attrs
       )
     )
@@ -46,7 +46,7 @@ defmodule AshStorage.PurgeMarkedTest do
   defp mark!(blob), do: Ash.Seed.update!(blob, %{state: :purging})
 
   defp fail_deletes!(blob),
-    do: Ash.Seed.update!(blob, %{service_name: AshStorage.Test.FailingDeleteService})
+    do: Ash.Seed.update!(blob, %{service_name: "failing_delete"})
 
   defp reload(blob), do: Ash.get!(blob.__struct__, blob.id, action: :read_blobs)
 
@@ -138,7 +138,7 @@ defmodule AshStorage.PurgeMarkedTest do
       assert reload(blob).state == :purging
       assert Store.exists?(blob.key)
 
-      Ash.Seed.update!(blob, %{service_name: Store})
+      Ash.Seed.update!(blob, %{service_name: "test"})
 
       assert {:ok, %{purged: 1, errors: []}} = Operations.purge_marked(Blob)
       assert {:error, _} = Ash.get(Blob, blob.id)
