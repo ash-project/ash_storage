@@ -89,16 +89,6 @@ defmodule AshStorage.OperationsDownloadTest do
       assert Enum.to_list(enum) == []
     end
 
-    test "ignores a caller-supplied :expected_md5 on the fallback path" do
-      ctx = Context.new([]) |> Context.put_expected_md5("not-the-real-md5")
-      key = "stream-md5-#{System.unique_integer([:positive])}"
-
-      {:ok, _} = TestService.upload(key, source("hello world"), ctx)
-
-      assert {:ok, enum} = Operations.stream_download_from_service(TestService, ctx, key)
-      assert collect(enum) == "hello world"
-    end
-
     @tag :tmp_dir
     test "dispatches to the service implementation when it exists", %{tmp_dir: tmp_dir} do
       ctx = Context.new(root: tmp_dir, base_url: "/files")

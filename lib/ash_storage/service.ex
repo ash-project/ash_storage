@@ -103,6 +103,13 @@ defmodule AshStorage.Service do
   alias AshStorage.Service.Context
 
   @type key :: String.t()
+
+  @typedoc "What `c:head/2` reports about a stored object."
+  @type head :: %{
+          byte_size: non_neg_integer() | nil,
+          checksum: {:md5 | :sha256, String.t()} | nil,
+          content_type: String.t() | nil
+        }
   @type capability :: :direct_upload | :logical_checksum
 
   @capabilities [:direct_upload, :logical_checksum]
@@ -129,9 +136,17 @@ defmodule AshStorage.Service do
 
   Read the bytes with `AshStorage.Service.Source.stream/1` or
   `AshStorage.Service.Source.binary/1`. The source also carries their size,
-  their SHA-256, and the filename and content type when known; the context
-  carries the same filename and content type, so a service can record them
-  on the object (the bundled S3 service sends `Content-Type`).
+  their SHA-256, and the filename and content type when known, so a service
+  can record them on the object (the bundled S3 service sends
+  `Content-Type`).
+
+  Verify the bytes on their way in with the algorithm the service supports:
+  the source's SHA-256, or the MD5 that
+  `AshStorage.Service.Source.checksum/2` computes. When what was stored does
+  not match, store nothing and return `AshStorage.Error.ChecksumMismatch`.
+  The bundled services do: S3 sends `x-amz-checksum-sha256`, Azure
+  `Content-MD5`, and Disk and the test service compare the SHA-256 of what
+  they wrote.
 
   Return `{:ok, %{}}`, or `{:ok, %{state: map}}` to keep a state for the
   blob (see "What a service keeps per blob" above). Any other key in the
@@ -170,9 +185,9 @@ defmodule AshStorage.Service do
   directly — services that don't implement it fall back to `download/2` there
   and yield the body as a single chunk.
 
-  The context's `:expected_md5` is not honored: a service handing out chunks
-  cannot hash the body before the caller has seen part of it. Use `download/2`
-  when the integrity check matters.
+  A stream is not verified: the body cannot be hashed before the caller has
+  seen part of it. `AshStorage.Operations.download/2` verifies what it reads
+  against the blob's checksum.
 
   `{:ok, enumerable}` means the object was confirmed to exist at call time, not
   that every chunk is guaranteed to arrive — enumeration can still raise if the
@@ -223,21 +238,20 @@ defmodule AshStorage.Service do
               {:ok, map()} | {:error, AshStorage.Error.t()}
 
   @doc """
-  Read integrity metadata for a stored object without downloading its body.
+  What the service knows about a stored object, without its body.
 
-  Returns `{:ok, info}` with whichever of `:etag`, `:content_md5`, and
-  `:byte_size` the service can provide; values the service cannot determine
-  are `nil`, and a missing key is `AshStorage.Error.NotFound`. Used by
-  `AshStorage.Changes.AttachBlob` to confirm direct uploads before linking.
+  Returns `{:ok, head}`:
+
+  - `:byte_size` - the object's size, or `nil` when the service cannot tell
+  - `:checksum` - the checksum of the whole object the service holds, as
+    `{:sha256, base64}` or `{:md5, base64}`, or `nil` when it has none
+  - `:content_type` - the content type the object was stored with, or `nil`
+
+  A missing key is `AshStorage.Error.NotFound`. The library confirms a
+  direct upload with it before the blob is attached.
   """
   @callback head(key(), Context.t()) ::
-              {:ok,
-               %{
-                 etag: String.t() | nil,
-                 content_md5: String.t() | nil,
-                 byte_size: non_neg_integer() | nil
-               }}
-              | {:error, AshStorage.Error.t()}
+              {:ok, head()} | {:error, AshStorage.Error.t()}
 
   @optional_callbacks direct_upload: 2, stream_download: 2
 end

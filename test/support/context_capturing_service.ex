@@ -2,14 +2,16 @@ defmodule AshStorage.Test.ContextCapturingService do
   @moduledoc false
   # Records the `Context` it was called with on each `upload/3`, `download/2`,
   # `direct_upload/2` and `url/2`, keyed by `key`, in the calling process's
-  # dictionary, and delegates to `AshStorage.Service.Test`. Shows what a real
-  # service would see for `:content_type` / `:filename`, for upload paths (like
-  # eager variant generation) that run synchronously in the calling process.
+  # dictionary, and the source of each `upload/3`, and delegates to
+  # `AshStorage.Service.Test`. Shows what a real service would see, for upload
+  # paths (like eager variant generation) that run synchronously in the
+  # calling process.
   use AshStorage.Test.DelegatingService
 
   @impl true
   def upload(key, source, ctx) do
     Process.put({__MODULE__, key}, ctx)
+    Process.put({__MODULE__, :source, key}, source)
     AshStorage.Service.Test.upload(key, source, ctx)
   end
 
@@ -32,6 +34,8 @@ defmodule AshStorage.Test.ContextCapturingService do
   end
 
   def captured_context(key), do: Process.get({__MODULE__, key})
+
+  def captured_source(key), do: Process.get({__MODULE__, :source, key})
 
   def captured_download_context(key), do: Process.get({__MODULE__, :download, key})
 

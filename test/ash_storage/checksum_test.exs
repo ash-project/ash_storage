@@ -291,6 +291,215 @@ defmodule AshStorage.ChecksumTest do
     end
   end
 
+  defmodule ReportingService do
+    @moduledoc false
+    # head/2 reports the checksum the test puts in the process
+    use AshStorage.Test.DelegatingService
+
+    @impl true
+    def head(key, ctx) do
+      with {:ok, head} <- AshStorage.Service.Test.head(key, ctx) do
+        {:ok, %{head | checksum: Process.get(:reported_checksum)}}
+      end
+    end
+  end
+
+  defmodule ReportingStorage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      host: AshStorage.ChecksumTest.ReportingPost,
+      services: [reporting: {AshStorage.ChecksumTest.ReportingService, []}]
+  end
+
+  defmodule ReportingPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage]
+
+    ets do
+      private? true
+    end
+
+    storage do
+      service(:reporting)
+      blob_resource(AshStorage.ChecksumTest.ReportingStorage.Blob)
+      attachment_resource(AshStorage.ChecksumTest.ReportingStorage.Attachment)
+
+      has_one_attached(:doc)
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    actions do
+      defaults [:read, :destroy, create: []]
+
+      update :set_doc_blob do
+        require_atomic? false
+        argument :doc_blob_id, :string, allow_nil?: true
+
+        change attach_blob(:doc, argument: :doc_blob_id)
+      end
+    end
+  end
+
+  describe "the confirmation of a direct upload" do
+    alias AshStorage.ChecksumTest.{ReportingPost, ReportingStorage}
+
+    @other :sha256 |> :crypto.hash("other") |> Base.encode64()
+
+    # a row in `state` declaring `declared`, its file in place, and the
+    # service reporting `reported`
+    defp confirm(declared, reported, state \\ :pending) do
+      key = "checksum/" <> AshStorage.generate_key()
+      {:ok, _} = Store.upload(key, source(@data), Context.new([]))
+      Process.put(:reported_checksum, reported)
+
+      blob =
+        Ash.Seed.seed!(ReportingStorage.Blob, %{
+          key: key,
+          filename: "h.txt",
+          content_type: "text/plain",
+          byte_size: byte_size(@data),
+          checksum: declared,
+          service_name: "reporting",
+          state: state
+        })
+
+      result =
+        ReportingPost
+        |> Ash.create!(%{})
+        |> Ash.Changeset.for_update(:set_doc_blob, %{
+          doc_blob_id: signed_id(blob, ReportingPost, :doc)
+        })
+        |> Ash.update()
+
+      {result, Ash.get!(ReportingStorage.Blob, blob.id, action: :read_blobs, authorize?: false)}
+    end
+
+    test "stores the blob with no checksum when neither declares one" do
+      assert {{:ok, _}, %{state: :stored, checksum: nil}} = confirm(nil, nil)
+    end
+
+    test "stores the service's checksum, tagged, when none was declared" do
+      assert {{:ok, _}, %{state: :stored, checksum: checksum}} =
+               confirm(nil, {:sha256, @sha256})
+
+      assert checksum == "sha256:" <> @sha256
+    end
+
+    test "stores the blob when the service reports the declared checksum" do
+      assert {{:ok, _}, %{state: :stored}} = confirm("sha256:" <> @sha256, {:sha256, @sha256})
+    end
+
+    test "is a mismatch when the service reports another value in the same algorithm" do
+      assert {{:error, error}, %{state: :pending}} =
+               confirm("sha256:" <> @sha256, {:sha256, @other})
+
+      assert %Ash.Error.Invalid{
+               errors: [
+                 %AshStorage.Error.ChecksumMismatch{
+                   algorithm: :sha256,
+                   expected: @sha256,
+                   actual: @other
+                 }
+               ]
+             } = error
+    end
+
+    test "cannot be verified when the service reports another algorithm, or none" do
+      for reported <- [{:md5, @md5}, nil] do
+        assert {{:error, error}, %{state: :pending}} =
+                 confirm("sha256:" <> @sha256, reported)
+
+        assert Exception.message(error) =~ "checksum_unverifiable"
+      end
+    end
+
+    test "of a stored blob adopted by a second record compares in the same algorithm" do
+      assert {{:ok, _}, %{state: :stored}} =
+               confirm("sha256:" <> @sha256, {:sha256, @sha256}, :stored)
+
+      # the file was replaced since it was stored
+      assert {{:error, error}, %{state: :stored}} =
+               confirm("sha256:" <> @sha256, {:sha256, @other}, :stored)
+
+      assert %Ash.Error.Invalid{errors: [%AshStorage.Error.ChecksumMismatch{actual: @other}]} =
+               error
+    end
+
+    test "of a stored blob adopted by a second record passes in another algorithm, or none" do
+      for {declared, reported} <- [
+            {"sha256:" <> @sha256, {:md5, @md5}},
+            {"sha256:" <> @sha256, nil},
+            {"md5:" <> @md5, {:sha256, @sha256}},
+            {"md5:" <> @md5, nil},
+            # a bare MD5, written before the tag
+            {@md5, {:sha256, @sha256}}
+          ] do
+        assert {{:ok, _}, %{state: :stored, checksum: ^declared}} =
+                 confirm(declared, reported, :stored)
+      end
+    end
+  end
+
+  describe "a stored blob on Disk" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: root} do
+      Application.put_env(:ash_storage, Blob,
+        services: [configurable: {AshStorage.Service.Disk, root: root, base_url: "/files"}]
+      )
+
+      on_exit(fn -> Application.delete_env(:ash_storage, Blob) end)
+      %{root: root}
+    end
+
+    defp disk_blob!(root, checksum) do
+      key = AshStorage.generate_key()
+      File.write!(Path.join(root, key), @data)
+
+      Ash.Seed.seed!(Blob, %{
+        key: key,
+        filename: "h.txt",
+        content_type: "text/plain",
+        byte_size: byte_size(@data),
+        checksum: checksum,
+        service_name: "configurable",
+        state: :stored
+      })
+    end
+
+    defp adopt(blob) do
+      AshStorage.Test.ConfigurablePost
+      |> Ash.create!(%{title: "second"})
+      |> Ash.Changeset.for_update(:attach_avatar_blob, %{
+        avatar_blob_id: signed_id(blob, AshStorage.Test.ConfigurablePost, :avatar)
+      })
+      |> Ash.update()
+    end
+
+    test "written before the upgrade with an MD5 is adopted by a second record", %{root: root} do
+      for checksum <- ["md5:" <> @md5, @md5] do
+        blob = disk_blob!(root, checksum)
+        assert {:ok, _} = adopt(blob)
+        assert %{state: :stored, checksum: ^checksum} = Ash.get!(Blob, blob.id)
+      end
+    end
+
+    test "with a SHA-256 is refused when its file was replaced", %{root: root} do
+      blob = disk_blob!(root, "sha256:" <> @sha256)
+      File.write!(Path.join(root, blob.key), "replaced")
+
+      assert {:error, error} = adopt(blob)
+      assert Exception.message(error) =~ "checksum"
+      assert {:ok, _} = adopt(disk_blob!(root, "sha256:" <> @sha256))
+    end
+  end
+
   describe "a row written before the tag" do
     test "is confirmed by the attach that adopts it" do
       blob = stored_blob(@md5, :pending)

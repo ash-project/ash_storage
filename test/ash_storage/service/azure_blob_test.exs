@@ -432,7 +432,12 @@ defmodule AshStorage.Service.AzureBlobTest do
       key = "folder/hello.txt"
 
       assert {:ok, %{}} = AzureBlob.upload(key, source("hello azure"), ctx)
-      assert {:ok, %{}} = AzureBlob.head(key, ctx)
+      # the mock answers with the Content-MD5 the upload sent
+      md5 = Base.encode64(:erlang.md5("hello azure"))
+
+      assert {:ok, %{byte_size: _, checksum: {:md5, ^md5}, content_type: _}} =
+               AzureBlob.head(key, ctx)
+
       assert {:ok, "hello azure"} = AzureBlob.download(key, ctx)
       assert :ok = AzureBlob.delete(key, ctx)
       assert {:error, %AshStorage.Error.NotFound{operation: :head}} = AzureBlob.head(key, ctx)
@@ -502,13 +507,14 @@ defmodule AshStorage.Service.AzureBlobTest do
     end
 
     test "maps Azure's statuses and codes to errors", %{endpoint_url: endpoint_url} do
-      ctx = http_context(endpoint_url) |> Context.put_expected_md5("YWJjMTIz")
+      ctx = http_context(endpoint_url)
+      md5 = Base.encode64(:crypto.hash(:md5, "data"))
 
       assert {:error,
               %AshStorage.Error.ChecksumMismatch{
                 operation: :upload,
                 algorithm: :md5,
-                expected: "YWJjMTIz"
+                expected: ^md5
               }} = AzureBlob.upload("force-status-400-Md5Mismatch/a.txt", source("data"), ctx)
 
       assert {:error, %AshStorage.Error.Invalid{reason: "InvalidHeaderValue"}} =
@@ -533,26 +539,29 @@ defmodule AshStorage.Service.AzureBlobTest do
                AzureBlob.delete("force-status-408/a.txt", ctx)
     end
 
-    test "sends Content-MD5 and x-ms-blob-content-md5 headers on PUT when ctx has expected_md5",
+    test "refuses a source whose checksum doesn't match its body, and sends nothing",
          %{endpoint_url: endpoint_url, server_state: server_state} do
-      ctx = http_context(endpoint_url) |> Context.put_expected_md5("YWJjMTIz")
-      {:ok, _} = AzureBlob.upload("with/md5.txt", source("any data"), ctx)
+      ctx = http_context(endpoint_url)
 
-      [put_request] = recorded_requests(server_state)
-      assert put_request.headers["content-md5"] == "YWJjMTIz"
-      assert put_request.headers["x-ms-blob-content-md5"] == "YWJjMTIz"
+      assert {:error,
+              %AshStorage.Error.ChecksumMismatch{
+                operation: :upload,
+                key: "k.txt",
+                algorithm: :sha256
+              }} = AzureBlob.upload("k.txt", AshStorage.Test.Helpers.mismatched_source("x"), ctx)
+
+      assert recorded_requests(server_state) == []
     end
 
-    test "omits MD5 headers when ctx expected_md5 is nil", %{
-      endpoint_url: endpoint_url,
-      server_state: server_state
-    } do
+    test "sends the source's MD5 as Content-MD5 and x-ms-blob-content-md5 on PUT",
+         %{endpoint_url: endpoint_url, server_state: server_state} do
       ctx = http_context(endpoint_url)
-      {:ok, _} = AzureBlob.upload("without/md5.txt", source("any data"), ctx)
+      {:ok, _} = AzureBlob.upload("with/md5.txt", source("any data"), ctx)
 
+      md5 = Base.encode64(:crypto.hash(:md5, "any data"))
       [put_request] = recorded_requests(server_state)
-      refute Map.has_key?(put_request.headers, "content-md5")
-      refute Map.has_key?(put_request.headers, "x-ms-blob-content-md5")
+      assert put_request.headers["content-md5"] == md5
+      assert put_request.headers["x-ms-blob-content-md5"] == md5
     end
 
     test "surfaces unexpected download statuses as errors", %{endpoint_url: endpoint_url} do
@@ -621,7 +630,7 @@ defmodule AshStorage.Service.AzureBlobTest do
   end
 
   defp start_mock_azure do
-    {:ok, server_state} = Agent.start(fn -> %{objects: %{}, requests: []} end)
+    {:ok, server_state} = Agent.start(fn -> %{objects: %{}, md5s: %{}, requests: []} end)
 
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true])
@@ -652,8 +661,10 @@ defmodule AshStorage.Service.AzureBlobTest do
   defp serve_connection(socket, server_state) do
     case read_request(socket) do
       {:ok, request} ->
-        {status, body} = handle_mock_request(request, server_state)
-        send_response(socket, status, body)
+        case handle_mock_request(request, server_state) do
+          {status, body} -> send_response(socket, status, body)
+          {status, body, headers} -> send_response(socket, status, body, headers)
+        end
 
       {:error, _reason} ->
         send_response(socket, 400, "")
@@ -761,7 +772,11 @@ defmodule AshStorage.Service.AzureBlobTest do
 
       true ->
         Agent.update(server_state, fn state ->
-          %{state | objects: Map.put(state.objects, request.key, request.body)}
+          %{
+            state
+            | objects: Map.put(state.objects, request.key, request.body),
+              md5s: Map.put(state.md5s, request.key, request.headers["x-ms-blob-content-md5"])
+          }
         end)
 
         {201, ""}
@@ -782,8 +797,14 @@ defmodule AshStorage.Service.AzureBlobTest do
   defp handle_blob_request(%{method: "HEAD"} = request, server_state) do
     if has_permission?(request, "r") do
       case stored_object(server_state, request.key) do
-        {:ok, _body} -> {200, ""}
-        :error -> {404, ""}
+        {:ok, _body} ->
+          case Agent.get(server_state, &Map.get(&1.md5s, request.key)) do
+            nil -> {200, ""}
+            md5 -> {200, "", [{"content-md5", md5}]}
+          end
+
+        :error ->
+          {404, ""}
       end
     else
       {403, ""}
@@ -832,13 +853,15 @@ defmodule AshStorage.Service.AzureBlobTest do
     Agent.get(server_state, fn state -> Enum.reverse(state.requests) end)
   end
 
-  defp send_response(socket, status, body) do
+  defp send_response(socket, status, body, headers \\ []) do
     response = [
       "HTTP/1.1 ",
       Integer.to_string(status),
       " ",
       reason_phrase(status),
-      "\r\ncontent-length: ",
+      "\r\n",
+      Enum.map(headers, fn {name, value} -> [name, ": ", value, "\r\n"] end),
+      "content-length: ",
       Integer.to_string(byte_size(body)),
       "\r\nconnection: close\r\n\r\n",
       body

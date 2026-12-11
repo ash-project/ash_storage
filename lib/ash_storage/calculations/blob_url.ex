@@ -5,7 +5,6 @@ defmodule AshStorage.Calculations.BlobUrl do
   # that error, for every record it is loaded on.
 
   alias AshStorage.Pipeline.{Scope, Target}
-  alias AshStorage.Service.Context
 
   @doc "Runs `fun`, which builds a calculation's values with `url!/3`."
   @spec values((-> [term()])) :: {:ok, [term()]} | {:error, term()}
@@ -20,8 +19,7 @@ defmodule AshStorage.Calculations.BlobUrl do
   def url!(blob, %Scope{} = scope, target) do
     case AshStorage.Pipeline.Service.for_blob(blob, scope, target) do
       {:ok, {service_mod, ctx}} ->
-        ctx =
-          Context.put_blob_metadata(ctx, content_type: blob.content_type, filename: blob.filename)
+        ctx = %{ctx | content_type: blob.content_type, filename: blob.filename}
 
         service_mod.url(blob.key, ctx)
 

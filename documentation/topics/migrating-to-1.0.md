@@ -2436,8 +2436,9 @@ Mirror as above.
 What changed: the checksum the library stores for a file it uploads, from
 an attach, a file argument or a variant, is the SHA-256 of the bytes it was
 given, `"sha256:<base64>"`, instead of the MD5. A download is verified
-against it after the bytes arrive. The MD5 is still computed and sent to
-the service with the upload, which checks it in transit.
+against it after the bytes arrive. The service checks the upload in
+transit with the algorithm it supports; see "A service verifies an
+upload in transit".
 
 | | Before | After |
 |---|---|---|
@@ -2622,7 +2623,7 @@ defmodule MyApp.Storage.CustomService do
   @impl true
   def head(key, ctx) do
     case MyApp.Store.stat(key, ctx) do
-      {:ok, size} -> {:ok, %{etag: nil, content_md5: nil, byte_size: size}}
+      {:ok, size} -> {:ok, %{byte_size: size, checksum: nil, content_type: nil}}
       :missing -> {:error, %AshStorage.Error.NotFound{operation: :head, key: key}}
     end
   end
@@ -2757,3 +2758,77 @@ WHERE service_name = 'encrypted' AND metadata ? 'key_id';
 It leaves the rows of other services, and rows without the value, as they
 are, and keeps the rest of `ash_storage`. Run it after the rows name their
 service, see "A blob's row names its service".
+
+### A service verifies an upload in transit
+
+What changed: the context no longer carries `:expected_md5`, and the
+functions `put_expected_md5/2` and `put_blob_metadata/2` of
+`AshStorage.Service.Context` are removed. A service takes the checksum to
+verify from the source it is given: the SHA-256 is in `source.checksum`, and
+`AshStorage.Service.Source.checksum(source, :md5)` computes the MD5. The
+filename and content type of an upload are in the source as well;
+`ctx.filename` and `ctx.content_type` remain for `url/2`. A service's
+`download/2` no longer verifies: `AshStorage.Operations.download/2` checks
+the bytes against the blob's checksum after the read, in either algorithm.
+
+`head/2` returns `%{byte_size:, checksum:, content_type:}`, with the
+checksum as `{:md5, base64}` or `{:sha256, base64}`, or `nil`, in place of
+`%{etag:, content_md5:, byte_size:}`. A direct upload is confirmed against
+it in the algorithm it names: a declared MD5 must meet a reported MD5.
+
+The bundled services: S3 sends `x-amz-checksum-sha256` on its `PUT` and
+reports the object's SHA-256 when it holds one for the whole object, else
+the MD5 of a single-`PUT` ETag. Azure sends `Content-MD5` and reports it.
+Disk compares the SHA-256 of what it wrote before it replaces the file,
+and reports the SHA-256. `AshStorage.Service.Test` compares the SHA-256
+and reports the MD5. Each refuses an upload that does not match with
+`AshStorage.Error.ChecksumMismatch` and stores nothing.
+
+Who this affects: custom services, and code that builds a context with
+`put_expected_md5/2` or `put_blob_metadata/2` or reads what `head/2`
+returns.
+
+What to do: verify the upload from the source, and return the new shape
+from `head/2`.
+
+```elixir
+# before
+def upload(key, data, ctx) do
+  MyApp.Store.put(key, data, content_md5: ctx.expected_md5, type: ctx.content_type)
+end
+
+def head(key, ctx) do
+  with {:ok, stat} <- MyApp.Store.stat(key, ctx) do
+    {:ok, %{etag: stat.etag, content_md5: stat.md5, byte_size: stat.size}}
+  end
+end
+```
+
+```elixir
+# after
+def upload(key, source, ctx) do
+  {:md5, md5} = AshStorage.Service.Source.checksum(source, :md5)
+  data = AshStorage.Service.Source.binary(source)
+
+  with :ok <- MyApp.Store.put(key, data, content_md5: md5, type: source.content_type) do
+    {:ok, %{}}
+  end
+end
+
+def head(key, ctx) do
+  with {:ok, stat} <- MyApp.Store.stat(key, ctx) do
+    {:ok, %{byte_size: stat.size, checksum: {:md5, stat.md5}, content_type: stat.type}}
+  end
+end
+```
+
+A context built for a call of `url/2` sets the blob's filename and content
+type directly:
+
+```elixir
+# before
+ctx = AshStorage.Service.Context.put_blob_metadata(ctx, filename: blob.filename)
+
+# after
+ctx = %{ctx | filename: blob.filename}
+```

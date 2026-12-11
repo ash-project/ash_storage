@@ -79,16 +79,32 @@ defmodule AshStorage.Service.Test do
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
-    :ok = do_upload(key, AshStorage.Service.Source.binary(source), ctx.service_opts)
-    {:ok, %{}}
+    data = AshStorage.Service.Source.binary(source)
+    {:sha256, expected} = source.checksum
+
+    # what would be stored is compared with the source, and nothing is
+    # stored on a mismatch
+    case sha256(data) do
+      ^expected ->
+        :ok = do_upload(key, data, ctx.service_opts)
+        {:ok, %{}}
+
+      actual ->
+        {:error,
+         %AshStorage.Error.ChecksumMismatch{
+           service: ctx.service,
+           operation: :upload,
+           key: key,
+           algorithm: :sha256,
+           expected: expected,
+           actual: actual
+         }}
+    end
   end
 
   @impl true
   def download(key, %AshStorage.Service.Context{} = ctx) do
-    with {:ok, data} <- named(do_download(key, ctx.service_opts), ctx),
-         :ok <- verify_md5(data, ctx, key) do
-      {:ok, data}
-    end
+    named(do_download(key, ctx.service_opts), ctx)
   end
 
   @doc """
@@ -110,6 +126,8 @@ defmodule AshStorage.Service.Test do
     do_exists?(key, opts)
   end
 
+  # Reports the MD5, as S3 does for an object a client uploaded: a direct
+  # upload is confirmed against a declared MD5
   # sobelow_skip ["Crypto.WeakHash"]
   @impl true
   def head(key, %AshStorage.Service.Context{} = ctx) do
@@ -117,9 +135,9 @@ defmodule AshStorage.Service.Test do
       {:ok, data} ->
         {:ok,
          %{
-           etag: nil,
-           content_md5: Base.encode64(:erlang.md5(data)),
-           byte_size: byte_size(data)
+           byte_size: byte_size(data),
+           checksum: {:md5, Base.encode64(:erlang.md5(data))},
+           content_type: nil
          }}
 
       {:error, error} ->
@@ -196,24 +214,5 @@ defmodule AshStorage.Service.Test do
     end
   end
 
-  defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
-
-  # sobelow_skip ["Crypto.WeakHash"]
-  defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
-    case Base.encode64(:erlang.md5(data)) do
-      ^expected ->
-        :ok
-
-      actual ->
-        {:error,
-         %AshStorage.Error.ChecksumMismatch{
-           service: ctx.service,
-           operation: :download,
-           key: key,
-           algorithm: :md5,
-           expected: expected,
-           actual: actual
-         }}
-    end
-  end
+  defp sha256(data), do: Base.encode64(:crypto.hash(:sha256, data))
 end

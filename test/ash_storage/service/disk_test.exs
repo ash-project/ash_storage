@@ -1,7 +1,7 @@
 defmodule AshStorage.Service.DiskTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1]
 
   alias AshStorage.Error
   alias AshStorage.Service.Context
@@ -125,6 +125,52 @@ defmodule AshStorage.Service.DiskTest do
   end
 
   describe "upload/3 errors" do
+    test "a source whose checksum does not match what was written is refused and leaves nothing",
+         %{ctx: ctx, root: root} do
+      source = mismatched_source("data")
+      {:sha256, expected} = source.checksum
+      actual = Base.encode64(:crypto.hash(:sha256, "data"))
+
+      assert {:error,
+              %Error.ChecksumMismatch{
+                operation: :upload,
+                key: "a/test.txt",
+                algorithm: :sha256,
+                expected: ^expected,
+                actual: ^actual
+              }} = Disk.upload("a/test.txt", source, ctx)
+
+      assert File.ls!(Path.join(root, "a")) == []
+    end
+
+    test "a source that raises in the middle leaves the file the key held, and nothing else",
+         %{ctx: ctx, root: root} do
+      {:ok, _} = Disk.upload("test.txt", source("before"), ctx)
+
+      body =
+        Stream.map(["written ", "then"], fn
+          "then" -> raise "the source broke"
+          chunk -> chunk
+        end)
+
+      assert_raise RuntimeError, "the source broke", fn ->
+        Disk.upload("test.txt", %{source("written then") | body: body}, ctx)
+      end
+
+      assert File.ls!(root) == ["test.txt"]
+      assert File.read!(Path.join(root, "test.txt")) == "before"
+    end
+
+    test "a refused source leaves the file the key held", %{ctx: ctx, root: root} do
+      {:ok, _} = Disk.upload("test.txt", source("before"), ctx)
+
+      assert {:error, %Error.ChecksumMismatch{}} =
+               Disk.upload("test.txt", mismatched_source("after"), ctx)
+
+      assert File.ls!(root) == ["test.txt"]
+      assert File.read!(Path.join(root, "test.txt")) == "before"
+    end
+
     test "returns the error when a directory cannot be created", %{ctx: ctx, root: root} do
       File.write!(Path.join(root, "file"), "x")
 
@@ -140,6 +186,21 @@ defmodule AshStorage.Service.DiskTest do
       end
 
       refute File.exists?(Path.join(root, "a"))
+    end
+  end
+
+  describe "head/2" do
+    test "reports the size and the SHA-256 of the file", %{ctx: ctx} do
+      {:ok, _} = Disk.upload("test.txt", source("hello"), ctx)
+
+      assert {:ok,
+              %{
+                byte_size: 5,
+                checksum: {:sha256, sha256},
+                content_type: nil
+              }} = Disk.head("test.txt", ctx)
+
+      assert sha256 == Base.encode64(:crypto.hash(:sha256, "hello"))
     end
   end
 
@@ -218,14 +279,14 @@ defmodule AshStorage.Service.DiskTest do
     end
 
     test "adds the context's filename as a query parameter", %{ctx: ctx} do
-      ctx = Context.put_blob_metadata(ctx, filename: "photo.svg")
+      ctx = %{ctx | filename: "photo.svg"}
 
       assert Disk.url("abc123", ctx) == "http://localhost:4000/storage/abc123?filename=photo.svg"
     end
 
     test "encodes the filename so that it round-trips", %{ctx: ctx} do
       filename = "icons/my arrow&more.svg"
-      url = Disk.url("abc123", Context.put_blob_metadata(ctx, filename: filename))
+      url = Disk.url("abc123", %{ctx | filename: filename})
 
       %URI{path: path, query: query} = URI.parse(url)
       assert path == "/storage/abc123"
@@ -355,23 +416,6 @@ defmodule AshStorage.Service.DiskTest do
 
       assert {:error, %Error.Denied{operation: :head, reason: :eacces}} =
                Disk.head("locked.txt", ctx)
-    end
-
-    test "a download whose bytes do not match the expected MD5", %{ctx: ctx, root: root} do
-      File.write!(Path.join(root, "test.txt"), "hello")
-      expected = :erlang.md5("other") |> Base.encode64()
-      ctx = Context.put_expected_md5(ctx, expected)
-
-      assert {:error,
-              %Error.ChecksumMismatch{
-                operation: :download,
-                key: "test.txt",
-                algorithm: :md5,
-                expected: ^expected,
-                actual: actual
-              }} = Disk.download("test.txt", ctx)
-
-      assert actual == :erlang.md5("hello") |> Base.encode64()
     end
 
     test "without a :root every call is invalid" do

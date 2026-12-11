@@ -67,12 +67,14 @@ if Code.ensure_loaded?(ReqS3) do
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
       data = AshStorage.Service.Source.binary(source)
-      # Single-PUT only. Multipart uploads need per-part Content-MD5 and a
+      {:sha256, sha256} = source.checksum
+
+      # Single-PUT only: S3 checks the body against the SHA-256 and stores it
+      # with the object. Multipart uploads need a checksum per part and a
       # different completion check; see documentation/topics/checksum-verification.md.
       put_opts =
-        [url: "/#{full_key}", body: data]
-        |> maybe_put_content_md5(ctx, data)
-        |> maybe_put_content_type(ctx)
+        [url: "/#{full_key}", body: data, headers: [{"x-amz-checksum-sha256", sha256}]]
+        |> maybe_put_content_type(source)
 
       with {:ok, request} <- req(ctx, :upload, key) do
         case Req.put(request, put_opts) do
@@ -88,8 +90,8 @@ if Code.ensure_loaded?(ReqS3) do
                status,
                HttpErrors.xml_code(body),
                @checksum_codes,
-               algorithm: :md5,
-               expected: ctx.expected_md5
+               algorithm: :sha256,
+               expected: sha256
              )}
 
           {:error, exception} ->
@@ -106,8 +108,7 @@ if Code.ensure_loaded?(ReqS3) do
 
       with {:ok, request} <- req(ctx, :download, key),
            {:ok, %{status: 200, body: body}} <-
-             Req.get(request, url: "/#{full_key}", decode_body: decode_body?),
-           :ok <- verify_md5(body, ctx, key) do
+             Req.get(request, url: "/#{full_key}", decode_body: decode_body?) do
         {:ok, body}
       else
         {:ok, %{status: status, body: body}} ->
@@ -146,15 +147,17 @@ if Code.ensure_loaded?(ReqS3) do
       full_key = prefixed_key(key, ctx)
 
       with {:ok, request} <- req(ctx, :head, key) do
-        case Req.head(request, url: "/#{full_key}") do
+        # S3 reports the SHA-256 it stored only when asked for it
+        case Req.head(request,
+               url: "/#{full_key}",
+               headers: [{"x-amz-checksum-mode", "ENABLED"}]
+             ) do
           {:ok, %{status: 200, headers: headers}} ->
-            etag = headers |> header(["etag"]) |> unquote_etag()
-
             {:ok,
              %{
-               etag: etag,
-               content_md5: etag_to_md5(etag),
-               byte_size: parse_int(header(headers, ["content-length"]))
+               byte_size: parse_int(header(headers, ["content-length"])),
+               checksum: head_checksum(headers),
+               content_type: header(headers, ["content-type"])
              }}
 
           {:ok, %{status: status}} ->
@@ -355,11 +358,6 @@ if Code.ensure_loaded?(ReqS3) do
     defp maybe_put(keyword, _key, nil), do: keyword
     defp maybe_put(keyword, key, value), do: Keyword.put(keyword, key, value)
 
-    defp maybe_put_content_md5(put_opts, %{expected_md5: md5}, _data) when is_binary(md5),
-      do: Keyword.put(put_opts, :headers, [{"content-md5", md5}])
-
-    defp maybe_put_content_md5(put_opts, _ctx, _data), do: put_opts
-
     # Forward the blob's Content-Type so the stored object reports the
     # right MIME type. Without this S3 records `binary/octet-stream` on
     # every object (the SigV4 default for PUTs with no `Content-Type`
@@ -367,8 +365,8 @@ if Code.ensure_loaded?(ReqS3) do
     # type the caller intended — most visibly, `<img src>` requests hit
     # Opaque Response Blocking and fail silently.
     #
-    # We only set the header when the context actually carries a value,
-    # so callers who never set `:content_type` keep the old behaviour.
+    # We only set the header when the source carries a value, so callers
+    # who never set `:content_type` keep the old behaviour.
     defp maybe_put_content_type(put_opts, %{content_type: ct})
          when is_binary(ct) and ct != "" do
       existing = Keyword.get(put_opts, :headers, [])
@@ -376,27 +374,6 @@ if Code.ensure_loaded?(ReqS3) do
     end
 
     defp maybe_put_content_type(put_opts, _ctx), do: put_opts
-
-    defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
-
-    # sobelow_skip ["Crypto.WeakHash"]
-    defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
-      case Base.encode64(:erlang.md5(data)) do
-        ^expected ->
-          :ok
-
-        actual ->
-          {:error,
-           %Error.ChecksumMismatch{
-             service: ctx.service,
-             operation: :download,
-             key: key,
-             algorithm: :md5,
-             expected: expected,
-             actual: actual
-           }}
-      end
-    end
 
     defp header(headers, names) do
       Enum.find_value(names, fn name ->
@@ -407,17 +384,30 @@ if Code.ensure_loaded?(ReqS3) do
       end)
     end
 
-    defp unquote_etag(nil), do: nil
-    defp unquote_etag(etag), do: String.trim(etag, "\"")
+    # The SHA-256 of the whole object when S3 holds one: a multipart
+    # object's is a checksum of the parts' checksums, with a `-N` suffix.
+    # Else the MD5 of a single-PUT ETag, 32 hex digits; a multipart ETag has
+    # a `-N` suffix and is not the body's MD5.
+    defp head_checksum(headers) do
+      with nil <- headers |> header(["x-amz-checksum-sha256"]) |> whole_sha256() do
+        headers |> header(["etag"]) |> etag_to_md5()
+      end
+    end
 
-    # S3 single-PUT ETag is the lowercase 32-hex MD5; multipart ETag has a
-    # `-N` suffix and is NOT the body MD5. Re-encode hex as base64 so the
-    # value is comparable to `:erlang.md5/1 |> Base.encode64/1`.
+    defp whole_sha256(value) when is_binary(value) do
+      case Base.decode64(value) do
+        {:ok, raw} when byte_size(raw) == 32 -> {:sha256, value}
+        _ -> nil
+      end
+    end
+
+    defp whole_sha256(_value), do: nil
+
     defp etag_to_md5(nil), do: nil
 
     defp etag_to_md5(etag) do
-      case Base.decode16(etag, case: :lower) do
-        {:ok, raw} when byte_size(raw) == 16 -> Base.encode64(raw)
+      case etag |> String.trim("\"") |> Base.decode16(case: :lower) do
+        {:ok, raw} when byte_size(raw) == 16 -> {:md5, Base.encode64(raw)}
         _ -> nil
       end
     end

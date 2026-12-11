@@ -2,7 +2,9 @@ defmodule AshStorage.Test.FixedHttpServer do
   @moduledoc false
   # An HTTP server on a local port that answers every request with the same
   # status, headers and body, for tests of how a service reads a response.
-  # `start/3` returns its base URL; the server stops with the test.
+  # `start/3` returns its base URL; the server stops with the test. It sends
+  # the test process `{:fixed_http_request, head}` for each request, with the
+  # request line and headers as one binary.
 
   @spec start(pos_integer(), [{String.t(), String.t()}], binary()) :: String.t()
   def start(status, headers \\ [], body \\ "") do
@@ -16,7 +18,8 @@ defmodule AshStorage.Test.FixedHttpServer do
       ])
 
     {:ok, port} = :inet.port(socket)
-    pid = spawn(fn -> accept(socket, status, headers, body) end)
+    parent = self()
+    pid = spawn(fn -> accept(socket, parent, status, headers, body) end)
     :ok = :gen_tcp.controlling_process(socket, pid)
 
     ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
@@ -24,20 +27,22 @@ defmodule AshStorage.Test.FixedHttpServer do
     "http://127.0.0.1:#{port}"
   end
 
-  defp accept(socket, status, headers, body) do
+  defp accept(socket, parent, status, headers, body) do
     case :gen_tcp.accept(socket) do
       {:ok, client} ->
-        read_request(client, <<>>)
+        with {:ok, head} <- read_request(client, <<>>),
+             do: send(parent, {:fixed_http_request, head})
+
         respond(client, status, headers, body)
         :gen_tcp.close(client)
-        accept(socket, status, headers, body)
+        accept(socket, parent, status, headers, body)
 
       {:error, _} ->
         :ok
     end
   end
 
-  # Reads the head and as much of the body as it announces
+  # Reads the head and as much of the body as it announces; returns the head
   defp read_request(client, buffer) do
     case :binary.split(buffer, "\r\n\r\n") do
       [head, rest] ->
@@ -45,6 +50,8 @@ defmodule AshStorage.Test.FixedHttpServer do
           [_, length] -> read_body(client, byte_size(rest), String.to_integer(length))
           _ -> :ok
         end
+
+        {:ok, head}
 
       [_] ->
         case :gen_tcp.recv(client, 0, 5_000) do

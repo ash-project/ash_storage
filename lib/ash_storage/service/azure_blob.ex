@@ -118,18 +118,22 @@ if Code.ensure_loaded?(Req) do
       # need per-block Content-MD5 + persisted x-ms-blob-content-md5 on the
       # assembly call; see documentation/topics/checksum-verification.md.
       data = AshStorage.Service.Source.binary(source)
+      # Azure checks a body against an MD5 only, so the bytes read are
+      # checked against the source's SHA-256 here, and the MD5 of those
+      # bytes goes with them
+      {:md5, md5} = AshStorage.Service.Source.checksum(source, :md5)
 
-      with {:ok, url} <-
+      with :ok <- check_source(data, source, ctx, key),
+           {:ok, url} <-
              signed_url(full_key, ctx, :upload, key, permissions: "cw", expires_in: 900) do
         headers =
           ctx
           |> base_headers()
           |> Map.put("x-ms-blob-type", "BlockBlob")
           |> maybe_put("content-type", Keyword.get(ctx.service_opts, :content_type))
-          |> maybe_put("content-md5", ctx.expected_md5)
-          # Persist MD5 as a blob property so future Get/Head responses carry
-          # it back, enabling cheap download-side verification.
-          |> maybe_put("x-ms-blob-content-md5", ctx.expected_md5)
+          |> Map.put("content-md5", md5)
+          # Persist MD5 as a blob property so that `head/2` reports it
+          |> Map.put("x-ms-blob-content-md5", md5)
 
         case Req.put(url, body: data, headers: headers) do
           {:ok, %{status: status}} when status in 200..299 ->
@@ -139,7 +143,7 @@ if Code.ensure_loaded?(Req) do
             {:error,
              response_error(ctx, :upload, key, response,
                algorithm: :md5,
-               expected: ctx.expected_md5
+               expected: md5
              )}
 
           {:error, exception} ->
@@ -157,17 +161,13 @@ if Code.ensure_loaded?(Req) do
       with {:ok, url} <-
              signed_url(full_key, ctx, :download, key, permissions: "r", expires_in: 900),
            {:ok, %{status: 200, body: body}} <-
-             Req.get(url, headers: base_headers(ctx), decode_body: decode_body?),
-           :ok <- verify_md5(body, ctx, key) do
+             Req.get(url, headers: base_headers(ctx), decode_body: decode_body?) do
         {:ok, body}
       else
         {:ok, %{status: _} = response} ->
           {:error, response_error(ctx, :download, key, response)}
 
         {:error, %Error.Invalid{} = error} ->
-          {:error, error}
-
-        {:error, %Error.ChecksumMismatch{} = error} ->
           {:error, error}
 
         {:error, exception} ->
@@ -204,12 +204,12 @@ if Code.ensure_loaded?(Req) do
       with {:ok, url} <- signed_url(full_key, ctx, :head, key, permissions: "r", expires_in: 900) do
         case Req.head(url, headers: base_headers(ctx)) do
           {:ok, %{status: 200, headers: headers}} ->
-            # Azure ETag is opaque (timestamp/version), not the body MD5 — leave it nil.
+            # Azure's ETag is opaque (timestamp/version), not the body's MD5
             {:ok,
              %{
-               etag: nil,
-               content_md5: header(headers, ["content-md5"]),
-               byte_size: parse_int(header(headers, ["content-length"]))
+               byte_size: parse_int(header(headers, ["content-length"])),
+               checksum: head_md5(header(headers, ["content-md5"])),
+               content_type: header(headers, ["content-type"])
              }}
 
           {:ok, response} ->
@@ -267,12 +267,8 @@ if Code.ensure_loaded?(Req) do
 
     # -- Private helpers --
 
-    # sobelow_skip ["Traversal.FileModule"]
-    defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
-
-    # sobelow_skip ["Crypto.WeakHash"]
-    defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
-      case Base.encode64(:erlang.md5(data)) do
+    defp check_source(data, %AshStorage.Service.Source{checksum: {:sha256, expected}}, ctx, key) do
+      case :sha256 |> :crypto.hash(data) |> Base.encode64() do
         ^expected ->
           :ok
 
@@ -280,14 +276,17 @@ if Code.ensure_loaded?(Req) do
           {:error,
            %Error.ChecksumMismatch{
              service: ctx.service,
-             operation: :download,
+             operation: :upload,
              key: key,
-             algorithm: :md5,
+             algorithm: :sha256,
              expected: expected,
              actual: actual
            }}
       end
     end
+
+    defp head_md5(value) when is_binary(value) and value != "", do: {:md5, value}
+    defp head_md5(_value), do: nil
 
     # The code Azure gives in `x-ms-error-code`, else in the XML body
     defp response_error(ctx, operation, key, %{status: status} = response, checksum \\ []) do

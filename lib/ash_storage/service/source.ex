@@ -87,13 +87,15 @@ defmodule AshStorage.Service.Source do
   @spec checksum(t(), :md5 | :sha256) :: {:md5 | :sha256, String.t()}
   def checksum(%__MODULE__{checksum: checksum}, :sha256), do: checksum
 
+  # `:erlang.md5_*`, which a runtime in FIPS mode allows where `:crypto`
+  # refuses MD5
   # sobelow_skip ["Crypto.WeakHash"]
   def checksum(%__MODULE__{} = source, :md5) do
     md5 =
       source
       |> stream()
-      |> Enum.reduce(:crypto.hash_init(:md5), &:crypto.hash_update(&2, &1))
-      |> :crypto.hash_final()
+      |> Enum.reduce(:erlang.md5_init(), &:erlang.md5_update(&2, &1))
+      |> :erlang.md5_final()
 
     {:md5, Base.encode64(md5)}
   end

@@ -1,7 +1,8 @@
 defmodule AshStorage.ChecksumVerificationTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, tmp_path: 1, source: 1]
+  import AshStorage.Test.Helpers,
+    only: [prepared_blob!: 2, signed_id: 3, tmp_path: 1, source: 1, mismatched_source: 1]
 
   alias AshStorage.Service.Context
   alias AshStorage.Test.ChecksumVerifyingPost
@@ -14,28 +15,20 @@ defmodule AshStorage.ChecksumVerificationTest do
   end
 
   describe "ChecksumVerifyingService.upload/3" do
-    test "stores when expected_md5 matches the body" do
-      ctx = Context.put_expected_md5(Context.new([]), encoded_md5("hello"))
-      assert {:ok, %{}} = ChecksumVerifyingService.upload("k", source("hello"), ctx)
+    test "stores when the source's checksum matches the body" do
+      assert {:ok, %{}} = ChecksumVerifyingService.upload("k", source("hello"), Context.new([]))
       assert {:ok, "hello"} = AshStorage.Service.Test.download("k", [])
     end
 
-    test "rejects when expected_md5 doesn't match the body" do
-      ctx = Context.put_expected_md5(Context.new([]), encoded_md5("other"))
-
+    test "rejects when the source's checksum doesn't match the body" do
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, key: "k"}} =
-               ChecksumVerifyingService.upload("k", source("hello"), ctx)
+               ChecksumVerifyingService.upload("k", mismatched_source("hello"), Context.new([]))
 
       refute AshStorage.Service.Test.exists?("k")
     end
-
-    test "rejects when expected_md5 is missing" do
-      assert {:error, %AshStorage.Error.Invalid{reason: :missing_expected_md5}} =
-               ChecksumVerifyingService.upload("k", source("hello"), Context.new([]))
-    end
   end
 
-  describe "Operations.attach threads expected_md5 to the service" do
+  describe "Operations.attach hands the service a source it verifies" do
     test "attach succeeds with a verifying service" do
       post = create_post!()
 
@@ -50,7 +43,7 @@ defmodule AshStorage.ChecksumVerificationTest do
     end
   end
 
-  describe "attach_file/2 threads expected_md5 to the service" do
+  describe "attach_file/2 hands the service a source it verifies" do
     test "create_with_image succeeds against a verifying service" do
       path = tmp_path("checksum_attach_file.txt")
       File.write!(path, "from disk")
@@ -71,7 +64,7 @@ defmodule AshStorage.ChecksumVerificationTest do
     end
   end
 
-  describe "AttachBlob auto-confirm (Test service: returns content_md5)" do
+  describe "AttachBlob auto-confirm (Test service: reports the MD5)" do
     test "attaches when blob.checksum matches storage" do
       data = "direct upload payload"
 
@@ -168,7 +161,7 @@ defmodule AshStorage.ChecksumVerificationTest do
   end
 
   describe "AttachBlob auto-confirm fallbacks" do
-    test "links silently when service returns multipart-style ETag and blob.checksum empty" do
+    test "links silently when the service reports no checksum and blob.checksum is empty" do
       {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(
           AshStorage.Test.MultipartEtagPost,
@@ -219,7 +212,7 @@ defmodule AshStorage.ChecksumVerificationTest do
     end
   end
 
-  describe "VariantGenerator threads expected_md5 to the service" do
+  describe "VariantGenerator hands the service a source it verifies" do
     test "eager variant uploads through the verifying service" do
       post = create_post!()
 

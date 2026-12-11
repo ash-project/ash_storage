@@ -63,8 +63,14 @@ defmodule AshStorage.Checksum do
   @doc "The stored checksum of `data` under `algorithm`."
   @spec compute(algorithm(), iodata()) :: String.t()
   def compute(algorithm, data) when algorithm in [:md5, :sha256] do
-    tag(algorithm, algorithm |> :crypto.hash(data) |> Base.encode64())
+    tag(algorithm, data |> hash(algorithm) |> Base.encode64())
   end
+
+  # MD5 through `:erlang.md5/1`, which a runtime in FIPS mode allows where
+  # `:crypto` refuses it, so rows written with an MD5 stay readable there
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp hash(data, :md5), do: :erlang.md5(data)
+  defp hash(data, :sha256), do: :crypto.hash(:sha256, data)
 
   @doc "The base64 MD5 of a checksum, or `nil` when it is none or another algorithm."
   @spec md5(term()) :: String.t() | nil
@@ -76,32 +82,24 @@ defmodule AshStorage.Checksum do
   end
 
   @doc """
-  Downloads `blob` with its service and `ctx` and checks the bytes against its checksum. An
-  MD5 goes to the service as the context's `expected_md5`, which every
-  service checks; a SHA-256 is checked here after the download, since no
-  service checks one. A checksum that cannot be read fails the download: the
-  caller asked for verified bytes, and they cannot be verified.
+  Downloads `blob` with its service and `ctx` and checks the bytes against
+  its checksum, whichever algorithm it names. A checksum that cannot be read
+  fails the download: the caller asked for verified bytes, and they cannot
+  be verified.
   """
   @spec download(struct(), {module(), Context.t()}) :: {:ok, binary()} | {:error, term()}
   def download(blob, {service_mod, %Context{} = ctx}) do
-    case parse(blob.checksum) do
-      {:ok, {:sha256, base64}} ->
-        with {:ok, data} <- service_mod.download(blob.key, Context.put_expected_md5(ctx, nil)),
-             :ok <- verify_sha256(base64, data, blob.key, ctx) do
-          {:ok, data}
-        end
-
-      {:ok, checksum} ->
-        md5 = if checksum, do: elem(checksum, 1)
-        service_mod.download(blob.key, Context.put_expected_md5(ctx, md5))
-
-      error ->
-        error
+    with {:ok, checksum} <- parse(blob.checksum),
+         {:ok, data} <- service_mod.download(blob.key, ctx),
+         :ok <- verify(checksum, data, blob.key, ctx) do
+      {:ok, data}
     end
   end
 
-  defp verify_sha256(base64, data, key, ctx) do
-    case :sha256 |> :crypto.hash(data) |> Base.encode64() do
+  defp verify(nil, _data, _key, _ctx), do: :ok
+
+  defp verify({algorithm, base64}, data, key, ctx) do
+    case data |> hash(algorithm) |> Base.encode64() do
       ^base64 ->
         :ok
 
@@ -111,7 +109,7 @@ defmodule AshStorage.Checksum do
            service: ctx.service,
            operation: :download,
            key: key,
-           algorithm: :sha256,
+           algorithm: algorithm,
            expected: base64,
            actual: actual
          }}

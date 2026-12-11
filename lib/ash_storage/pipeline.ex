@@ -91,13 +91,6 @@ defmodule AshStorage.Pipeline do
   end
 
   defp upload(blob, source, service_mod, ctx, scope) do
-    # The service sees what the bytes are, so that it can record it on the
-    # object (the S3 service sends the content type as `Content-Type`)
-    ctx =
-      ctx
-      |> Context.put_expected_md5(source.md5)
-      |> Context.put_blob_metadata(content_type: source.content_type, filename: source.filename)
-
     service_source = Source.to_service(source)
 
     case AshStorage.Pipeline.Service.upload(service_mod, blob.key, service_source, ctx) do
@@ -225,7 +218,8 @@ defmodule AshStorage.Pipeline do
 
   # What the service says about the upload, written in one update together
   # with the move from `:pending` to `:stored`. A blob that is `:stored`
-  # already, adopted by a second record, is not written to.
+  # already, adopted by a second record, keeps its state, and gets the
+  # reported checksum only if its row has none.
   defp confirm(blob, target, scope) do
     with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_blob(blob, scope, target),
          {:ok, changes} <- check_upload(blob, service_mod, ctx) do
@@ -240,8 +234,8 @@ defmodule AshStorage.Pipeline do
   # A declared checksum is checked whether or not the service grants
   # `:logical_checksum`; without the grant none is kept on the row
   defp check_upload(blob, service_mod, ctx) do
-    with {:ok, info} <- service_mod.head(blob.key, ctx),
-         {:ok, changes} <- compare_checksum(blob, service_md5(info), ctx) do
+    with {:ok, head} <- service_mod.head(blob.key, ctx),
+         {:ok, changes} <- compare_checksum(blob, head.checksum, ctx) do
       cond do
         logical_checksum?(service_mod, ctx) -> {:ok, changes}
         is_nil(blob.checksum) -> {:ok, Map.delete(changes, :checksum)}
@@ -256,44 +250,49 @@ defmodule AshStorage.Pipeline do
   def logical_checksum?(service_mod, ctx),
     do: AshStorage.Pipeline.Service.granted?(service_mod, ctx, :logical_checksum)
 
-  # The service reports an MD5. A declared MD5 must match it; a declared
-  # SHA-256 cannot be compared with it, so it is unverifiable; none is filled
-  # in from the service. The SHA-256 of a blob the library stored was
-  # computed from the bytes it uploaded, which the service checked then.
-  defp compare_checksum(blob, service_md5, ctx) do
+  # What the row declares against what the service reports: nothing
+  # declared takes the service's checksum, if any; a declared checksum must
+  # equal the service's in the same algorithm. A pending blob's cannot be
+  # verified against another algorithm or none. A blob that is `:stored`
+  # already was confirmed when it became stored, so a second record
+  # adopting it compares where the service reports the same algorithm and
+  # passes otherwise, as for a row written before the upgrade with an MD5.
+  defp compare_checksum(blob, reported, ctx) do
     case AshStorage.Checksum.parse(blob.checksum) do
-      {:ok, {:sha256, _}} when blob.state == :stored -> {:ok, %{}}
-      {:ok, nil} when is_nil(service_md5) -> {:ok, %{}}
-      {:ok, nil} -> {:ok, %{checksum: AshStorage.Checksum.tag(:md5, service_md5)}}
-      {:ok, {:md5, ^service_md5}} -> {:ok, %{}}
-      {:ok, {:md5, _}} when is_nil(service_md5) -> {:error, :checksum_unverifiable}
-      {:ok, {:md5, declared}} -> {:error, mismatch(blob, declared, service_md5, ctx)}
-      {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
-      {:error, _} = error -> error
+      {:ok, nil} when is_nil(reported) ->
+        {:ok, %{}}
+
+      {:ok, nil} ->
+        {:ok, %{checksum: AshStorage.Checksum.tag(elem(reported, 0), elem(reported, 1))}}
+
+      {:ok, ^reported} ->
+        {:ok, %{}}
+
+      {:ok, {algorithm, declared}} ->
+        compare_declared(blob, algorithm, declared, reported, ctx)
+
+      {:error, _} = error ->
+        error
     end
   end
 
-  defp mismatch(blob, declared, service_md5, ctx) do
-    %AshStorage.Error.ChecksumMismatch{
-      service: ctx.service,
-      operation: :head,
-      key: blob.key,
-      algorithm: :md5,
-      expected: declared,
-      actual: service_md5
-    }
+  defp compare_declared(blob, algorithm, declared, {algorithm, actual}, ctx) do
+    {:error,
+     %AshStorage.Error.ChecksumMismatch{
+       service: ctx.service,
+       operation: :head,
+       key: blob.key,
+       algorithm: algorithm,
+       expected: declared,
+       actual: actual
+     }}
   end
 
-  defp service_md5(%{content_md5: md5}) when is_binary(md5), do: md5
+  defp compare_declared(%{state: :stored}, _algorithm, _declared, _reported, _ctx),
+    do: {:ok, %{}}
 
-  defp service_md5(%{etag: etag}) when is_binary(etag) do
-    case etag |> String.trim("\"") |> Base.decode16(case: :lower) do
-      {:ok, raw} when byte_size(raw) == 16 -> Base.encode64(raw)
-      _ -> nil
-    end
-  end
-
-  defp service_md5(_), do: nil
+  defp compare_declared(_blob, _algorithm, _declared, _reported, _ctx),
+    do: {:error, :checksum_unverifiable}
 
   @doc """
   Links `blob` to `record`. A row that already links them is kept, and

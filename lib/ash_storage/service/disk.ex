@@ -54,6 +54,11 @@ defmodule AshStorage.Service.Disk do
   a web server that serves the root itself, and control the modes with the
   umask. On Windows the option has no effect.
 
+  An upload is written to a file beside the key, `<key>.upload-<random>`,
+  and renamed over the key once its bytes match the source; the file is
+  removed when the upload fails or raises. A process killed in the middle
+  of an upload can leave it behind.
+
   ## Errors
 
   File-system errors are returned as `AshStorage.Error` exceptions. A read
@@ -84,18 +89,60 @@ defmodule AshStorage.Service.Disk do
   def capabilities(_ctx), do: [:logical_checksum]
 
   @impl true
+  # sobelow_skip ["Traversal.FileModule"]
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
     owner_only? = owner_only!(ctx.service_opts)
 
     with {:ok, safe_path} <- path(key, ctx),
-         :ok <- ensure_directory(Path.dirname(safe_path), owner_only?),
-         :ok <- prepare_file(safe_path, owner_only?),
-         :ok <- write_file(safe_path, source) do
-      {:ok, %{}}
+         :ok <- ensure_directory(Path.dirname(safe_path), owner_only?) do
+      # Written beside the file and renamed over it when what was written
+      # matches the source, so a mismatch leaves the key as it was
+      temp_path = safe_path <> ".upload-" <> Base.url_encode64(:crypto.strong_rand_bytes(9))
+
+      result =
+        try do
+          write_checked(temp_path, safe_path, source, owner_only?)
+        after
+          # gone after the rename; there after a mismatch, an error or a raise
+          _ = File.rm(temp_path)
+        end
+
+      case result do
+        :ok -> {:ok, %{}}
+        {:error, error} -> {:error, upload_error(ctx, key, source, error)}
+      end
     else
       {:error, reason} -> {:error, error(ctx, :upload, key, reason)}
     end
   end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp write_checked(temp_path, path, source, owner_only?) do
+    {:sha256, expected} = source.checksum
+
+    with :ok <- prepare_file(temp_path, owner_only?),
+         {:ok, ^expected} <- write_file(temp_path, source) do
+      File.rename(temp_path, path)
+    else
+      {:ok, actual} -> {:error, {:mismatch, actual}}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp upload_error(ctx, key, source, {:mismatch, actual}) do
+    {:sha256, expected} = source.checksum
+
+    %Error.ChecksumMismatch{
+      service: ctx.service,
+      operation: :upload,
+      key: key,
+      algorithm: :sha256,
+      expected: expected,
+      actual: actual
+    }
+  end
+
+  defp upload_error(ctx, key, _source, reason), do: error(ctx, :upload, key, reason)
 
   defp owner_only!(opts) do
     case Keyword.get(opts, :owner_only, true) do
@@ -108,18 +155,23 @@ defmodule AshStorage.Service.Disk do
     end
   end
 
+  # Writes the source and returns the SHA-256 of what was written
   # sobelow_skip ["Traversal.FileModule"]
   defp write_file(path, source) do
     with {:ok, device} <- File.open(path, [:write, :binary]) do
       try do
         source
         |> AshStorage.Service.Source.stream()
-        |> Enum.reduce_while(:ok, fn chunk, :ok ->
+        |> Enum.reduce_while({:ok, :crypto.hash_init(:sha256)}, fn chunk, {:ok, hash} ->
           case :file.write(device, chunk) do
-            :ok -> {:cont, :ok}
+            :ok -> {:cont, {:ok, :crypto.hash_update(hash, chunk)}}
             {:error, _} = error -> {:halt, error}
           end
         end)
+        |> case do
+          {:ok, hash} -> {:ok, hash |> :crypto.hash_final() |> Base.encode64()}
+          error -> error
+        end
       after
         File.close(device)
       end
@@ -168,11 +220,9 @@ defmodule AshStorage.Service.Disk do
   @impl true
   def download(key, %AshStorage.Service.Context{} = ctx) do
     with {:ok, safe_path} <- path(key, ctx),
-         {:ok, data} <- read_regular_file(safe_path),
-         :ok <- verify_md5(data, ctx, key) do
+         {:ok, data} <- read_regular_file(safe_path) do
       {:ok, data}
     else
-      {:error, %{__exception__: true} = error} -> {:error, error}
       {:error, reason} -> {:error, error(ctx, :download, key, reason)}
     end
   end
@@ -227,13 +277,17 @@ defmodule AshStorage.Service.Disk do
     end
   end
 
-  # sobelow_skip ["Crypto.WeakHash", "Traversal.FileModule"]
+  # sobelow_skip ["Traversal.FileModule"]
   @impl true
   def head(key, %AshStorage.Service.Context{} = ctx) do
     with {:ok, safe_path} <- path(key, ctx),
          {:ok, data} <- read_regular_file(safe_path) do
       {:ok,
-       %{etag: nil, content_md5: Base.encode64(:erlang.md5(data)), byte_size: byte_size(data)}}
+       %{
+         byte_size: byte_size(data),
+         checksum: {:sha256, Base.encode64(:crypto.hash(:sha256, data))},
+         content_type: nil
+       }}
     else
       {:error, reason} -> {:error, error(ctx, :head, key, reason)}
     end
@@ -266,27 +320,6 @@ defmodule AshStorage.Service.Disk do
 
   defp present(""), do: nil
   defp present(value), do: value
-
-  defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
-
-  # sobelow_skip ["Crypto.WeakHash"]
-  defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
-    case Base.encode64(:erlang.md5(data)) do
-      ^expected ->
-        :ok
-
-      actual ->
-        {:error,
-         %Error.ChecksumMismatch{
-           service: ctx.service,
-           operation: :download,
-           key: key,
-           algorithm: :md5,
-           expected: expected,
-           actual: actual
-         }}
-    end
-  end
 
   # The path a key names under the root, or the reason there is none
   defp path(key, %AshStorage.Service.Context{} = ctx) do

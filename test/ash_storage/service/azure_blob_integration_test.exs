@@ -8,7 +8,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   """
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, source: 2, mismatched_source: 1]
 
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
@@ -161,21 +161,26 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
                AzureBlob.download(key, ctx(decode_body: true))
     end
 
-    test "accepts upload when ctx expected_md5 matches the body" do
+    test "accepts an upload with the MD5 of its body, and head/2 reports it" do
       key = unique_key()
       data = "checksum-verified payload"
-      ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, data)))
+      md5 = Base.encode64(:crypto.hash(:md5, data))
+      source = source(data, content_type: "text/plain")
 
-      assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx)
+      assert {:ok, %{}} = AzureBlob.upload(key, source, ctx(content_type: "text/plain"))
       assert {:ok, ^data} = AzureBlob.download(key, ctx())
+
+      size = byte_size(data)
+
+      assert {:ok, %{byte_size: ^size, checksum: {:md5, ^md5}, content_type: "text/plain"}} =
+               AzureBlob.head(key, ctx())
     end
 
-    test "rejects upload when ctx expected_md5 doesn't match the body" do
+    test "rejects an upload whose source's checksum doesn't match the body, and stores nothing" do
       key = unique_key()
-      ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, "other")))
 
-      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
-               AzureBlob.upload(key, source("actual"), ctx)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :sha256}} =
+               AzureBlob.upload(key, mismatched_source("actual"), ctx())
 
       assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, ctx())
     end

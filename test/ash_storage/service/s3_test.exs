@@ -136,11 +136,11 @@ defmodule AshStorage.Service.S3Test do
     alias AshStorage.Error
     alias AshStorage.Test.FixedHttpServer
 
-    defp answering(status, body \\ "") do
+    defp answering(status, body \\ "", headers \\ []) do
       Context.new(
         bucket: "b",
         region: "us-east-1",
-        endpoint_url: FixedHttpServer.start(status, [], body),
+        endpoint_url: FixedHttpServer.start(status, headers, body),
         access_key_id: "AKIATEST",
         secret_access_key: "test-secret"
       )
@@ -172,16 +172,18 @@ defmodule AshStorage.Service.S3Test do
                S3.delete("k", answering(401))
     end
 
-    test "a refused checksum is a ChecksumMismatch" do
+    test "a refused checksum is a ChecksumMismatch with the source's SHA-256" do
+      sha256 = Base.encode64(:crypto.hash(:sha256, "data"))
+
       for code <- ["BadDigest", "InvalidDigest", "XAmzContentSHA256Mismatch"] do
-        ctx = 400 |> answering(s3_error(code)) |> Context.put_expected_md5("YWJjMTIz")
+        ctx = answering(400, s3_error(code))
 
         assert {:error,
                 %Error.ChecksumMismatch{
                   operation: :upload,
                   key: "k",
-                  algorithm: :md5,
-                  expected: "YWJjMTIz"
+                  algorithm: :sha256,
+                  expected: ^sha256
                 }} = S3.upload("k", source("data"), ctx)
       end
     end
@@ -198,6 +200,52 @@ defmodule AshStorage.Service.S3Test do
       # 501, which Req does not retry
       assert {:error, %Error.Unavailable{operation: :upload, reason: "NotImplemented"}} =
                S3.upload("k", source("data"), answering(501, s3_error("NotImplemented")))
+    end
+
+    test "head/2 reports the object's SHA-256 when S3 holds one for the whole object" do
+      sha256 = Base.encode64(:crypto.hash(:sha256, "data"))
+      md5_hex = Base.encode16(:crypto.hash(:md5, "data"), case: :lower)
+
+      ctx =
+        answering(200, "", [
+          {"x-amz-checksum-sha256", sha256},
+          {"etag", ~s("#{md5_hex}")},
+          {"content-type", "text/plain"}
+        ])
+
+      assert {:ok, %{checksum: {:sha256, ^sha256}, content_type: "text/plain"}} =
+               S3.head("k", ctx)
+    end
+
+    test "head/2 reports the MD5 of a single-PUT ETag when S3 holds no whole SHA-256" do
+      md5 = :crypto.hash(:md5, "data")
+      md5_b64 = Base.encode64(md5)
+      etag = ~s("#{Base.encode16(md5, case: :lower)}")
+
+      assert {:ok, %{checksum: {:md5, ^md5_b64}, content_type: nil}} =
+               S3.head("k", answering(200, "", [{"etag", etag}]))
+
+      # a multipart object's SHA-256 is of its parts' checksums
+      ctx = answering(200, "", [{"x-amz-checksum-sha256", "AAAA-3"}, {"etag", etag}])
+      assert {:ok, %{checksum: {:md5, ^md5_b64}}} = S3.head("k", ctx)
+    end
+
+    test "upload/3 sends the source's SHA-256, and head/2 asks for the object's" do
+      sha256 = Base.encode64(:crypto.hash(:sha256, "data"))
+
+      assert {:ok, %{}} = S3.upload("k", source("data"), answering(200))
+      assert_receive {:fixed_http_request, "PUT " <> _ = put}
+      assert put =~ ~r/\r\nx-amz-checksum-sha256: #{Regex.escape(sha256)}\r\n/i
+
+      assert {:ok, _} = S3.head("k", answering(200))
+      assert_receive {:fixed_http_request, "HEAD " <> _ = head}
+      assert head =~ ~r/\r\nx-amz-checksum-mode: ENABLED(\r\n|$)/i
+    end
+
+    test "head/2 reports no checksum for a multipart ETag" do
+      ctx = answering(200, "", [{"etag", ~s("#{String.duplicate("a", 32)}-2")}])
+      assert {:ok, %{checksum: nil}} = S3.head("k", ctx)
+      assert {:ok, %{checksum: nil}} = S3.head("k", answering(200))
     end
 
     test "no error holds the response body or a credential" do

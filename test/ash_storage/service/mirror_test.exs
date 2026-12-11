@@ -2,7 +2,7 @@ defmodule AshStorage.Service.MirrorTest do
   # Changes the application's configuration
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1]
 
   import ExUnit.CaptureIO
 
@@ -269,13 +269,19 @@ defmodule AshStorage.Service.MirrorTest do
 
     test "pass the context on, with the child's name and options" do
       Mirror.upload("file.txt", source("hello"), ctx(:mirror))
-      bad = Context.put_expected_md5(ctx(:mirror), Base.encode64(:erlang.md5("not-hello")))
+      assert {:ok, "hello"} = Mirror.download("file.txt", ctx(:mirror))
 
-      assert {:error, %AshStorage.Error.ChecksumMismatch{service: :primary}} =
-               Mirror.download("file.txt", bad)
+      md5 = Base.encode64(:crypto.hash(:md5, "hello"))
+      assert {:ok, %{checksum: {:md5, ^md5}}} = Mirror.head("file.txt", ctx(:mirror))
+    end
+  end
 
-      good = Context.put_expected_md5(ctx(:mirror), Base.encode64(:erlang.md5("hello")))
-      assert {:ok, "hello"} = Mirror.download("file.txt", good)
+  describe "an upload" do
+    test "whose source does not match is refused by the primary, with its name" do
+      assert {:error, %AshStorage.Error.ChecksumMismatch{service: :primary, operation: :upload}} =
+               Mirror.upload("file.txt", mismatched_source("hello"), ctx(:mirror))
+
+      assert {:error, %NotFound{}} = Mirror.head("file.txt", ctx(:mirror))
     end
   end
 
