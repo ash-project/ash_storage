@@ -55,9 +55,8 @@ defmodule AshStorage.BlobResource do
   - `:update_blob` (update)
   - `:mark_for_purge` (update) - moves the blob to `:purging`
   - `:complete_analysis` (update) - records one analyzer's outcome:
-    its `status`, the metadata it found (`metadata_to_merge`), when it failed,
-    the reason as text (`error`), and when writing its `write_attributes` to the
-    host record failed, that reason as text (`write_error`)
+    its `status`, the metadata it found (`metadata_to_merge`), and when it
+    failed, the reason as text (`error`)
   - `:create_variant` (create)
   - `:run_pending_analyzers` (update) - runs the `analyze: :oban`
     analyzers

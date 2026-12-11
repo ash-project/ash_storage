@@ -234,35 +234,4 @@ defmodule AshStorage.AnalyzerTest do
       assert analyzer_entry["opts"] == %{"include_word_count" => true}
     end
   end
-
-  describe "write_attributes" do
-    test "a file argument on a create records the new record as the write target" do
-      path = tmp_path("ash_storage_write_target_test.txt")
-      File.write!(path, "one\ntwo")
-      upload = %Plug.Upload{path: path, filename: "doc.txt", content_type: "text/plain"}
-
-      post =
-        Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "write-target", doc: upload},
-          action: :create_with_doc
-        )
-
-      entry = post.__metadata__[:doc_blob].analyzers[to_string(AshStorage.Test.TestAnalyzer)]
-
-      assert entry["write_target"]["id"] == post.id
-      assert post.lines == 2
-    end
-
-    test "does not write when analyzer fails" do
-      post = create_post!()
-
-      # Use a content type that TestAnalyzer doesn't accept to trigger "pending" status
-      {:ok, %{record: updated_post}} =
-        Operations.attach(post, :analyzed_doc, "binary data",
-          filename: "photo.png",
-          content_type: "image/png"
-        )
-
-      assert updated_post.cached_line_count == nil
-    end
-  end
 end

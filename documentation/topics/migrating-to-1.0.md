@@ -465,9 +465,8 @@ run the analyzers yourself.
 
 What changed: attaching a directly uploaded blob through
 `AshStorage.Changes.AttachBlob` runs the attachment's analyzers and variants,
-as the other ways of attaching a file do. Eager analyzers run in the action
-and write their `write_attributes` with the record, eager variants are
-generated, and `analyze: :oban` analyzers and `generate: :oban` variants are
+as the other ways of attaching a file do. Eager analyzers run in the action,
+eager variants are generated, and `analyze: :oban` analyzers and `generate: :oban` variants are
 recorded and enqueued. Before, a directly uploaded file got none of them.
 
 The eager steps need the file's bytes, which the server never had, so the
@@ -597,9 +596,8 @@ Also:
 
 - the result now carries `<name>_blob` and `<name>_attachment` metadata;
 - an update action with `attach_file/2` needs `require_atomic? false`;
-- eager analyzers run before the record is written, and their
-  `write_attributes` are part of that write, so a failing upload fails the
-  action before anything is saved.
+- eager analyzers run before the record is written, so a failing upload fails
+  the action before anything is saved.
 
 Who this affects: every resource that uses either module.
 
@@ -649,8 +647,7 @@ create :create do
 end
 ```
 
-The hook returns the record from the attach result, so the analyzers'
-`write_attributes` are on what the caller gets back. The attach runs inside
+The hook returns the record from the attach result. The attach runs inside
 the outer action's transaction, so a file it replaces is deleted before that
 transaction commits.
 
@@ -683,12 +680,9 @@ What changed: the calls AshStorage makes for itself still carry the caller's
 actor, tenant and `authorize?`, and now also the private context
 `%{ash_storage?: true}`. They are its calls to blob and attachment rows:
 storing, analyzing, linking, replacing and purging a file, generating
-variants, and the background jobs. Two more carry it:
-
-- an analyzer job that writes its `write_attributes` reads and updates the
-  host record as a marked call;
-- a read that generates a variant on demand, for its URL, creates that
-  variant's blob as a marked call, for whoever reads the host record.
+variants, and the background jobs. One more carries it: a read that
+generates a variant on demand, for its URL, creates that variant's blob as a
+marked call, for whoever reads the host record.
 
 The marker is never on the caller's call to a host action, such as
 `attach_<name>`. The new policy check `AshStorage.Checks.AshStorageInteraction`
@@ -767,51 +761,38 @@ tenant on `:purge_blob`, such as `use_tenant_from_record?` on the trigger,
 keeps working. See [Authorization and multitenancy](authorization.md#background-jobs)
 for the actor a job runs as.
 
-## Background analyzers write to the host through `:write_analyzer_attributes`
+## `write_attributes` is removed
 
-What changed: an analyzer with `analyze: :oban` and `write_attributes` writes
-its values to the host record through a generated update action,
-`:write_analyzer_attributes`, instead of the host's `:update` action. The
-action exists on a host resource when one of its analyzers declares
-`write_attributes`. It accepts no input, sets only the attributes those
-analyzers name, and is not public: it is not meant to be called by the
-application.
+What changed: the analyzer option `write_attributes` is gone, and with it the
+update action `:write_analyzer_attributes` that AshStorage generated on a host
+for a background analyzer, and the `write_error` argument of the blob
+resource's `:complete_analysis` action. An analyzer's result stays on the
+blob; AshStorage no longer copies it to the host record, eagerly or in the
+background.
 
-- The `:update` action no longer runs for the write, so its changes,
-  validations and per-action policies do not apply. A host without an action
-  named `:update` now works; before, the job raised.
-- Changes and validations in the resource's `changes` and `validations`
-  blocks that apply to updates still run, and they now see the analyzer's
-  values.
-- A write that fails before the host's update opens its transaction, because
-  a policy refuses it, the changeset is invalid, or the entry is stale (it
-  names a resource that no longer exists, a resource without the action, or an
-  attribute no analyzer declares), or a write that raises,
-  is recorded as text in the analyzer entry's `"write_error"` and logged as a
-  warning, and the analysis completes. Before, a refused or invalid write was
-  dropped and the entry only said `"complete"`, and an entry whose host
-  resource was renamed or removed made the job raise. A later write that
-  succeeds removes the error. A host record that is not found, or that the job
-  cannot read, is logged and skipped.
-- A write that fails inside the host update's transaction, on a data layer
-  with transactions, is not recorded: for example a hook that returns an
-  error, a validation declared with `before_action?: true`, or a database
-  constraint. It rolls back the job's transaction, the analyzer's outcome
-  included, so the job fails as it did before and is retried as far as the
-  trigger's `max_attempts` allows, and the entry stays `"pending"`.
+Who this affects: every application with an analyzer that declares
+`write_attributes`. Its host resource no longer compiles: Spark refuses the
+unknown option.
 
-Who this affects: applications that relied on their `:update` action's changes
-or validations running when a background analyzer wrote its attributes, hosts
-with policies, and hosts with an application action named
-`:write_analyzer_attributes`.
+What to do: remove the option, and use the result in one of the ways the
+[Analyzers](analyzers.md#using-results-on-the-host-record) guide shows:
 
-What to do: move logic that has to run on the write into the resource's global
-`changes` or `validations`. A host with policies must allow the job's
-read of the record and the `:write_analyzer_attributes` update, with the
-`AshStorage.Checks.AshStorageInteraction` bypass or with policies for that
-action and the read. Rename an application action with that name: Ash refuses
-two actions with one name when the resource compiles. See
-[Authorization and multitenancy](authorization.md#background-jobs).
+- a calculation on the host that reads the result from the blob, such as
+  `expr(type(get_path(cover_image.blob.metadata, ["width"]), :integer))`. It
+  needs no column and filters and sorts in the database; the attribute it
+  replaces can be dropped;
+- for an eager analyzer, a change declared after `attach_file/2` in the
+  attaching action, which reads the blob from the record's metadata,
+  `:<name>_blob`, and sets the column in the same transaction;
+- for a background analyzer, a notifier on the blob resource for its
+  `:complete_analysis` action, which finds the host records through the
+  attachment rows of the blob and sets the column.
+
+A host no longer needs a policy for the library's read and update of the host
+record, since there are none: the `AshStorage.Checks.AshStorageInteraction`
+bypass on a host resource can go. Analyzer entries that a job wrote before
+the upgrade may still have `"write_attributes"`, `"write_target"` and
+`"write_error"` keys; nothing reads them.
 
 ## A warning for a host without multitenancy over tenant-scoped storage
 
@@ -1092,8 +1073,7 @@ What changed:
 
 - The names AshStorage generates on a host for an attachment
   (`attach_<name>`, `detach_<name>`, `purge_<name>`, the relationship
-  `<name>`, the URL calculations) and `:write_analyzer_attributes` are
-  reserved. A host that declares one of them gets an error that names the
+  `<name>`, the URL calculations) are reserved. A host that declares one of them gets an error that names the
   attachment, instead of Ash's error about duplicate names:
 
   ```text

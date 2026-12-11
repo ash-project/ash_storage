@@ -22,8 +22,7 @@ spark_locals_without_parens = [
   signing_secret: 1,
   sort: 1,
   variant: 2,
-  variant: 3,
-  write_attributes: 1
+  variant: 3
 ]
 
 [

@@ -21,8 +21,7 @@ defmodule AshStorage.Pipeline.Hooks do
   `input` is `{:upload, io, source_opts}`, bytes to upload, or
   `{:blob, signed_id}`, a blob uploaded directly to the service, named by a
   signed blob id. Either is stored or confirmed, analyzed, and its eager
-  variants generated, before the action's transaction, so that the
-  analyzers' `write_attributes` are part of the record's write and a signed
+  variants generated, before the action's transaction, so that a signed
   id that cannot be used or a failing variant fails before anything is
   written. Such an id is an `InvalidArgument` error on `:argument`. An upload creates its blob row `:pending`
   first and makes it `:stored` once the file is in the service. The blob is
@@ -106,10 +105,8 @@ defmodule AshStorage.Pipeline.Hooks do
     with true <- changeset.valid?,
          {:ok, target} <- Pipeline.resolve(changeset.resource, attachment_name) do
       case prepare_input(input, target, scope, changeset) do
-        {:ok, blob, origin, attributes} ->
-          changeset
-          |> Ash.Changeset.force_change_attributes(attributes)
-          |> put_state(key, %{blob: blob, target: target, origin: origin})
+        {:ok, blob, origin} ->
+          put_state(changeset, key, %{blob: blob, target: target, origin: origin})
 
         {:error, reason, blob} ->
           changeset
@@ -189,10 +186,9 @@ defmodule AshStorage.Pipeline.Hooks do
     source = Source.new(io, source_opts)
 
     with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
-      with {:ok, blob, attributes} <-
-             Pipeline.analyze(blob, source, target, scope, changeset.data),
+      with {:ok, blob} <- Pipeline.analyze(blob, source, target, scope),
            :ok <- Pipeline.generate_eager(blob, target, scope) do
-        {:ok, blob, :stored, attributes}
+        {:ok, blob, :stored}
       else
         {:error, reason} -> {:error, reason, blob}
       end
@@ -204,13 +200,12 @@ defmodule AshStorage.Pipeline.Hooks do
 
     case Pipeline.adopt(signed_id, target, scope, record) do
       {:ok, blob, :linked} ->
-        {:ok, blob, :linked, %{}}
+        {:ok, blob, :linked}
 
       {:ok, blob, :adopted} ->
-        with {:ok, blob, attributes} <-
-               Pipeline.analyze(blob, :remote, target, scope, changeset.data),
+        with {:ok, blob} <- Pipeline.analyze(blob, :remote, target, scope),
              :ok <- Pipeline.generate_eager(blob, target, scope) do
-          {:ok, blob, :adopted, attributes}
+          {:ok, blob, :adopted}
         end
 
       {:error, _} = error ->

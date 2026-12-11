@@ -4,7 +4,6 @@ defmodule AshStorage.AnalyzerDefinition do
     :module,
     :opts,
     :analyze,
-    :write_attributes,
     :__spark_metadata__
   ]
 
@@ -20,19 +19,13 @@ defmodule AshStorage.AnalyzerDefinition do
       doc:
         "When to run this analyzer. `:eager` runs synchronously during attach, `:oban` runs in the background via AshOban.",
       default: :eager
-    ],
-    write_attributes: [
-      type: :keyword_list,
-      doc:
-        "A keyword list mapping analyzer result keys to resource attributes. When the analyzer completes, result values matching these keys will be written to the corresponding attributes on the parent record.",
-      default: []
     ]
   ]
 
   def schema, do: @schema
 
   @doc """
-  Normalize an AnalyzerDefinition into a `{module, analyze_mode, opts, write_attributes}` tuple.
+  Normalize an AnalyzerDefinition into a `{module, analyze_mode, opts}` tuple.
   """
   def normalize(%__MODULE__{} = defn) do
     {mod, opts} =
@@ -41,6 +34,6 @@ defmodule AshStorage.AnalyzerDefinition do
         module when is_atom(module) -> {module, []}
       end
 
-    {mod, defn.analyze, opts, defn.write_attributes || []}
+    {mod, defn.analyze, opts}
   end
 end

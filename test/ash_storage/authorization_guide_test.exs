@@ -106,7 +106,7 @@ defmodule AshStorage.AuthorizationGuideTest do
     assert {:error, %Ash.Error.Forbidden{}} = Ash.read(StorageAttachment, actor: @reader)
   end
 
-  test "the analyzer job writes its result to the post", %{post: post} do
+  test "the analyzer job records its result on the blob", %{post: post} do
     {:ok, %{blob: blob}} =
       Operations.attach(post, :cover_image, "12345",
         filename: "a.png",
@@ -116,10 +116,9 @@ defmodule AshStorage.AuthorizationGuideTest do
 
     assert %{success: 1, failure: 0} = drain(StorageBlob, :run_pending_analyzers)
 
-    assert Ash.get!(Post, post.id, actor: @reader).cover_width == 5
-
     blob = Ash.get!(StorageBlob, blob.id, authorize?: false)
-    refute Map.has_key?(blob.analyzers[to_string(ImageDimensions)], "write_error")
+    assert blob.analyzers[to_string(ImageDimensions)]["status"] == "complete"
+    assert blob.metadata["width"] == 5
   end
 
   test "a direct upload is prepared for whoever may attach it", %{post: post} do

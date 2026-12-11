@@ -54,8 +54,7 @@ defmodule AshStorage do
     describe: "Declares an analyzer to run on uploaded files for this attachment.",
     examples: [
       "analyzer MyApp.FileInfo",
-      "analyzer {MyApp.ImageDimensions, format: :png}, analyze: :oban",
-      "analyzer MyApp.Thumbnailer, write_attributes: [thumbnail_url: :thumbnail_url]"
+      "analyzer {MyApp.ImageDimensions, format: :png}, analyze: :oban"
     ],
     schema: AnalyzerDefinition.schema(),
     target: AnalyzerDefinition

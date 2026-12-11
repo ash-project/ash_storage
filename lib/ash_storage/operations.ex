@@ -32,10 +32,8 @@ defmodule AshStorage.Operations do
   For `has_many_attached`, the new attachment is appended.
 
   It runs the `attach_<name>` update action, with everything that action
-  carries: its policies, changes, validations, notifications and update
-  timestamp. To attach as part of another action, call it from that action's
-  `after_action` hook and return the record from its result, which carries the
-  analyzers' `write_attributes`; the "Migrating to 1.0" guide shows how. To
+  carries: its policies, changes, validations and notifications. To attach as part of another action, call it from that action's
+  `after_action` hook; the "Migrating to 1.0" guide shows how. To
   attach within the action itself, use `AshStorage.Changes.Builtins.attach_file/2`.
 
   ## Options
@@ -569,9 +567,6 @@ defmodule AshStorage.Operations do
 
   This is intended for async analysis via AshOban jobs. It downloads the blob's file,
   runs the analyzer, and updates the blob's metadata and analyzer status.
-
-  When `write_attributes` is configured on the analyzer, it finds the parent record
-  via stored target info and writes the mapped values.
 
   ## Options
 

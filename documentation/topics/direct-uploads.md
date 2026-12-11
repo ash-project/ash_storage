@@ -278,8 +278,7 @@ verified: that is a mistake in the application, not in the request.
 A directly uploaded file gets everything its attachment declares, as a file
 attached any other way does:
 
-- eager analyzers run before the action's transaction, and their
-  `write_attributes` are part of the record's write;
+- eager analyzers run before the action's transaction;
 - eager variants are generated after the analyzers, also before the
   transaction;
 - `analyze: :oban` analyzers and `generate: :oban` variants are recorded on the
