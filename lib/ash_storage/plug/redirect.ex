@@ -7,7 +7,7 @@ defmodule AshStorage.Plug.Redirect do
   - Avoid the cost of streaming bytes through the application (presigned S3/Azure
     URLs let the client fetch directly from the storage service).
 
-  Compared to `AshStorage.Plug.Proxy`, this plug never calls `download/2` on
+  Compared to `AshStorage.Plug.Proxy`, this plug never reads the file from
   the underlying service. It calls `url/2` and issues an HTTP redirect.
 
   ## Usage

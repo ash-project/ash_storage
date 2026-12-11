@@ -94,6 +94,65 @@ defmodule AshStorage.Pipeline.Service do
   end
 
   @doc """
+  Reads `key` with `module.stream/3`. A `:range` in `opts` is passed only
+  to a service that grants `:range`; to any other it is
+  `AshStorage.Error.Unsupported`. A range other than `{first, last}`, with
+  `first` a non-negative integer and `last` `nil` or an integer not below
+  `first`, raises `ArgumentError` before any service is called.
+  """
+  @spec stream(module(), String.t(), Context.t(), [AshStorage.Service.stream_option()]) ::
+          {:ok, Enumerable.t()} | {:error, term()}
+  def stream(module, key, %Context{} = ctx, opts \\ []) do
+    opts = Keyword.take(opts, [:range])
+    check_range!(opts[:range])
+
+    with :ok <- if(opts[:range], do: check_grant(module, ctx, :range, :stream), else: :ok) do
+      module.stream(key, ctx, opts)
+    end
+  end
+
+  defp check_range!(nil), do: :ok
+
+  defp check_range!({first, last})
+       when is_integer(first) and first >= 0 and
+              (is_nil(last) or (is_integer(last) and last >= first)),
+       do: :ok
+
+  defp check_range!(range) do
+    raise ArgumentError,
+          "invalid :range #{inspect(range)}. Expected {first, last} with first a " <>
+            "non-negative integer and last nil or an integer not below first"
+  end
+
+  @doc """
+  Reads all of `key` with `module.stream/3` into a binary. An
+  `AshStorage.Error` raised in the middle of the read is returned as
+  `{:error, error}`.
+  """
+  @spec download(module(), String.t(), Context.t()) :: {:ok, binary()} | {:error, term()}
+  def download(module, key, %Context{} = ctx) do
+    with {:ok, enumerable} <- module.stream(key, ctx, []) do
+      collect(enumerable)
+    end
+  end
+
+  @errors [
+    AshStorage.Error.NotFound,
+    AshStorage.Error.Denied,
+    AshStorage.Error.Unavailable,
+    AshStorage.Error.Invalid,
+    AshStorage.Error.ChecksumMismatch,
+    AshStorage.Error.Unsupported,
+    AshStorage.Error.UnknownService
+  ]
+
+  defp collect(enumerable) do
+    {:ok, enumerable |> Enum.into([]) |> IO.iodata_to_binary()}
+  rescue
+    error in @errors -> {:error, error}
+  end
+
+  @doc """
   Calls `module.upload/3` and returns the state it kept for the blob, or
   `nil`. A result other than `{:ok, map}` with no key but `:state`, whose
   state is a map, or `{:error, error}`, fails the upload with

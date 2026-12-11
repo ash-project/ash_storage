@@ -1,7 +1,7 @@
 defmodule AshStorage.Service.AzureBlobTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, read: 3]
 
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
@@ -438,12 +438,12 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert {:ok, %{byte_size: _, checksum: {:md5, ^md5}, content_type: _}} =
                AzureBlob.head(key, ctx)
 
-      assert {:ok, "hello azure"} = AzureBlob.download(key, ctx)
+      assert {:ok, "hello azure"} = read(AzureBlob, key, ctx)
       assert :ok = AzureBlob.delete(key, ctx)
       assert {:error, %AshStorage.Error.NotFound{operation: :head}} = AzureBlob.head(key, ctx)
 
-      assert {:error, %AshStorage.Error.NotFound{operation: :download, key: ^key}} =
-               AzureBlob.download(key, ctx)
+      assert {:error, %AshStorage.Error.NotFound{operation: :stream, key: ^key}} =
+               read(AzureBlob, key, ctx)
 
       [put_request, head_request, get_request, delete_request, missing_head, missing_get] =
         recorded_requests(server_state)
@@ -477,7 +477,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert headers["x-ms-blob-type"] == "BlockBlob"
       assert headers["content-type"] == "image/png"
       assert {:ok, %{status: 201}} = Req.put(url, body: "image data", headers: headers)
-      assert {:ok, "image data"} = AzureBlob.download("direct/photo.png", ctx)
+      assert {:ok, "image data"} = read(AzureBlob, "direct/photo.png", ctx)
     end
 
     test "sends the configured x-ms-version header on every request", %{
@@ -488,7 +488,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       key = "version/blob.txt"
 
       {:ok, _} = AzureBlob.upload(key, source("data"), ctx)
-      {:ok, _} = AzureBlob.download(key, ctx)
+      {:ok, _} = read(AzureBlob, key, ctx)
       {:ok, _} = AzureBlob.head(key, ctx)
       :ok = AzureBlob.delete(key, ctx)
 
@@ -568,8 +568,8 @@ defmodule AshStorage.Service.AzureBlobTest do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
 
-      assert {:error, %AshStorage.Error.Invalid{operation: :download, reason: 400}} =
-               AzureBlob.download(key, ctx)
+      assert {:error, %AshStorage.Error.Invalid{operation: :stream, reason: 400}} =
+               read(AzureBlob, key, ctx)
     end
 
     test "surfaces unexpected delete statuses as errors", %{endpoint_url: endpoint_url} do

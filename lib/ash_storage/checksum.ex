@@ -90,7 +90,7 @@ defmodule AshStorage.Checksum do
   @spec download(struct(), {module(), Context.t()}) :: {:ok, binary()} | {:error, term()}
   def download(blob, {service_mod, %Context{} = ctx}) do
     with {:ok, checksum} <- parse(blob.checksum),
-         {:ok, data} <- service_mod.download(blob.key, ctx),
+         {:ok, data} <- AshStorage.Pipeline.Service.download(service_mod, blob.key, ctx),
          :ok <- verify(checksum, data, blob.key, ctx) do
       {:ok, data}
     end

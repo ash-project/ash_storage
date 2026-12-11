@@ -34,11 +34,12 @@ defmodule AshStorage.Service.Mirror do
   |---|---|
   | `upload/3` | The primary, then each mirror in order. The first error stops it and is returned. |
   | `delete/2` | Every child, whatever the others answer; then the first error, if any. |
-  | `download/2`, `stream_download/2`, `head/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
+  | `stream/3`, `head/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
   | `url/2` | The primary's. |
 
-  A Mirror grants `:logical_checksum` when every child grants it, and no
-  other capability, so it takes no direct uploads:
+  A Mirror grants `:logical_checksum` and `:range` each when every child
+  grants it, since a read can fall through to any of them, and no other
+  capability, so it takes no direct uploads:
   `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on a Mirror.
 
@@ -92,8 +93,8 @@ defmodule AshStorage.Service.Mirror do
 
   def stray_option_problems(name, module, opts) do
     for key <- [:mirrors, :services], Keyword.has_key?(opts, key) do
-      "#{inspect(name)} is defined with `#{inspect(key)}`, which #{inspect(module)} does not " <>
-        "read: only #{inspect(__MODULE__)} keeps copies. Declare a Mirror that names it, " <>
+      "#{inspect(name)} is defined with `#{inspect(key)}`, which #{inspect(module)} does " <>
+        "not read: only #{inspect(__MODULE__)} keeps copies. Declare a Mirror that names it, " <>
         "`service :durable, {#{inspect(__MODULE__)}, primary: #{inspect(name)}, mirrors: [:other]}`"
     end
   end
@@ -156,18 +157,20 @@ defmodule AshStorage.Service.Mirror do
   end
 
   # A checksum of the bytes holds for the Mirror only if every child gives
-  # back what it was given. A child that is a Mirror, which is refused,
-  # grants nothing here, so that a Mirror naming itself is not asked again;
-  # nor do children not given as names, which `problems/4` reports.
+  # back what it was given, and a range only if every child can read one: a
+  # read can fall through to any. A child that is a Mirror, which is
+  # refused, grants nothing here, so that a Mirror naming itself is not
+  # asked again; nor do children not given as names, which `problems/4`
+  # reports.
   @impl true
   def capabilities(%Context{service_opts: opts} = ctx) do
     with true <- names?(opts),
          {:ok, children} <- children(ctx, :capabilities) do
-      if Enum.all?(children, fn {module, child_ctx} ->
-           AshStorage.Pipeline.Service.granted?(module, child_ctx, :logical_checksum)
-         end),
-         do: [:logical_checksum],
-         else: []
+      Enum.filter([:logical_checksum, :range], fn capability ->
+        Enum.all?(children, fn {module, child_ctx} ->
+          AshStorage.Pipeline.Service.granted?(module, child_ctx, capability)
+        end)
+      end)
     else
       _ -> []
     end
@@ -217,21 +220,14 @@ defmodule AshStorage.Service.Mirror do
     end
   end
 
+  # The Mirror grants `:range` only when every child does, so the option
+  # can be passed to whichever child has the file
   @impl true
-  def download(key, %Context{} = ctx),
+  def stream(key, %Context{} = ctx, opts),
     do:
-      first_found(ctx, :download, key, fn module, child_ctx -> module.download(key, child_ctx) end)
-
-  @impl true
-  def stream_download(key, %Context{} = ctx) do
-    first_found(ctx, :stream_download, key, fn module, child_ctx ->
-      if function_exported?(module, :stream_download, 2) do
-        module.stream_download(key, child_ctx)
-      else
-        with {:ok, data} <- module.download(key, child_ctx), do: {:ok, [data]}
-      end
-    end)
-  end
+      first_found(ctx, :stream, key, fn module, child_ctx ->
+        module.stream(key, child_ctx, opts)
+      end)
 
   @impl true
   def head(key, %Context{} = ctx),

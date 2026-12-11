@@ -11,6 +11,9 @@ defmodule AshStorage.Test.Helpers do
   @doc "An `AshStorage.Service.Source` of `data`, for a service's `upload/3`."
   def source(data, opts \\ []), do: AshStorage.Service.Source.new(data, opts)
 
+  @doc "All of `key` read through `module`'s `stream/3`, as `{:ok, binary}`."
+  def read(module, key, ctx), do: AshStorage.Pipeline.Service.download(module, key, ctx)
+
   @doc """
   A source of `data` whose checksum is the SHA-256 of other bytes, as when
   the bytes were changed on their way to the service.

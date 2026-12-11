@@ -2385,8 +2385,8 @@ is reported when the resource compiles, or by
 that still resolves to a Mirror when the Mirror is used, through the
 configuration, fails the call with `AshStorage.Error.Invalid` before any
 child is called. `delete/2` now goes to every child and returns the first
-error after trying them all, and Mirror reads `head/2` and
-`stream_download/2` from the first child that has the file.
+error after trying them all, and Mirror reads `head/2` and `stream/3`
+from the first child that has the file.
 
 Who this affects: applications that use `AshStorage.Service.Mirror` or the
 `:mirrors` option.
@@ -2538,20 +2538,20 @@ def download(key, ctx) do
   end
 end
 
-# after
-def download(key, ctx) do
+# after (with the read as `stream/3`, see "A service reads through stream/3")
+def stream(key, ctx, _opts) do
   case fetch(key, ctx) do
     {:ok, data} ->
-      {:ok, data}
+      {:ok, [data]}
 
     {:error, :missing} ->
-      {:error, %AshStorage.Error.NotFound{service: ctx.service, operation: :download, key: key}}
+      {:error, %AshStorage.Error.NotFound{service: ctx.service, operation: :stream, key: key}}
 
     {:error, reason} ->
       {:error,
        %AshStorage.Error.Unavailable{
          service: ctx.service,
-         operation: :download,
+         operation: :stream,
          key: key,
          reason: reason
        }}
@@ -2631,7 +2631,7 @@ defmodule MyApp.Storage.CustomService do
   @impl true
   def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
 
-  # upload/3, download/2, delete/2, url/2 ...
+  # upload/3, stream/3, delete/2, url/2 ...
 end
 ```
 
@@ -2707,10 +2707,11 @@ state: a map with string keys and JSON values, returned as `:state` from
 `upload/3`. The library writes it on the blob's row when the blob is
 stored, and for a variant when its generation ends, under
 `ash_storage["service"]`, and does not look inside. Every later call for
-that blob gets it back as `ctx.state`: `download/2`, `stream_download/2`,
-`head/2`, `delete/2` and `url/2`. A blob whose service returned no state
-has none. `AshStorage.Service.Mirror` keeps its children's states under
-their names, `%{"primary" => state, "backup" => state}`, and hands each
+that blob gets it back as `ctx.state`: `stream/3` (`download/2` and
+`stream_download/2` before it), `head/2`, `delete/2` and `url/2`. A blob
+whose service returned no state has none. `AshStorage.Service.Mirror`
+keeps its children's states under their names,
+`%{"primary" => state, "backup" => state}`, and hands each
 child the entry under its name, whatever its role is now, so swapping the
 primary and a mirror keeps every child's state. Renaming a child means
 moving its entry in the rows' state, as renaming any service means moving
@@ -2738,7 +2739,9 @@ def upload(key, source, ctx) do
   {:ok, %{state: %{"key_id" => ctx.service_opts[:key_id]}}}
 end
 
-def download(key, ctx), do: MyApp.Store.get(key, ctx.state["key_id"], ctx)
+def stream(key, ctx, _opts) do
+  with {:ok, data} <- MyApp.Store.get(key, ctx.state["key_id"], ctx), do: {:ok, [data]}
+end
 ```
 
 Rows stored before the upgrade have no state: what the service returned
@@ -2831,4 +2834,109 @@ ctx = AshStorage.Service.Context.put_blob_metadata(ctx, filename: blob.filename)
 
 # after
 ctx = %{ctx | filename: blob.filename}
+```
+
+### A service reads through `stream/3`
+
+What changed: a service implements `stream/3` instead of `download/2` and
+the optional `stream_download/2`. It returns `{:ok, enumerable}` of
+binaries, read as the enumerable is consumed; an error known before the
+first byte is returned, a key that holds nothing being
+`AshStorage.Error.NotFound` and never an empty enumerable, and an error in
+the middle of the read is raised as one of the exceptions of
+`AshStorage.Error`. Its third argument holds options: `:range`, `{first,
+last}` in bytes, is passed only to a service that grants the new `:range`
+capability. Disk and the test service grant it, and a Mirror when every
+child does; S3 and Azure do not yet, and read the whole object.
+`AshStorage.Operations.stream_download/2` takes `range:`, and returns
+`AshStorage.Error.Unsupported` for a service that does not grant it.
+
+The library reads a whole file through the stream: `AshStorage.Operations.download/2`
+collects it and verifies the bytes, and returns an error raised in the
+middle of the read as `{:error, error}`. `AshStorage.Plug.Proxy` reads the
+same way. A service error from a read names the operation `:stream`,
+where it named `:download` or `:stream_download`.
+
+The `:decode_body` option of S3 and Azure is removed: a read always gets
+the stored bytes, where the option made the one element of the stream a
+decoded term that no read of the library could use. `AshStorage.Services.validate!/1`,
+and the blob resource when it compiles, report a definition that still
+gives it.
+
+Who this affects: custom services, code that calls a service's
+`download/2` or `stream_download/2`, or matches `operation: :download` on a
+service's error, and S3 or Azure definitions with `:decode_body`.
+
+What to do: implement `stream/3`; grant `:range` when it honours the
+option.
+
+```elixir
+# before
+@impl true
+def download(key, ctx), do: MyApp.Store.get(key, ctx)
+
+@impl true
+def stream_download(key, ctx), do: MyApp.Store.stream(key, ctx)
+```
+
+```elixir
+# after
+@impl true
+def stream(key, ctx, opts) do
+  case Keyword.get(opts, :range) do
+    nil -> MyApp.Store.stream(key, ctx)
+    {first, last} -> MyApp.Store.stream_range(key, first, last, ctx)
+  end
+end
+
+@impl true
+def capabilities(_ctx), do: [:logical_checksum, :range]
+```
+
+To read a file, go through a blob, or collect the service's stream:
+
+```elixir
+# before
+{:ok, data} = MyApp.Storage.CustomService.download(key, ctx)
+
+# after
+{:ok, data} = AshStorage.Operations.download(blob)
+{:ok, chunks} = MyApp.Storage.CustomService.stream(key, ctx, [])
+data = IO.iodata_to_binary(Enum.to_list(chunks))
+```
+
+Remove `:decode_body` from S3 and Azure definitions, and decode what you
+read where you need a term:
+
+```elixir
+# before
+services: [s3: {AshStorage.Service.S3, bucket: "uploads", decode_body: true}]
+
+# after
+services: [s3: {AshStorage.Service.S3, bucket: "uploads"}]
+{:ok, json} = AshStorage.Operations.download(blob)
+data = Jason.decode!(json)
+```
+
+### Two `Operations` functions are removed
+
+What changed: the functions `delete_from_service/3` and
+`stream_download_from_service/3` of `AshStorage.Operations`, which took a
+service module, a context and a key, are removed.
+
+Who this affects: code that calls them.
+
+What to do: go through the blob, whose row names its service:
+`AshStorage.Operations.download/2` and `stream_download/2` to read it, and
+`AshStorage.Operations.purge/3` on the record it is attached to, to remove
+the file with its rows.
+
+```elixir
+# before
+:ok = AshStorage.Operations.delete_from_service(service_mod, ctx, blob.key)
+{:ok, chunks} = AshStorage.Operations.stream_download_from_service(service_mod, ctx, blob.key)
+
+# after
+{:ok, chunks} = AshStorage.Operations.stream_download(blob)
+AshStorage.Operations.purge(post, :documents, blob_id: blob.id)
 ```

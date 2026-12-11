@@ -2,7 +2,7 @@ defmodule AshStorage.Service.MirrorTest do
   # Changes the application's configuration
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1, read: 3]
 
   import ExUnit.CaptureIO
 
@@ -24,9 +24,9 @@ defmodule AshStorage.Service.MirrorTest do
     def upload(_key, _source, ctx), do: {:ok, %{state: %{"kept_by" => "#{ctx.service}"}}}
 
     @impl true
-    def download(key, ctx) do
+    def stream(key, ctx, _opts) do
       send(self(), {:download, ctx.service, ctx.state})
-      {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
+      {:error, %AshStorage.Error.NotFound{operation: :stream, key: key}}
     end
 
     @impl true
@@ -59,9 +59,8 @@ defmodule AshStorage.Service.MirrorTest do
     use AshStorage.Test.StubService
 
     @impl true
-    def download(key, _),
-      do:
-        {:error, %AshStorage.Error.Unavailable{operation: :download, key: key, reason: :timeout}}
+    def stream(key, _, _),
+      do: {:error, %AshStorage.Error.Unavailable{operation: :stream, key: key, reason: :timeout}}
   end
 
   defmodule FailingDelete do
@@ -241,21 +240,21 @@ defmodule AshStorage.Service.MirrorTest do
       put(@primary_table, "file.txt", "primary-bytes")
       put(@secondary_table, "file.txt", "secondary-bytes")
 
-      assert {:ok, "primary-bytes"} = Mirror.download("file.txt", ctx(:mirror))
+      assert {:ok, "primary-bytes"} = read(Mirror, "file.txt", ctx(:mirror))
     end
 
     test "fall through to the mirror at NotFound" do
       put(@secondary_table, "file.txt", "secondary-bytes")
 
-      assert {:ok, "secondary-bytes"} = Mirror.download("file.txt", ctx(:mirror))
-      assert {:ok, stream} = Mirror.stream_download("file.txt", ctx(:mirror))
-      assert Enum.join(stream) == "secondary-bytes"
+      assert {:ok, "secondary-bytes"} = read(Mirror, "file.txt", ctx(:mirror))
+      assert {:ok, stream} = Mirror.stream("file.txt", ctx(:mirror), range: {0, 5})
+      assert Enum.join(stream) == "second"
       assert {:ok, %{byte_size: 15}} = Mirror.head("file.txt", ctx(:mirror))
     end
 
     test "are NotFound when no child has the file" do
-      assert {:error, %NotFound{operation: :download, key: "missing.txt", service: :mirror}} =
-               Mirror.download("missing.txt", ctx(:mirror))
+      assert {:error, %NotFound{operation: :stream, key: "missing.txt", service: :mirror}} =
+               read(Mirror, "missing.txt", ctx(:mirror))
 
       assert {:error, %NotFound{operation: :head}} = Mirror.head("missing.txt", ctx(:mirror))
     end
@@ -264,12 +263,12 @@ defmodule AshStorage.Service.MirrorTest do
       put(@secondary_table, "file.txt", "secondary-bytes")
 
       assert {:error, %Unavailable{reason: :timeout}} =
-               Mirror.download("file.txt", ctx(:erroring_mirror))
+               read(Mirror, "file.txt", ctx(:erroring_mirror))
     end
 
     test "pass the context on, with the child's name and options" do
       Mirror.upload("file.txt", source("hello"), ctx(:mirror))
-      assert {:ok, "hello"} = Mirror.download("file.txt", ctx(:mirror))
+      assert {:ok, "hello"} = read(Mirror, "file.txt", ctx(:mirror))
 
       md5 = Base.encode64(:crypto.hash(:md5, "hello"))
       assert {:ok, %{checksum: {:md5, ^md5}}} = Mirror.head("file.txt", ctx(:mirror))
@@ -293,7 +292,7 @@ defmodule AshStorage.Service.MirrorTest do
 
     ctx = %{ctx(:state_mirror) | state: state}
 
-    assert {:error, %NotFound{}} = Mirror.download("file.txt", ctx)
+    assert {:error, %NotFound{}} = read(Mirror, "file.txt", ctx)
     assert_received {:download, :keeps_a, %{"kept_by" => "keeps_a"}}
     assert_received {:download, :keeps_b, %{"kept_by" => "keeps_b"}}
 
@@ -308,7 +307,7 @@ defmodule AshStorage.Service.MirrorTest do
     # the definition changed: keeps_b is the primary now
     ctx = %{ctx(:b_then_a) | state: state}
 
-    assert {:error, %NotFound{}} = Mirror.download("file.txt", ctx)
+    assert {:error, %NotFound{}} = read(Mirror, "file.txt", ctx)
     assert_received {:download, :keeps_b, %{"kept_by" => "keeps_b"}}
     assert_received {:download, :keeps_a, %{"kept_by" => "keeps_a"}}
 
@@ -347,9 +346,12 @@ defmodule AshStorage.Service.MirrorTest do
     assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx(:mirror))
   end
 
-  test "grants :logical_checksum when every child does, and no direct upload" do
-    assert [:logical_checksum] == Mirror.capabilities(ctx(:mirror))
+  test "grants :logical_checksum and :range when every child does, and no direct upload" do
+    assert [:logical_checksum, :range] == Mirror.capabilities(ctx(:mirror))
     refute function_exported?(Mirror, :direct_upload, 2)
+
+    # a child that grants nothing
+    assert [] == Mirror.capabilities(ctx(:erroring_mirror))
   end
 
   test "a child with :tenant_opts gets the Mirror's tenant" do
@@ -402,10 +404,10 @@ defmodule AshStorage.Service.MirrorTest do
 
         assert {:error,
                 %AshStorage.Error.Invalid{
-                  operation: :download,
+                  operation: :stream,
                   reason: ^reason,
                   service: :configured
-                }} = Mirror.download("file.txt", ctx)
+                }} = Mirror.stream("file.txt", ctx, [])
       end
     end
   end
@@ -421,7 +423,7 @@ defmodule AshStorage.Service.MirrorTest do
     )
 
     assert {:error, %AshStorage.Error.UnknownService{name: :configured_child}} =
-             Mirror.download("file.txt", ctx(:configured))
+             read(Mirror, "file.txt", ctx(:configured))
   end
 
   describe "refused" do
@@ -483,7 +485,10 @@ defmodule AshStorage.Service.MirrorTest do
            ":m is defined with `:mirrors`, which AshStorage.Service.Test does not read"},
           {"`:services` on a service that is not a Mirror", StrayServices,
            "service :m, {AshStorage.Service.Test, services: [{AshStorage.Service.Test, []}]}",
-           ":m is defined with `:services`, which AshStorage.Service.Test does not read"}
+           ":m is defined with `:services`, which AshStorage.Service.Test does not read"},
+          {"`:decode_body` on S3", DecodeBody,
+           "service :m, {AshStorage.Service.S3, bucket: \"b\", decode_body: true}",
+           ":m is defined with `:decode_body`, which AshStorage.Service.S3 no longer reads"}
         ] do
       test "in the services section: #{title}" do
         {module, output} = compile(unquote(name), unquote(services))
@@ -523,6 +528,17 @@ defmodule AshStorage.Service.MirrorTest do
 
         assert error.message =~
                  ":configured is defined with `#{inspect(key)}`, which AshStorage.Service.Test"
+      end
+
+      for service <- [AshStorage.Service.S3, AshStorage.Service.AzureBlob] do
+        Application.put_env(:ash_storage, module,
+          services: [configured: {service, decode_body: false}]
+        )
+
+        error = assert_raise ArgumentError, fn -> AshStorage.Services.validate!(module) end
+
+        assert error.message =~
+                 ":configured is defined with `:decode_body`, which #{inspect(service)} no longer"
       end
 
       Application.put_env(:ash_storage, module, services: [configured: {Mirror, primary: :one}])

@@ -39,13 +39,11 @@ if Code.ensure_loaded?(ReqS3) do
     - `:public_base_url` - base URL for file URLs, such as a CDN or custom
       domain. The bucket name is not added. Not used for presigned URLs
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
-    - `:decode_body` - opt back into Req's content-type response decoding on
-      `download/2`. Defaults to `false`; see the `AshStorage.Service`
-      `download/2` callback docs for the raw-bytes contract.
 
     ## Capabilities
 
-    `:direct_upload` and `:logical_checksum`.
+    `:direct_upload` and `:logical_checksum`. Not `:range` yet: `stream/3`
+    reads the whole object.
     """
 
     use AshStorage.Service
@@ -100,23 +98,22 @@ if Code.ensure_loaded?(ReqS3) do
       end
     end
 
+    # S3 does not grant `:range` yet: the body is read whole, in one chunk
     @impl true
-    def download(key, %AshStorage.Service.Context{} = ctx) do
+    def stream(key, %AshStorage.Service.Context{} = ctx, _opts) do
       full_key = prefixed_key(key, ctx)
 
-      decode_body? = Keyword.get(ctx.service_opts, :decode_body, false)
-
-      with {:ok, request} <- req(ctx, :download, key),
+      with {:ok, request} <- req(ctx, :stream, key),
            {:ok, %{status: 200, body: body}} <-
-             Req.get(request, url: "/#{full_key}", decode_body: decode_body?) do
-        {:ok, body}
+             Req.get(request, url: "/#{full_key}", decode_body: false) do
+        {:ok, if(body == "", do: [], else: [body])}
       else
         {:ok, %{status: status, body: body}} ->
           {:error,
-           HttpErrors.from_status(ctx.service, :download, key, status, HttpErrors.xml_code(body))}
+           HttpErrors.from_status(ctx.service, :stream, key, status, HttpErrors.xml_code(body))}
 
         {:error, %{__exception__: true} = error} ->
-          {:error, transport_or_error(ctx, :download, key, error)}
+          {:error, transport_or_error(ctx, :stream, key, error)}
       end
     end
 

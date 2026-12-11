@@ -2,7 +2,7 @@ defmodule AshStorage.Service.S3Test do
   # Mutates application config and the environment; keep it out of the async pool.
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, read: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Service.{Context, S3}
@@ -122,7 +122,7 @@ defmodule AshStorage.Service.S3Test do
 
       missing = %AshStorage.Error.Invalid{reason: :missing_credentials, key: "k"}
 
-      assert {:error, %{missing | operation: :download}} == S3.download("k", ctx)
+      assert {:error, %{missing | operation: :stream}} == read(S3, "k", ctx)
       assert {:error, %{missing | operation: :head}} == S3.head("k", ctx)
       assert {:error, %{missing | operation: :direct_upload}} == S3.direct_upload("k", ctx)
 
@@ -151,22 +151,22 @@ defmodule AshStorage.Service.S3Test do
     test "404 is NotFound, and :ok for a delete" do
       ctx = answering(404, s3_error("NoSuchKey"))
 
-      assert {:error, %Error.NotFound{operation: :download, key: "k"}} = S3.download("k", ctx)
+      assert {:error, %Error.NotFound{operation: :stream, key: "k"}} = read(S3, "k", ctx)
       assert :ok = S3.delete("k", ctx)
     end
 
     test "an error names the service of the context" do
       ctx = %{answering(403, s3_error("AccessDenied")) | service: :archive}
 
-      assert {:error, %Error.Denied{service: :archive}} = S3.download("k", ctx)
+      assert {:error, %Error.Denied{service: :archive}} = read(S3, "k", ctx)
 
       ctx = %{answering(404, s3_error("NoSuchKey")) | service: :archive}
-      assert {:error, %Error.NotFound{service: :archive}} = S3.download("k", ctx)
+      assert {:error, %Error.NotFound{service: :archive}} = read(S3, "k", ctx)
     end
 
     test "401 and 403 are Denied, with S3's code" do
-      assert {:error, %Error.Denied{operation: :download, reason: "AccessDenied"}} =
-               S3.download("k", answering(403, s3_error("AccessDenied")))
+      assert {:error, %Error.Denied{operation: :stream, reason: "AccessDenied"}} =
+               read(S3, "k", answering(403, s3_error("AccessDenied")))
 
       assert {:error, %Error.Denied{operation: :delete, reason: 401}} =
                S3.delete("k", answering(401))
@@ -250,7 +250,7 @@ defmodule AshStorage.Service.S3Test do
 
     test "no error holds the response body or a credential" do
       body = s3_error("AccessDenied") <> "<Message>secret detail</Message>"
-      {:error, error} = S3.download("k", answering(403, body))
+      {:error, error} = read(S3, "k", answering(403, body))
 
       refute inspect(error) =~ "secret detail"
       refute inspect(error) =~ "test-secret"

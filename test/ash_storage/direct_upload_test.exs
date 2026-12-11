@@ -14,9 +14,9 @@ defmodule AshStorage.DirectUploadTest do
     use AshStorage.Test.DelegatingService
 
     @impl true
-    def download(key, ctx) do
+    def stream(key, ctx, opts) do
       send(self(), {:download, key})
-      AshStorage.Service.Test.download(key, ctx)
+      AshStorage.Service.Test.stream(key, ctx, opts)
     end
 
     @impl true

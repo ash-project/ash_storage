@@ -93,10 +93,12 @@ defmodule AshStorage.Service.CapabilitiesTest do
   test "the bundled services grant :direct_upload where they take direct uploads" do
     ctx = Context.new([])
 
-    assert [:direct_upload, :logical_checksum] == AshStorage.Service.Test.capabilities(ctx)
+    assert [:direct_upload, :logical_checksum, :range] ==
+             AshStorage.Service.Test.capabilities(ctx)
+
     assert [:direct_upload, :logical_checksum] == AshStorage.Service.S3.capabilities(ctx)
     assert [:direct_upload, :logical_checksum] == AshStorage.Service.AzureBlob.capabilities(ctx)
-    assert [:logical_checksum] == AshStorage.Service.Disk.capabilities(ctx)
+    assert [:logical_checksum, :range] == AshStorage.Service.Disk.capabilities(ctx)
     # a context without a blob resource names no children
     assert [] == AshStorage.Service.Mirror.capabilities(ctx)
   end

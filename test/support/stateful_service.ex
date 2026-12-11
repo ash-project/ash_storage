@@ -28,9 +28,9 @@ defmodule AshStorage.Test.StatefulService do
   end
 
   @impl true
-  def download(key, ctx) do
+  def stream(key, ctx, opts) do
     record(:download, key, ctx)
-    AshStorage.Service.Test.download(key, ctx)
+    AshStorage.Service.Test.stream(key, ctx, opts)
   end
 
   @impl true

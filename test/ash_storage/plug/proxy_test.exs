@@ -17,9 +17,9 @@ defmodule AshStorage.Plug.ProxyTest do
     use AshStorage.Test.StubService
 
     @impl true
-    def download(key, ctx) do
+    def stream(key, ctx, _opts) do
       send(Keyword.fetch!(ctx.service_opts, :test_pid), {:download_called, key})
-      {:ok, "data"}
+      {:ok, ["data"]}
     end
 
     @impl true

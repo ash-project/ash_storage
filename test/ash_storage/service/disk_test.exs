@@ -1,7 +1,7 @@
 defmodule AshStorage.Service.DiskTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1, read: 3]
 
   alias AshStorage.Error
   alias AshStorage.Service.Context
@@ -207,22 +207,21 @@ defmodule AshStorage.Service.DiskTest do
   describe "download/2" do
     test "downloads an existing file", %{ctx: ctx, root: root} do
       File.write!(Path.join(root, "test.txt"), "hello")
-      assert {:ok, "hello"} = Disk.download("test.txt", ctx)
+      assert {:ok, "hello"} = read(Disk, "test.txt", ctx)
     end
 
     test "returns error for missing file", %{ctx: ctx} do
-      assert {:error, %Error.NotFound{operation: :download, key: "nonexistent.txt"}} =
-               Disk.download("nonexistent.txt", ctx)
+      assert {:error, %Error.NotFound{operation: :stream, key: "nonexistent.txt"}} =
+               read(Disk, "nonexistent.txt", ctx)
     end
   end
 
-  describe "stream_download/2" do
+  describe "stream/3" do
     test "streams an existing file in chunks", %{ctx: ctx, root: root} do
       content = :crypto.strong_rand_bytes(200_000)
       File.write!(Path.join(root, "big.bin"), content)
 
-      assert {:ok, stream} = Disk.stream_download("big.bin", ctx)
-      assert %File.Stream{} = stream
+      assert {:ok, stream} = Disk.stream("big.bin", ctx, [])
       chunks = Enum.to_list(stream)
       assert length(chunks) > 1
       assert Enum.all?(chunks, &(byte_size(&1) <= 65_536))
@@ -233,25 +232,60 @@ defmodule AshStorage.Service.DiskTest do
       ctx = Context.new(root: root, base_url: "http://localhost:4000/storage", chunk_size: 4)
       File.write!(Path.join(root, "test.txt"), "hello world")
 
-      assert {:ok, stream} = Disk.stream_download("test.txt", ctx)
+      assert {:ok, stream} = Disk.stream("test.txt", ctx, [])
       assert Enum.to_list(stream) == ["hell", "o wo", "rld"]
+    end
+
+    test "reads a range across chunks", %{root: root} do
+      ctx = Context.new(root: root, base_url: "http://localhost:4000/storage", chunk_size: 4)
+      File.write!(Path.join(root, "test.txt"), "hello world")
+
+      read = fn range ->
+        {:ok, stream} = Disk.stream("test.txt", ctx, range: range)
+        Enum.to_list(stream)
+      end
+
+      assert read.({0, 4}) == ["hell", "o"]
+      assert read.({3, 8}) == ["lo w", "or"]
+      assert read.({6, nil}) == ["worl", "d"]
+      assert read.({9, 100}) == ["ld"]
+      assert read.({11, nil}) == []
+      assert read.({20, 30}) == []
+    end
+
+    test "is lazy: nothing is read until the stream is consumed", %{ctx: ctx, root: root} do
+      path = Path.join(root, "test.txt")
+      File.write!(path, "hello")
+
+      assert {:ok, stream} = Disk.stream("test.txt", ctx, [])
+      File.write!(path, "changed")
+      assert Enum.join(stream) == "changed"
+    end
+
+    test "raises an AshStorage error when the file is gone before it is read",
+         %{ctx: ctx, root: root} do
+      File.write!(Path.join(root, "test.txt"), "hello")
+
+      assert {:ok, stream} = Disk.stream("test.txt", ctx, [])
+      File.rm!(Path.join(root, "test.txt"))
+
+      assert_raise Error.NotFound, fn -> Enum.to_list(stream) end
     end
 
     test "yields no chunks for an empty file", %{ctx: ctx, root: root} do
       File.write!(Path.join(root, "empty.txt"), "")
 
-      assert {:ok, stream} = Disk.stream_download("empty.txt", ctx)
+      assert {:ok, stream} = Disk.stream("empty.txt", ctx, [])
       assert Enum.to_list(stream) == []
     end
 
     test "returns not_found for a missing file", %{ctx: ctx} do
-      assert {:error, %Error.NotFound{}} = Disk.stream_download("nonexistent.txt", ctx)
+      assert {:error, %Error.NotFound{}} = Disk.stream("nonexistent.txt", ctx, [])
     end
 
-    test "returns not_found for a directory key, matching download/2", %{ctx: ctx, root: root} do
+    test "returns not_found for a directory key", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
-      assert {:error, %Error.NotFound{}} = Disk.stream_download("a", ctx)
-      assert {:error, %Error.NotFound{}} = Disk.download("a", ctx)
+      assert {:error, %Error.NotFound{}} = Disk.stream("a", ctx, [])
     end
   end
 
@@ -389,7 +423,7 @@ defmodule AshStorage.Service.DiskTest do
     test "a key that names a directory holds no file", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "dir"))
 
-      for read <- [&Disk.download/2, &Disk.stream_download/2, &Disk.head/2, &Disk.file_path/2] do
+      for read <- [&Disk.stream(&1, &2, []), &Disk.head/2, &Disk.file_path/2] do
         assert {:error, %Error.NotFound{key: "dir"}} = read.("dir", ctx)
       end
     end
@@ -397,7 +431,7 @@ defmodule AshStorage.Service.DiskTest do
     test "a key below a file holds no file, and deleting it is :ok", %{ctx: ctx, root: root} do
       File.write!(Path.join(root, "file.txt"), "hello")
 
-      for read <- [&Disk.download/2, &Disk.stream_download/2, &Disk.head/2, &Disk.file_path/2] do
+      for read <- [&Disk.stream(&1, &2, []), &Disk.head/2, &Disk.file_path/2] do
         assert {:error, %Error.NotFound{key: "file.txt/below"}} = read.("file.txt/below", ctx)
       end
 
@@ -405,14 +439,18 @@ defmodule AshStorage.Service.DiskTest do
       assert File.read!(Path.join(root, "file.txt")) == "hello"
     end
 
-    test "a file that cannot be read is denied", %{ctx: ctx, root: root} do
+    test "a file that cannot be read is denied before the first byte", %{ctx: ctx, root: root} do
       path = Path.join(root, "locked.txt")
       File.write!(path, "hello")
       File.chmod!(path, 0o000)
       on_exit(fn -> File.chmod(path, 0o600) end)
 
-      assert {:error, %Error.Denied{operation: :download, key: "locked.txt", reason: :eacces}} =
-               Disk.download("locked.txt", ctx)
+      # returned by stream/3 itself, not raised when the stream is read
+      assert {:error, %Error.Denied{operation: :stream, key: "locked.txt", reason: :eacces}} =
+               Disk.stream("locked.txt", ctx, [])
+
+      assert {:error, %Error.Denied{operation: :stream, key: "locked.txt", reason: :eacces}} =
+               read(Disk, "locked.txt", ctx)
 
       assert {:error, %Error.Denied{operation: :head, reason: :eacces}} =
                Disk.head("locked.txt", ctx)
@@ -424,7 +462,7 @@ defmodule AshStorage.Service.DiskTest do
       assert {:error, %Error.Invalid{reason: :missing_root}} =
                Disk.upload("k", source("data"), ctx)
 
-      assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.download("k", ctx)
+      assert {:error, %Error.Invalid{reason: :missing_root}} = read(Disk, "k", ctx)
       assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.head("k", ctx)
       assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.delete("k", ctx)
     end
@@ -433,8 +471,8 @@ defmodule AshStorage.Service.DiskTest do
       # A name longer than the file system allows: :enametoolong
       key = String.duplicate("a", 300)
 
-      assert {:error, %Error.Unavailable{operation: :download, key: ^key, reason: :enametoolong}} =
-               Disk.download(key, ctx)
+      assert {:error, %Error.Unavailable{operation: :stream, key: ^key, reason: :enametoolong}} =
+               read(Disk, key, ctx)
     end
   end
 
@@ -493,16 +531,16 @@ defmodule AshStorage.Service.DiskTest do
       refute File.exists?(Path.join(tmp_dir, "new_dir"))
     end
 
-    test "download/2 rejects them", %{ctx: ctx, outside: outside} do
+    test "a whole read rejects them", %{ctx: ctx, outside: outside} do
       for key <- unsafe_keys(outside) do
-        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.download(key, ctx),
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = read(Disk, key, ctx),
                "key: #{key}"
       end
     end
 
-    test "stream_download/2 rejects them", %{ctx: ctx, outside: outside} do
+    test "stream/3 rejects them", %{ctx: ctx, outside: outside} do
       for key <- unsafe_keys(outside) do
-        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.stream_download(key, ctx),
+        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.stream(key, ctx, []),
                "key: #{key}"
       end
     end
@@ -535,7 +573,7 @@ defmodule AshStorage.Service.DiskTest do
     test "keys with .. that stay inside the root are allowed", %{ctx: ctx, root: root} do
       assert {:ok, %{}} = Disk.upload("a/../inside.txt", source("hello"), ctx)
       assert File.read!(Path.join(root, "inside.txt")) == "hello"
-      assert {:ok, "hello"} = Disk.download("b/../inside.txt", ctx)
+      assert {:ok, "hello"} = read(Disk, "b/../inside.txt", ctx)
     end
   end
 
@@ -555,7 +593,7 @@ defmodule AshStorage.Service.DiskTest do
       key = "round-trip-#{System.unique_integer([:positive])}"
 
       assert {:ok, %{}} = Disk.upload(key, source(content), ctx)
-      assert {:ok, ^content} = Disk.download(key, ctx)
+      assert {:ok, ^content} = read(Disk, key, ctx)
     end
   end
 end

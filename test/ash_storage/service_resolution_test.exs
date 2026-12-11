@@ -4,7 +4,7 @@ defmodule AshStorage.ServiceResolutionTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureLog
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, source: 1]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, source: 1, read: 3]
 
   alias AshStorage.Error.UnknownService
   alias AshStorage.Operations
@@ -89,7 +89,7 @@ defmodule AshStorage.ServiceResolutionTest do
     {:ok, %{blob: blob, record: post}} =
       Operations.attach(post, :avatar, content, filename: "a.txt", content_type: "text/plain")
 
-    {:ok, data} = Store.download(blob.key, Context.new([]))
+    {:ok, data} = read(Store, blob.key, Context.new([]))
     :ok = Store.delete(blob.key, Context.new([]))
     {:ok, _} = Disk.upload(blob.key, source(data), old_ctx())
 
@@ -112,7 +112,7 @@ defmodule AshStorage.ServiceResolutionTest do
       assert variant.service_name == "old"
       assert in_old?(variant.key)
       refute Store.exists?(variant.key)
-      assert {:ok, "OLD AVATAR"} = Disk.download(variant.key, old_ctx())
+      assert {:ok, "OLD AVATAR"} = read(Disk, variant.key, old_ctx())
     end
 
     test "is downloaded and streamed from that service" do
@@ -125,7 +125,7 @@ defmodule AshStorage.ServiceResolutionTest do
       # an error names it
       File.rm!(Path.join(@root, blob.key))
 
-      assert {:error, %AshStorage.Error.NotFound{service: :old, operation: :download}} =
+      assert {:error, %AshStorage.Error.NotFound{service: :old, operation: :stream}} =
                Operations.download(blob)
     end
 

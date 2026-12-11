@@ -28,7 +28,7 @@ defmodule AshStorage.Service.Test do
 
   `:direct_upload`: `direct_upload/2` returns a URL under `:base_url`, which
   nothing receives; a test puts the bytes in with `upload/3`.
-  `:logical_checksum`.
+  `:logical_checksum` and `:range`.
   """
 
   use AshStorage.Service
@@ -75,7 +75,7 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
+  def capabilities(_ctx), do: [:direct_upload, :logical_checksum, :range]
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -103,9 +103,22 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def download(key, %AshStorage.Service.Context{} = ctx) do
-    named(do_download(key, ctx.service_opts), ctx)
+  def stream(key, %AshStorage.Service.Context{} = ctx, opts) do
+    case named(do_download(key, ctx.service_opts), ctx) do
+      {:ok, data} -> {:ok, data |> slice(Keyword.get(opts, :range)) |> chunks()}
+      {:error, error} -> {:error, %{error | operation: :stream}}
+    end
   end
+
+  defp slice(data, nil), do: data
+  defp slice(data, {first, _last}) when first >= byte_size(data), do: ""
+  defp slice(data, {first, nil}), do: binary_part(data, first, byte_size(data) - first)
+
+  defp slice(data, {first, last}),
+    do: binary_part(data, first, max(min(last, byte_size(data) - 1) - first + 1, 0))
+
+  defp chunks(""), do: []
+  defp chunks(data), do: [data]
 
   @doc """
   Download a file from the test store. Convenience for tests that takes keyword opts.

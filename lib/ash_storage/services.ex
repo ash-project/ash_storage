@@ -428,9 +428,10 @@ defmodule AshStorage.Services do
             else: []
 
         stray =
-          name
-          |> AshStorage.Service.Mirror.stray_option_problems(module, opts)
-          |> Enum.map(&"#{inspect(blob_resource)}: #{&1}")
+          AshStorage.Service.Mirror.stray_option_problems(name, module, opts) ++
+            removed_option_problems(name, module, opts)
+
+        stray = Enum.map(stray, &"#{inspect(blob_resource)}: #{&1}")
 
         module_problems(blob_resource, name, module, opts) ++ tenant_opts ++ stray
     end
@@ -439,6 +440,23 @@ defmodule AshStorage.Services do
   defp definition_problems(blob_resource, name, _definition) do
     ["#{inspect(blob_resource)}: #{inspect(name)} is not defined as a `{module, options}` tuple"]
   end
+
+  @doc false
+  # An option a bundled service no longer reads, which would be ignored
+  @spec removed_option_problems(atom(), module(), keyword()) :: [String.t()]
+  def removed_option_problems(name, module, opts)
+      when module in [AshStorage.Service.S3, AshStorage.Service.AzureBlob] do
+    if Keyword.has_key?(opts, :decode_body) do
+      [
+        "#{inspect(name)} is defined with `:decode_body`, which #{inspect(module)} no longer " <>
+          "reads: a read always gets the stored bytes. Remove the option."
+      ]
+    else
+      []
+    end
+  end
+
+  def removed_option_problems(_name, _module, _opts), do: []
 
   # What is wrong with a service module: no `capabilities/1` or `head/2`, a
   # `capabilities/1` that does not return a list, a capability

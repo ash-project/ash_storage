@@ -361,8 +361,9 @@ Presigned URLs, uploads, and downloads still use the S3 endpoint.
 
 ### Streaming downloads
 
-`AshStorage.Service.download/2` returns the whole object as one binary. For
-large files — proxying downloads through your own app, for instance — use
+`AshStorage.Operations.download/2` returns the whole file as one binary,
+verified against the blob's checksum. For large files — proxying downloads
+through your own app, for instance — use
 `AshStorage.Operations.stream_download/2` instead, which returns an enumerable
 of binary chunks:
 
@@ -382,12 +383,12 @@ conn
 end)
 ```
 
-Streaming is opt-in and only bounds memory for services that implement the
-optional `c:AshStorage.Service.stream_download/2` callback — currently
-`AshStorage.Service.Disk`, and `AshStorage.Service.Mirror` when the child it
-reads from does. Services that don't implement it (S3, AzureBlob, Test) fall back to `download/2` and yield the whole body as a single
-chunk. No checksum verification happens on this path; use `download/2` when
-the blob's `:checksum` must be verified.
+Every service reads through `c:AshStorage.Service.stream/3`. Disk reads the
+file in chunks as the enumerable is consumed; S3 and AzureBlob fetch the
+whole object and yield it as a single chunk. `range: {first, last}` reads
+part of a file, from a service that grants `:range` (Disk, Test, and a
+Mirror whose children do). No checksum verification happens on this path;
+use `download/2` when the blob's `:checksum` must be verified.
 
 ### Mirroring across multiple backends
 

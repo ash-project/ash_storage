@@ -39,7 +39,7 @@ defmodule AshStorage.Service.Disk do
     `0600` and directories are created with mode `0700`. Set it to `false` to
     leave the modes to the umask of the process. Any other value raises
     `ArgumentError`. See "File modes" below.
-  - `:chunk_size` - bytes per chunk for `stream_download/2` (default: `65_536`).
+  - `:chunk_size` - bytes per chunk that `stream/3` reads (default: `65_536`).
 
   ## File modes
 
@@ -72,7 +72,7 @@ defmodule AshStorage.Service.Disk do
 
   ## Capabilities
 
-  `:logical_checksum`. Disk takes no direct uploads: no plug receives
+  `:logical_checksum` and `:range`. Disk takes no direct uploads: no plug receives
   them, so `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
   """
@@ -86,7 +86,7 @@ defmodule AshStorage.Service.Disk do
   @directory_mode 0o700
 
   @impl true
-  def capabilities(_ctx), do: [:logical_checksum]
+  def capabilities(_ctx), do: [:logical_checksum, :range]
 
   @impl true
   # sobelow_skip ["Traversal.FileModule"]
@@ -217,15 +217,60 @@ defmodule AshStorage.Service.Disk do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
+  # The file is opened once here, so that a file that cannot be read is an
+  # error before the first byte, and again as the stream is consumed
+  # sobelow_skip ["Traversal.FileModule"]
   @impl true
-  def download(key, %AshStorage.Service.Context{} = ctx) do
-    with {:ok, safe_path} <- path(key, ctx),
-         {:ok, data} <- read_regular_file(safe_path) do
-      {:ok, data}
-    else
-      {:error, reason} -> {:error, error(ctx, :download, key, reason)}
+  def stream(key, %AshStorage.Service.Context{} = ctx, opts) do
+    chunk_size = Keyword.get(ctx.service_opts, :chunk_size, @default_chunk_size)
+    {first, count} = range(Keyword.get(opts, :range))
+
+    with {:ok, path} <- file_path(key, ctx),
+         {:ok, device} <- open(path, ctx, key) do
+      File.close(device)
+      {:ok, read_stream(path, first, count, chunk_size, ctx, key)}
     end
   end
+
+  defp range(nil), do: {0, :all}
+  defp range({first, nil}), do: {first, :all}
+  defp range({first, last}) when last >= first, do: {first, last - first + 1}
+  defp range({first, _last}), do: {first, 0}
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp open(path, ctx, key) do
+    case File.open(path, [:read, :binary]) do
+      {:ok, device} -> {:ok, device}
+      {:error, reason} -> {:error, error(ctx, :stream, key, reason)}
+    end
+  end
+
+  defp read_stream(path, first, count, chunk_size, ctx, key) do
+    Stream.resource(
+      fn ->
+        {:ok, device} = with {:error, error} <- open(path, ctx, key), do: raise(error)
+        {:ok, _} = :file.position(device, first)
+        {device, count}
+      end,
+      fn
+        {device, 0} ->
+          {:halt, {device, 0}}
+
+        {device, remaining} ->
+          size = if remaining == :all, do: chunk_size, else: min(chunk_size, remaining)
+
+          case IO.binread(device, size) do
+            :eof -> {:halt, {device, remaining}}
+            {:error, reason} -> raise error(ctx, :stream, key, reason)
+            data -> {[data], {device, left(remaining, byte_size(data))}}
+          end
+      end,
+      fn {device, _} -> File.close(device) end
+    )
+  end
+
+  defp left(:all, _read), do: :all
+  defp left(remaining, read), do: remaining - read
 
   # `File.read/1` reads whatever the path opens, so a device or a FIFO under
   # the root would be read too; only a regular file holds a stored file.
@@ -235,16 +280,6 @@ defmodule AshStorage.Service.Disk do
       {:ok, %File.Stat{type: :regular}} -> File.read(path)
       {:ok, %File.Stat{}} -> {:error, :not_regular}
       {:error, reason} -> {:error, reason}
-    end
-  end
-
-  # sobelow_skip ["Traversal.FileModule"]
-  @impl true
-  def stream_download(key, %AshStorage.Service.Context{} = ctx) do
-    chunk_size = Keyword.get(ctx.service_opts, :chunk_size, @default_chunk_size)
-
-    with {:ok, path} <- file_path(key, ctx) do
-      {:ok, File.stream!(path, chunk_size)}
     end
   end
 
@@ -259,8 +294,8 @@ defmodule AshStorage.Service.Disk do
          {:ok, %File.Stat{type: :regular}} <- File.stat(safe_path) do
       {:ok, safe_path}
     else
-      {:ok, %File.Stat{}} -> {:error, error(ctx, :stream_download, key, :not_regular)}
-      {:error, reason} -> {:error, error(ctx, :stream_download, key, reason)}
+      {:ok, %File.Stat{}} -> {:error, error(ctx, :stream, key, :not_regular)}
+      {:error, reason} -> {:error, error(ctx, :stream, key, reason)}
     end
   end
 

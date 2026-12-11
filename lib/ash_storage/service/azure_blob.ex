@@ -48,9 +48,6 @@ if Code.ensure_loaded?(Req) do
       (default: `"2020-12-06"`)
     - `:signed_protocol` - SAS protocol restriction. Defaults to `"https"`, or
       `"https,http"` for `http://` endpoints
-    - `:decode_body` - opt back into Req's content-type response decoding on
-      `download/2`. Defaults to `false`; see the `AshStorage.Service`
-      `download/2` callback docs for the raw-bytes contract.
 
     ## Azure setup
 
@@ -93,7 +90,8 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload` and `:logical_checksum`.
+    `:direct_upload` and `:logical_checksum`. Not `:range` yet: `stream/3`
+    reads the whole blob.
     """
 
     use AshStorage.Service
@@ -152,26 +150,25 @@ if Code.ensure_loaded?(Req) do
       end
     end
 
+    # Azure does not grant `:range` yet: the body is read whole, in one chunk
     @impl true
-    def download(key, %AshStorage.Service.Context{} = ctx) do
+    def stream(key, %AshStorage.Service.Context{} = ctx, _opts) do
       full_key = prefixed_key(key, ctx)
 
-      decode_body? = Keyword.get(ctx.service_opts, :decode_body, false)
-
       with {:ok, url} <-
-             signed_url(full_key, ctx, :download, key, permissions: "r", expires_in: 900),
+             signed_url(full_key, ctx, :stream, key, permissions: "r", expires_in: 900),
            {:ok, %{status: 200, body: body}} <-
-             Req.get(url, headers: base_headers(ctx), decode_body: decode_body?) do
-        {:ok, body}
+             Req.get(url, headers: base_headers(ctx), decode_body: false) do
+        {:ok, if(body == "", do: [], else: [body])}
       else
         {:ok, %{status: _} = response} ->
-          {:error, response_error(ctx, :download, key, response)}
+          {:error, response_error(ctx, :stream, key, response)}
 
         {:error, %Error.Invalid{} = error} ->
           {:error, error}
 
         {:error, exception} ->
-          {:error, HttpErrors.from_transport(ctx.service, :download, key, exception)}
+          {:error, HttpErrors.from_transport(ctx.service, :stream, key, exception)}
       end
     end
 

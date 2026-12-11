@@ -97,7 +97,7 @@ defmodule AshStorage.Plug.Proxy do
         {:ok, access} ->
           ctx = AshStorage.Service.Context.new(opts.service_opts)
 
-          case opts.service_mod.download(key, ctx) do
+          case AshStorage.Pipeline.Service.download(opts.service_mod, key, ctx) do
             {:ok, data} ->
               request = ResponseMetadata.request_params(conn, access)
 
