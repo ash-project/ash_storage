@@ -13,32 +13,37 @@ The flow has two steps:
 
 Direct uploads require a storage service that can delegate client uploads via signed URLs or forms.
 `AshStorage.Service.S3` supports S3 presigned URLs/forms, and
-`AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs:
+`AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs. Declare the
+service on the blob resource:
 
 ```elixir
-storage do
-  service {AshStorage.Service.S3,
-    bucket: "my-app-uploads",
-    region: "us-east-1",
-    presigned: true}
-
-  blob_resource MyApp.StorageBlob
-  attachment_resource MyApp.StorageAttachment
-
-  has_one_attached :cover_image
+services do
+  service :uploads,
+          {AshStorage.Service.S3,
+           bucket: "my-app-uploads",
+           region: "us-east-1",
+           presigned: true}
 end
 ```
 
 For Azure Blob Storage:
 
 ```elixir
-storage do
-  service {AshStorage.Service.AzureBlob,
-    account: "myaccount",
-    container: "uploads",
-    account_key_env: "AZURE_STORAGE_ACCOUNT_KEY",
-    presigned: true}
+services do
+  service :uploads,
+          {AshStorage.Service.AzureBlob,
+           account: "myaccount",
+           container: "uploads",
+           account_key_env: "AZURE_STORAGE_ACCOUNT_KEY",
+           presigned: true}
+end
+```
 
+and name it on the host:
+
+```elixir
+storage do
+  service :uploads
   blob_resource MyApp.StorageBlob
   attachment_resource MyApp.StorageAttachment
 
@@ -165,9 +170,10 @@ blob id lives longer; see [Purging and cleanup](purging-and-cleanup.md).
 By default, S3 uses presigned PUT URLs. To use presigned POST forms instead:
 
 ```elixir
-service {AshStorage.Service.S3,
-  bucket: "my-app-uploads",
-  direct_upload_method: :post}
+service :uploads,
+        {AshStorage.Service.S3,
+         bucket: "my-app-uploads",
+         direct_upload_method: :post}
 ```
 
 The JS example below is for presigned PUT. For presigned POST, build a `FormData` with the returned `:fields` (each as a form field), append the file last, and `POST` it as `multipart/form-data` — do not set `Content-Type` manually or send the raw file as the body.

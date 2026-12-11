@@ -13,14 +13,14 @@ defmodule AshStorage.ServiceConfigChangeTest do
     File.rm_rf!(@root)
 
     on_exit(fn ->
-      Application.delete_env(:ash_storage, ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
       File.rm_rf!(@root)
     end)
   end
 
   defp use_root(root) do
-    Application.put_env(:ash_storage, ConfigurablePost,
-      storage: [service: {AshStorage.Service.Disk, root: root, base_url: "/files"}]
+    Application.put_env(:ash_storage, AshStorage.Test.Blob,
+      services: [configurable: {AshStorage.Service.Disk, root: root, base_url: "/files"}]
     )
   end
 
@@ -41,6 +41,16 @@ defmodule AshStorage.ServiceConfigChangeTest do
 
     use_root(@new_root)
     {post, blob}
+  end
+
+  test "a name redefined in config is used by the next upload" do
+    {post, blob} = post_with_avatar_in_old_root()
+
+    {:ok, %{blob: new_blob}} = Operations.attach(post, :avatar, "new avatar", filename: "new.jpg")
+
+    assert File.read!(Path.join(@new_root, new_blob.key)) == "new avatar"
+    refute File.exists?(Path.join(@old_root, new_blob.key))
+    refute File.exists?(Path.join(@new_root, blob.key))
   end
 
   test "purge deletes the file from the blob's service" do

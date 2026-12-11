@@ -448,7 +448,7 @@ defmodule AshStorage.InternalActionsTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(AshStorage.InternalActionsTest.Storage.Blob)
         attachment_resource(AshStorage.InternalActionsTest.Storage.Attachment)
 
@@ -499,7 +499,7 @@ defmodule AshStorage.InternalActionsTest do
           extensions: [AshStorage]
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(#{inspect(blob)})
           attachment_resource(AshStorage.InternalActionsTest.Storage.Attachment)
 
@@ -577,7 +577,7 @@ defmodule AshStorage.InternalActionsTest do
           extensions: [AshStorage]
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(AshStorage.Test.Blob)
           attachment_resource(AshStorage.Test.Attachment)
 

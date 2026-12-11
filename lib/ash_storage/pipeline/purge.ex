@@ -353,6 +353,7 @@ defmodule AshStorage.Pipeline.Purge do
   end
 
   defp deletion(blob, scope, target) do
-    {blob.service_name, Target.blob_context(blob, scope, target), blob.key}
+    {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(blob, scope, target)
+    {service_mod, ctx, blob.key}
   end
 end

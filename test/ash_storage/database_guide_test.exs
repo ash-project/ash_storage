@@ -22,8 +22,13 @@ defmodule AshStorage.DatabaseGuideTest do
     end
   end
 
+  # with the test service, which the host below names, on the blob resource
   @source @blocks
           |> Enum.join("\n")
+          |> String.replace(
+            "  blob do\n  end\n",
+            "  blob do\n  end\n\n  services do\n    service :test, {AshStorage.Service.Test, []}\n  end\n"
+          )
           |> String.replace("MyApp.Repo", "AshStorage.TestRepo")
           |> String.replace("MyApp.", "#{inspect(__MODULE__)}.")
 
@@ -43,7 +48,7 @@ defmodule AshStorage.DatabaseGuideTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.DatabaseGuideTest.StorageBlob)
       attachment_resource(AshStorage.DatabaseGuideTest.StorageAttachment)
 

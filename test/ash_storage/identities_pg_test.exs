@@ -36,6 +36,11 @@ defmodule AshStorage.IdentitiesPgTest do
         signing_secret "ash-storage-test-signing-secret-0123456789"
       end
 
+      services do
+        service :test, {AshStorage.Service.Test, []}
+        service :no_head, {AshStorage.Test.NoHeadService, []}
+      end
+
       identities do
         identity identity, [:key]
       end
@@ -80,7 +85,7 @@ defmodule AshStorage.IdentitiesPgTest do
       end
 
       storage do
-        service({AshStorage.Test.NoHeadService, []})
+        service(:no_head)
         blob_resource(Module.concat([AshStorage.IdentitiesPgTest, name, Blob]))
         attachment_resource(Module.concat([AshStorage.IdentitiesPgTest, name, Attachment]))
 
@@ -274,7 +279,7 @@ defmodule AshStorage.IdentitiesPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.IdentitiesPgTest.NoReadPost.Storage.Blob)
       attachment_resource(AshStorage.IdentitiesPgTest.NoReadPost.Storage.Attachment)
 
@@ -305,7 +310,7 @@ defmodule AshStorage.IdentitiesPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.IdentitiesPgTest.ArgReadPost.Storage.Blob)
       attachment_resource(AshStorage.IdentitiesPgTest.ArgReadPost.Storage.Attachment)
 

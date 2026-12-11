@@ -2,7 +2,7 @@ defmodule AshStorage.Pipeline.TargetTest do
   use ExUnit.Case, async: false
 
   alias AshStorage.Pipeline
-  alias AshStorage.Pipeline.{Scope, Target}
+  alias AshStorage.Pipeline.{Scope, Service, Target}
   alias AshStorage.Service.Disk
 
   # A polymorphic attachment resource for the hosts of this file
@@ -48,7 +48,7 @@ defmodule AshStorage.Pipeline.TargetTest do
 
       assert target.resource == AshStorage.Test.Post
       assert target.attachment.name == :cover_image
-      assert target.service == {AshStorage.Service.Test, []}
+      assert target.service == :test
       assert target.blob_resource == AshStorage.Test.Blob
       assert target.attachment_resource == AshStorage.Test.Attachment
     end
@@ -61,12 +61,19 @@ defmodule AshStorage.Pipeline.TargetTest do
     test "a resource with no service" do
       assert {:ok, %Target{service: nil} = target} = Pipeline.resolve(NoServicePost, :avatar)
 
-      assert {:error, :no_service_configured} = Target.service_context(target, %Scope{})
+      assert {:error, :no_service_configured} = Service.for_target(target, %Scope{})
     end
   end
 
-  describe "blob_context/3" do
+  describe "Service.for_blob/3" do
     setup do
+      # the live definition of the target's service
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {Disk, root: "/live", base_url: "/files"}]
+      )
+
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
+
       blob = %AshStorage.Test.Blob{
         key: "key",
         service_name: Disk,
@@ -76,14 +83,15 @@ defmodule AshStorage.Pipeline.TargetTest do
       target = %Target{
         resource: AshStorage.Test.Post,
         attachment: %AshStorage.AttachmentDefinition{name: :cover_image, type: :one},
-        service: {Disk, root: "/live", base_url: "/files"}
+        service: :configurable,
+        blob_resource: AshStorage.Test.Blob
       }
 
       %{blob: blob, target: target, scope: %Scope{actor: :me, tenant: "t"}}
     end
 
     test "merges the persisted options over the live ones of the same service", ctx do
-      context = Target.blob_context(ctx.blob, ctx.scope, ctx.target)
+      assert {:ok, {Disk, context}} = Service.for_blob(ctx.blob, ctx.scope, ctx.target)
 
       assert context.service_opts[:root] == "/persisted"
       assert context.service_opts[:base_url] == "/files"
@@ -92,15 +100,15 @@ defmodule AshStorage.Pipeline.TargetTest do
     end
 
     test "uses the persisted options only for another service", ctx do
-      target = %{ctx.target | service: {AshStorage.Service.Test, base_url: "/other"}}
-      context = Target.blob_context(ctx.blob, ctx.scope, target)
+      target = %{ctx.target | service: :test}
+      assert {:ok, {Disk, context}} = Service.for_blob(ctx.blob, ctx.scope, target)
 
       assert context.service_opts == Target.persisted_service_opts(ctx.blob)
       refute context.service_opts[:base_url]
     end
 
     test "uses the persisted options only without a target", ctx do
-      context = Target.blob_context(ctx.blob, ctx.scope)
+      assert {:ok, {Disk, context}} = Service.for_blob(ctx.blob, ctx.scope)
 
       assert context.service_opts == Target.persisted_service_opts(ctx.blob)
       assert context.resource == nil

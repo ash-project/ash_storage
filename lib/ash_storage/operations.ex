@@ -134,7 +134,7 @@ defmodule AshStorage.Operations do
     scope = Scope.from_opts(opts)
 
     with {:ok, target} <- resolve_for_direct_upload(resource, attachment_name),
-         {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
+         {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
          # Everything that refuses the id is checked before the row exists
          {:ok, plan} <- SignedId.check(target, scope, sign_opts) do
       arg_opts = Keyword.take(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])
@@ -507,7 +507,8 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   def download(blob, opts \\ []) do
-    AshStorage.Checksum.download(blob, Target.blob_context(blob, Scope.from_opts(opts)))
+    {:ok, {_service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(blob, Scope.from_opts(opts))
+    AshStorage.Checksum.download(blob, ctx)
   end
 
   @doc """
@@ -536,7 +537,7 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   def stream_download(blob, opts \\ []) do
-    ctx = Target.blob_context(blob, Scope.from_opts(opts))
+    {:ok, {_service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(blob, Scope.from_opts(opts))
 
     stream_download_from_service(blob.service_name, ctx, blob.key)
   end

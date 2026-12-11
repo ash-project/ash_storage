@@ -269,11 +269,9 @@ defmodule AshStorage.Service.S3IntegrationTest do
     end
 
     test "attach and load via S3" do
-      # ConfigurablePost has otp_app: :ash_storage, so config overrides work
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.S3, @service_opts}
-        ]
+      # ConfigurablePost names `:configurable`, which config redefines here
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.S3, @service_opts}]
       )
 
       post =
@@ -302,9 +300,9 @@ defmodule AshStorage.Service.S3IntegrationTest do
       assert post.avatar_url == "http://localhost:#{@port}/#{@bucket}/#{blob.key}"
 
       # Presigned URL calculation via config override
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.S3, Keyword.put(@service_opts, :presigned, true)}
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [
+          configurable: {AshStorage.Service.S3, Keyword.put(@service_opts, :presigned, true)}
         ]
       )
 
@@ -314,24 +312,20 @@ defmodule AshStorage.Service.S3IntegrationTest do
       assert post.avatar_url =~ "X-Amz-Signature"
 
       # Reset to plain URLs for purge
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.S3, @service_opts}
-        ]
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.S3, @service_opts}]
       )
 
       # Purge should remove from S3
       {:ok, _} = AshStorage.Operations.purge(post, :avatar)
       assert {:ok, false} = S3.exists?(blob.key, ctx())
     after
-      Application.delete_env(:ash_storage, AshStorage.Test.ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
 
     test "direct upload flow via S3" do
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.S3, @service_opts}
-        ]
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.S3, @service_opts}]
       )
 
       # Step 1: Prepare direct upload — creates blob, gets presigned URL
@@ -373,7 +367,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       post = Ash.load!(post, avatar: :blob)
       assert post.avatar.blob.filename == "direct.txt"
     after
-      Application.delete_env(:ash_storage, AshStorage.Test.ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
   end
 

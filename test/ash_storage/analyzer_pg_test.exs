@@ -116,7 +116,7 @@ defmodule AshStorage.AnalyzerPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.AnalyzerPgTest.Blob)
       attachment_resource(AshStorage.AnalyzerPgTest.Storage.Attachment)
 
@@ -193,7 +193,7 @@ defmodule AshStorage.AnalyzerPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.AnalyzerPgTest.Blob)
       attachment_resource(AshStorage.AnalyzerPgTest.PolymorphicStorage.Attachment)
 

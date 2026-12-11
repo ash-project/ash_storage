@@ -31,7 +31,8 @@ defmodule MyApp.StorageBlob do
   use Ash.Resource,
     domain: MyApp.Domain,
     data_layer: AshPostgres.DataLayer,
-    extensions: [AshStorage.BlobResource]
+    extensions: [AshStorage.BlobResource],
+    otp_app: :my_app
 
   postgres do
     table "storage_blobs"
@@ -39,6 +40,10 @@ defmodule MyApp.StorageBlob do
   end
 
   blob do
+  end
+
+  services do
+    service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
   end
 
   attributes do
@@ -101,11 +106,10 @@ defmodule MyApp.Post do
   use Ash.Resource,
     domain: MyApp.Domain,
     data_layer: AshPostgres.DataLayer,
-    extensions: [AshStorage],
-    otp_app: :my_app
+    extensions: [AshStorage]
 
   storage do
-    service {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+    service :local
     blob_resource MyApp.StorageBlob
     attachment_resource MyApp.StorageAttachment
 
@@ -241,71 +245,74 @@ Soft destroy actions (where `action.soft?` is true) skip dependent attachment ha
 
 ## Configuring the storage service
 
-### Per-resource (DSL)
+Services are declared, with a name, on the blob resource, and a host names
+the one it uses. See `AshStorage.Services`.
+
+### Declaring services (DSL)
 
 ```elixir
-storage do
-  service {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+defmodule MyApp.StorageBlob do
+  # ...
+  services do
+    service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+    service :avatars, {AshStorage.Service.S3, bucket: "avatars"}
+  end
 end
 ```
 
-### Per-attachment (DSL)
+### Naming a service on the host
 
 ```elixir
 storage do
-  has_one_attached :avatar, service: {AshStorage.Service.S3, bucket: "avatars"}
+  service :local
+  blob_resource MyApp.StorageBlob
+  attachment_resource MyApp.StorageAttachment
+
+  # an attachment can name another service of the blob resource
+  has_one_attached :avatar, service: :avatars
 end
 ```
+
+A name the blob resource does not declare is reported when the host compiles.
 
 ### Per-environment (application config)
 
-Override the service at runtime using application config. This requires `otp_app` on the resource:
+A name may be declared without a definition and defined in configuration,
+which is read each time the service is used, so `config/runtime.exs` works.
+A definition in configuration replaces the one in the DSL. This requires
+`otp_app` on the blob resource:
 
 ```elixir
-# The resource
-defmodule MyApp.Post do
-  use Ash.Resource,
-    extensions: [AshStorage],
-    otp_app: :my_app
-  # ...
+services do
+  service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+  service :avatars
 end
 ```
 
-Override the resource-level service:
-
 ```elixir
-# config/test.exs
-config :my_app, MyApp.Post,
-  storage: [service: {AshStorage.Service.Test, []}]
-```
-
-Override a specific attachment's service:
-
-```elixir
-# config/prod.exs
-config :my_app, MyApp.Post,
-  storage: [
-    has_one_attached: [
-      avatar: [service: {AshStorage.Service.S3, bucket: "prod-avatars"}]
-    ]
+# config/runtime.exs
+config :my_app, MyApp.StorageBlob,
+  services: [
+    avatars: {AshStorage.Service.S3, bucket: "prod-avatars", region: "eu-west-1"}
   ]
 ```
 
-Resolution order (first match wins):
-
-1. Per-attachment app config
-2. Per-attachment DSL `service` option
-3. Resource-level app config
-4. Resource-level DSL `service` option
+Call `AshStorage.Services.validate!/1` when your application starts to find a
+name without a definition, or a definition that is not `{module, options}`,
+before the first upload does.
 
 ### Switching to a test service
 
-`AshStorage.Service.Test` is an in-memory service for tests. Set it up in your test config:
+`AshStorage.Service.Test` is an in-memory service for tests. Define your
+services as it in your test config:
 
 ```elixir
 # config/test.exs
-config :my_app, MyApp.Post,
-  storage: [service: {AshStorage.Service.Test, []}]
+config :my_app, MyApp.StorageBlob,
+  services: [
+    local: {AshStorage.Service.Test, []},
+    avatars: {AshStorage.Service.Test, []}
+  ]
 ```
 
 Then in your test helper or setup:
@@ -339,11 +346,12 @@ Set `public_base_url` to serve files from a CDN or a custom domain, such as
 CloudFront or an R2 custom domain:
 
 ```elixir
-storage do
-  service {AshStorage.Service.S3,
-    bucket: "my-bucket",
-    prefix: "uploads/",
-    public_base_url: "https://cdn.example.com"}
+services do
+  service :public,
+          {AshStorage.Service.S3,
+           bucket: "my-bucket",
+           prefix: "uploads/",
+           public_base_url: "https://cdn.example.com"}
 end
 ```
 
@@ -386,41 +394,32 @@ the blob's `:checksum` must be verified.
 `AshStorage.Service.Mirror` wraps an ordered list of child services. Writes (`upload`, `delete`) fan out sequentially across every child; reads (`download`, `exists?`) consult the primary first and fall through to secondaries on `AshStorage.Error.NotFound`; `url/2` and `direct_upload/2` always go through the primary.
 
 ```elixir
-storage do
-  service {AshStorage.Service.Mirror,
-    services: [
-      {AshStorage.Service.S3, bucket: "primary"},
-      {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
-    ]}
+services do
+  service :primary,
+          {AshStorage.Service.Mirror,
+           services: [
+             {AshStorage.Service.S3, bucket: "primary"},
+             {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
+           ]}
 end
 ```
 
 Failures are strict and fail-fast: if any child fails to upload or delete, the operation halts immediately without rolling back work done on earlier children. An attach whose upload fails then removes its blob, and that delete goes to every child, so what the earlier children stored goes with it; a delete that fails leaves the blob marked for purge.
 
-As a shorthand, you can decorate any service tuple with a `:mirrors` option and it expands into a Mirror automatically:
+As a shorthand, you can decorate any service definition with a `:mirrors` option and it expands into a Mirror automatically:
 
 ```elixir
-storage do
-  service {AshStorage.Service.S3, [bucket: "primary", mirrors: [
-    {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
-  ]]}
+services do
+  service :primary,
+          {AshStorage.Service.S3,
+           bucket: "primary",
+           mirrors: [{AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}]}
 end
 ```
 
-is equivalent to writing the Mirror tuple yourself:
+is equivalent to writing the Mirror definition yourself, as above. The expansion happens each time the service is resolved, so the `:mirrors` form works the same way in the DSL and in app config.
 
-```elixir
-storage do
-  service {AshStorage.Service.Mirror, services: [
-    {AshStorage.Service.S3, bucket: "primary"},
-    {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
-  ]}
-end
-```
-
-The expansion happens once at service-resolution time, so the `:mirrors` form works the same way at the resource level, per-attachment (`has_one_attached :avatar, service: {…, mirrors: […]}`), per-attachment for `has_many_attached`, or via app config.
-
-Mirror is configured at runtime via the resource's `storage` DSL or app config; the child services are *not* persisted on the blob row. Attach, upload, url, download and delete from the host's actions work normally because the live config is in scope. A purge that starts from the blob row has only the stored options and fails with a clear error: with a `:purge_blob` trigger that is every purge, and `AshStorage.Operations.purge_marked/2` always ([#78](https://github.com/ash-project/ash_storage/issues/78)).
+Mirror is configured at runtime via the blob resource's `services` section or app config; the child services are *not* persisted on the blob row. Attach, upload, url, download and delete from the host's actions work normally because the live config is in scope. A purge that starts from the blob row has only the stored options and fails with a clear error: with a `:purge_blob` trigger that is every purge, and `AshStorage.Operations.purge_marked/2` always ([#78](https://github.com/ash-project/ash_storage/issues/78)).
 
 ### Live service integration tests
 

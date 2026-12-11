@@ -35,7 +35,7 @@ defmodule AshStorage.MarkThenPurgePgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.MarkThenPurgePgTest.Sync.Blob)
       attachment_resource(AshStorage.MarkThenPurgePgTest.Sync.Attachment)
 

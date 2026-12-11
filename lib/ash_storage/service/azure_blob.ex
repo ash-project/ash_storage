@@ -9,12 +9,13 @@ if Code.ensure_loaded?(Req) do
 
     ## Configuration
 
-        storage do
-          service {AshStorage.Service.AzureBlob,
-            account: "myaccount",
-            container: "uploads",
-            account_key_env: "AZURE_STORAGE_ACCOUNT_KEY",
-            presigned: true}
+        services do
+          service :primary,
+                  {AshStorage.Service.AzureBlob,
+                   account: "myaccount",
+                   container: "uploads",
+                   account_key_env: "AZURE_STORAGE_ACCOUNT_KEY",
+                   presigned: true}
         end
 
     Prefer `:account_key_env` or `:sas_token_env` over literal secrets. Raw

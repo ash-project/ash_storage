@@ -70,7 +70,7 @@ defmodule AshStorage.VariantJobPgTest do
 
     storage do
       # the test service, which reports deletes of keys with no file
-      service({AshStorage.Test.RefusingUploadService, []})
+      service(:refusing)
       blob_resource(AshStorage.VariantJobPgTest.Blob)
       attachment_resource(AshStorage.VariantJobPgTest.Attachment)
 

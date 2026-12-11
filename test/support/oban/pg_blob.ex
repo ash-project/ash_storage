@@ -14,6 +14,11 @@ defmodule AshStorage.Test.PgBlob do
     signing_secret "ash-storage-test-signing-secret-0123456789"
   end
 
+  services do
+    service :test, {AshStorage.Service.Test, []}
+    service :refusing, {AshStorage.Test.RefusingUploadService, []}
+  end
+
   oban do
     triggers do
       trigger :purge_blob do

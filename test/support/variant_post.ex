@@ -35,15 +35,15 @@ defmodule AshStorage.Test.VariantPost do
   use Ash.Resource,
     domain: AshStorage.Test.Domain,
     data_layer: Ash.DataLayer.Ets,
-    extensions: [AshStorage],
-    otp_app: :ash_storage
+    extensions: [AshStorage]
 
   ets do
     private? true
   end
 
   storage do
-    service({AshStorage.Service.Test, []})
+    # tests redefine `:variant` in the blob resource's configuration
+    service(:variant)
     blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.Attachment)
 

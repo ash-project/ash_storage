@@ -207,7 +207,7 @@ defmodule AshStorage.AttributeVisibilityTest do
     end
 
     storage do
-      service({AshStorage.AttributeVisibilityTest.PurgingService, []})
+      service(:purging)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AttributeVisibilityTest.Storage.Attachment)
 

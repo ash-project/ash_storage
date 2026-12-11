@@ -37,7 +37,7 @@ defmodule AshStorage.Service.S3Test do
     Enum.each(@env, &System.delete_env/1)
 
     on_exit(fn ->
-      Application.delete_env(:ash_storage, ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
       Enum.each(saved, fn {name, value} -> restore_env(name, value) end)
     end)
 
@@ -45,8 +45,10 @@ defmodule AshStorage.Service.S3Test do
   end
 
   defp configure!(opts) do
-    Application.put_env(:ash_storage, ConfigurablePost,
-      storage: [service: {S3, Keyword.merge([bucket: "test-bucket", region: "us-east-1"], opts)}]
+    Application.put_env(:ash_storage, AshStorage.Test.Blob,
+      services: [
+        configurable: {S3, Keyword.merge([bucket: "test-bucket", region: "us-east-1"], opts)}
+      ]
     )
   end
 
@@ -235,8 +237,8 @@ defmodule AshStorage.Service.S3Test do
 
       on_exit(fn -> Application.delete_env(:ash_storage, :s3_test_static_credentials) end)
 
-      Application.put_env(:ash_storage, ConfigurablePost,
-        storage: [service: {StaticCredentials, bucket: "test-bucket", region: "us-east-1"}]
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {StaticCredentials, bucket: "test-bucket", region: "us-east-1"}]
       )
 
       row = prepare!()

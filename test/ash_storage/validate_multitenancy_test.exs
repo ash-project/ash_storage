@@ -41,7 +41,9 @@ defmodule AshStorage.ValidateMultitenancyTest do
   # as `PlainBlob.ContextAttachment`, since a host's `blob_resource` has to be
   # the one its `attachment_resource` names. The blob resources come first.
   @fixtures Enum.map(@tenancies, fn {name, tenancy} ->
-              {"#{name}Blob", "AshStorage.BlobResource", "blob do\n end", tenancy}
+              {"#{name}Blob", "AshStorage.BlobResource",
+               "blob do\n end\n services do\n service :test, {AshStorage.Service.Test, []}\n end",
+               tenancy}
             end) ++
               for(
                 {blob, _} <- @tenancies,
@@ -92,7 +94,7 @@ defmodule AshStorage.ValidateMultitenancyTest do
           #{tenancy}
 
           storage do
-            service({AshStorage.Service.Test, []})
+            service(:test)
             blob_resource(#{inspect(Module.concat(__MODULE__, blob))})
             attachment_resource(#{inspect(Module.concat([__MODULE__, blob, attachment]))})
 

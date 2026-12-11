@@ -4,8 +4,8 @@ defmodule AshStorage.Service.Disk do
 
   ## Configuration
 
-      storage do
-        service {AshStorage.Service.Disk, root: "priv/storage", base_url: "/files"}
+      services do
+        service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/files"}
       end
 
   Files are served by `AshStorage.Plug.DiskServe` mounted at `base_url`. By

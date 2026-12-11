@@ -256,9 +256,9 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       # blob.parsed_service_opts. A documented service option that silently
       # falls back to defaults in that path is a footgun: the user configures
       # `expires_in: 120` in the DSL and gets 3600s SAS URLs in async code.
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service:
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [
+          configurable:
             {AshStorage.Service.AzureBlob,
              @service_opts |> Keyword.put(:presigned, true) |> Keyword.put(:expires_in, 120)}
         ]
@@ -288,7 +288,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert diff in 60..240,
              "expected SAS expiry ~120s away, got #{diff}s — :expires_in did not survive parsed_service_opts"
     after
-      Application.delete_env(:ash_storage, AshStorage.Test.ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
   end
 
@@ -376,11 +376,9 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
 
     test "attach and load via Azure Blob Storage" do
-      # ConfigurablePost has otp_app: :ash_storage, so config overrides work.
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.AzureBlob, @service_opts}
-        ]
+      # ConfigurablePost names `:configurable`, which config redefines here.
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.AzureBlob, @service_opts}]
       )
 
       post =
@@ -409,9 +407,10 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert post.avatar_url == "#{@endpoint_url}/#{@container}/#{blob.key}"
 
       # SAS URL calculation via config override.
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.AzureBlob, Keyword.put(@service_opts, :presigned, true)}
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [
+          configurable:
+            {AshStorage.Service.AzureBlob, Keyword.put(@service_opts, :presigned, true)}
         ]
       )
 
@@ -426,7 +425,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       {:ok, _} = AshStorage.Operations.purge(post, :avatar)
       assert {:ok, false} = AzureBlob.exists?(blob.key, ctx())
     after
-      Application.delete_env(:ash_storage, AshStorage.Test.ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
 
     test "literal :account_key is not persisted on blob records, breaking async flows" do
@@ -445,10 +444,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         |> Keyword.put(:account_key, @account_key)
         |> Keyword.put(:account_key_env, missing_env)
 
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.AzureBlob, literal_opts}
-        ]
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.AzureBlob, literal_opts}]
       )
 
       post =
@@ -487,14 +484,12 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       # The file is still in storage — clean it up via the env-backed test context.
       assert :ok = AzureBlob.delete(blob.key, ctx())
     after
-      Application.delete_env(:ash_storage, AshStorage.Test.ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
 
     test "direct upload flow via Azure Blob Storage" do
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.AzureBlob, @service_opts}
-        ]
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.AzureBlob, @service_opts}]
       )
 
       # Step 1: Prepare direct upload — creates blob, gets SAS URL and headers.
@@ -544,7 +539,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       post = Ash.load!(post, avatar: :blob)
       assert post.avatar.blob.filename == "direct.txt"
     after
-      Application.delete_env(:ash_storage, AshStorage.Test.ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
   end
 

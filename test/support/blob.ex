@@ -1,9 +1,13 @@
 defmodule AshStorage.Test.Blob do
   @moduledoc false
+  # The blob resource of the shared test hosts. A host whose service a test
+  # redefines in config names a service that no other host names
+  # (`:configurable`, `:variant`), so that redefining it changes no other host.
   use Ash.Resource,
     domain: AshStorage.Test.Domain,
     data_layer: Ash.DataLayer.Ets,
-    extensions: [AshStorage.BlobResource]
+    extensions: [AshStorage.BlobResource],
+    otp_app: :ash_storage
 
   ets do
     private? true
@@ -11,6 +15,48 @@ defmodule AshStorage.Test.Blob do
 
   blob do
     signing_secret "ash-storage-test-signing-secret-0123456789"
+  end
+
+  services do
+    service :test, {AshStorage.Service.Test, []}
+    service :refusing, {AshStorage.Test.RefusingUploadService, []}
+    service :configurable, {AshStorage.Service.Test, []}
+    service :variant, {AshStorage.Service.Test, []}
+
+    service :mirrored,
+            {AshStorage.Service.Test,
+             mirrors: [
+               {AshStorage.Service.Test, name: :mirror_integration_primary},
+               {AshStorage.Service.Test, name: :mirror_integration_secondary}
+             ]}
+
+    service :mirrored_documents,
+            {AshStorage.Service.Test,
+             mirrors: [
+               {AshStorage.Service.Test, name: :documents_mirror_a},
+               {AshStorage.Service.Test, name: :documents_mirror_b}
+             ]}
+
+    service :legacy_mirror,
+            {AshStorage.Service.Mirror,
+             services: [
+               {AshStorage.Service.Test, []},
+               {AshStorage.Service.Test, name: :legacy_mirror_a},
+               {AshStorage.Service.Test, name: :legacy_mirror_b}
+             ]}
+
+    service :no_head, {AshStorage.Test.NoHeadService, []}
+    service :multipart_etag, {AshStorage.Test.MultipartEtagService, []}
+    service :actor_required, {AshStorage.Test.ActorRequiredService, []}
+    service :checksum_verifying, {AshStorage.Test.ChecksumVerifyingService, []}
+    service :extra_attrs, {AshStorage.Test.ExtraAttrsService, []}
+
+    # services that tests define
+    service :purging, {AshStorage.AttributeVisibilityTest.PurgingService, []}
+    service :counting, {AshStorage.DirectUploadTest.CountingService, []}
+    service :form, {AshStorage.DirectUploadTest.FormService, []}
+    service :reporting_bare, {AshStorage.ChecksumTest.ReportingService, report: :bare}
+    service :reporting_unknown, {AshStorage.ChecksumTest.ReportingService, report: :unknown}
   end
 
   attributes do

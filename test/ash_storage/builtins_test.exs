@@ -65,7 +65,7 @@ defmodule AshStorage.BuiltinsTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.BuiltinsTest.Storage.Attachment)
 
@@ -326,7 +326,7 @@ defmodule AshStorage.BuiltinsTest do
           extensions: [AshStorage]
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(#{inspect(blob)})
           attachment_resource(#{inspect(attachment)})
 

@@ -19,6 +19,10 @@ defmodule AshStorage.AnalyzerFieldPolicyTest do
     blob do
     end
 
+    services do
+      service :test, {AshStorage.Service.Test, []}
+    end
+
     policies do
       policy always() do
         authorize_if always()
@@ -73,7 +77,7 @@ defmodule AshStorage.AnalyzerFieldPolicyTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.AnalyzerFieldPolicyTest.HiddenTypeBlob)
       attachment_resource(AshStorage.AnalyzerFieldPolicyTest.HiddenTypeAttachment)
 

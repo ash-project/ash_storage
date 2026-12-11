@@ -2110,6 +2110,96 @@ signed blob id with `AshStorage.Token.verify/3`, the blob resource's
 in the `b` claim. Read `:fields` as a map. A service of your own can return
 `:expires_at`, a `DateTime`, for the struct to carry.
 
+## Services are declared on the blob resource and named on the host
+
+What changed: a host no longer defines its storage service. The blob
+resource declares its services, each with a name, in a new `services`
+section, and a host's `service`, and an attachment's `service:`, is one of
+those names. `AshStorage.Info.service_for_attachment/2` returns
+`{:ok, name}` instead of `{:ok, {module, options}}`. A name the blob
+resource does not declare is reported when the host compiles, with the names
+it does declare, and a `{module, options}` tuple given to a host no longer
+compiles.
+
+Who this affects: every host resource.
+
+What to do: move each service tuple to the blob resource under a name, and
+name it on the host:
+
+```elixir
+# before: the host
+storage do
+  service {AshStorage.Service.S3, bucket: "uploads", region: "eu-west-1"}
+  blob_resource MyApp.Storage.Blob
+  attachment_resource MyApp.Storage.Attachment
+
+  has_one_attached :avatar, service: {AshStorage.Service.Disk, root: "priv/avatars"}
+end
+```
+
+```elixir
+# after: the blob resource
+services do
+  service :primary, {AshStorage.Service.S3, bucket: "uploads", region: "eu-west-1"}
+  service :avatars, {AshStorage.Service.Disk, root: "priv/avatars"}
+end
+
+# after: the host
+storage do
+  service :primary
+  blob_resource MyApp.Storage.Blob
+  attachment_resource MyApp.Storage.Attachment
+
+  has_one_attached :avatar, service: :avatars
+end
+```
+
+Hosts that gave the same tuple can share one name. Give two places in one
+bucket two names only if they never hold the same key: the uniqueness of
+`[:service_name, :key]` holds per name, not per bucket. A `:mirrors` option
+in a definition still expands into `AshStorage.Service.Mirror`. A host with
+no service anywhere still fails at its first upload with
+`{:error, :no_service_configured}`.
+
+## The `service` override in a host's configuration is removed
+
+What changed: `config :my_app, MyApp.Post, storage: [service: ...]`, and its
+per-attachment form `storage: [has_one_attached: [avatar: [service: ...]]]`,
+are no longer read. Services are defined in the blob resource's
+configuration instead, by name. A definition there replaces the one in the
+DSL, and it is read each time the service is used, so `config/runtime.exs`
+works. A name may be declared without a definition when the blob resource
+has an `otp_app`; `AshStorage.Services.validate!/1` reports a name that is
+defined nowhere.
+
+Who this affects: applications that set the service of a host in their
+configuration, such as `AshStorage.Service.Test` in `config/test.exs`.
+
+What to do: put `otp_app` on the blob resource and define the names there:
+
+```elixir
+# before
+config :my_app, MyApp.Post,
+  storage: [service: {AshStorage.Service.Test, []}]
+
+config :my_app, MyApp.Post,
+  storage: [has_one_attached: [avatar: [service: {AshStorage.Service.Test, []}]]]
+```
+
+```elixir
+# after
+config :my_app, MyApp.Storage.Blob,
+  services: [
+    primary: {AshStorage.Service.Test, []},
+    avatars: {AshStorage.Service.Test, []}
+  ]
+```
+
+A definition in configuration is for every host that names it. Where hosts
+on one blob resource needed different services in one environment, give
+them different names. `otp_app` on a host is no longer needed for its
+service.
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This

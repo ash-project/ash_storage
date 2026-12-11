@@ -18,7 +18,7 @@ defmodule AshStorage.Calculations.VariantUrl do
     {:ok, target} = AshStorage.Pipeline.resolve(resource, attachment_name)
     variant_def = Enum.find(target.attachment.variants, &(&1.name == variant_name))
     scope = AshStorage.Pipeline.Scope.from_calculation(context)
-    {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Target.service_context(target, scope)
+    {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Service.for_target(target, scope)
 
     {:ok,
      Enum.map(records, fn record ->

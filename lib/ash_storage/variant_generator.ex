@@ -90,7 +90,7 @@ defmodule AshStorage.VariantGenerator do
   end
 
   defp claim_and_generate(source_blob, variant_def, target, scope, mode) do
-    with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
+    with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
          {:ok, claimed, token} <-
            claim(source_blob, variant_def, {service_mod, ctx}, target, scope, mode) do
       produce(source_blob, variant_def, claimed, token, {service_mod, ctx}, scope, mode)
@@ -133,7 +133,7 @@ defmodule AshStorage.VariantGenerator do
   def pend(source, variant_defs, %Target{} = target, %Scope{} = scope) do
     content_type = source.content_type || "application/octet-stream"
 
-    with {:ok, service} <- Target.service_context(target, scope) do
+    with {:ok, service} <- AshStorage.Pipeline.Service.for_target(target, scope) do
       variant_defs
       |> Enum.filter(fn variant_def ->
         {module, _opts} = VariantDefinition.normalize(variant_def)
@@ -363,9 +363,8 @@ defmodule AshStorage.VariantGenerator do
 
   defp discard_previous(previous, scope, target) do
     if not Ash.DataLayer.in_transaction?(previous.__struct__) do
-      AshStorage.Pipeline.Purge.delete_file(
-        {previous.service_name, Target.blob_context(previous, scope, target), previous.key}
-      )
+      {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(previous, scope, target)
+      AshStorage.Pipeline.Purge.delete_file({service_mod, ctx, previous.key})
     end
 
     :ok

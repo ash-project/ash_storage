@@ -21,9 +21,9 @@ defmodule AshStorage.AttachmentDefinition do
       required: true
     ],
     service: [
-      type: {:tuple, [:module, :keyword_list]},
+      type: :atom,
       doc:
-        "The storage service to use for this attachment, as a `{module, opts}` tuple. Configurable via application config.",
+        "The name of the storage service for this attachment, one the blob resource declares in its `services` section. Overrides the resource's `service`.",
       required: false
     ],
     dependent: [

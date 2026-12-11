@@ -14,18 +14,9 @@ defmodule AshStorage.Calculations.AttachmentUrl do
   def calculate(records, opts, context) do
     attachment_name = opts[:attachment_name]
     resource = opts[:resource]
-    {:ok, attachment_def} = AshStorage.Info.attachment(resource, attachment_name)
-
-    {:ok, {service_mod, service_opts}} =
-      AshStorage.Info.service_for_attachment(resource, attachment_def)
-
-    ctx =
-      AshStorage.Service.Context.new(service_opts,
-        resource: resource,
-        attachment: attachment_def,
-        actor: Map.get(context, :actor),
-        tenant: Map.get(context, :tenant)
-      )
+    {:ok, target} = AshStorage.Pipeline.resolve(resource, attachment_name)
+    scope = AshStorage.Pipeline.Scope.from_calculation(context)
+    {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Service.for_target(target, scope)
 
     {:ok,
      Enum.map(records, fn record ->

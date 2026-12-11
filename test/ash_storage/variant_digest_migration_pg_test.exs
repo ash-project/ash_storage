@@ -54,6 +54,10 @@ defmodule AshStorage.VariantDigestMigrationPgTest do
       repo(AshStorage.TestRepo)
     end
 
+    services do
+      service :test, {AshStorage.Service.Test, []}
+    end
+
     attributes do
       uuid_primary_key :id
     end
@@ -94,7 +98,7 @@ defmodule AshStorage.VariantDigestMigrationPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.VariantDigestMigrationPgTest.Blob)
       attachment_resource(AshStorage.VariantDigestMigrationPgTest.Attachment)
 

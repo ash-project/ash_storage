@@ -65,7 +65,7 @@ defmodule AshStorage.Pipeline do
   @spec store(Source.t(), Target.t(), Scope.t(), Ash.Changeset.t() | nil) ::
           {:ok, struct(), :stored} | {:error, term()} | {:error, term(), struct()}
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
-    with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
+    with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
          {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
          :ok <- check_key_free(target, service_mod, key, scope),
          # The row comes first, so that an object in the service always has
@@ -218,11 +218,11 @@ defmodule AshStorage.Pipeline do
   # with the move from `:pending` to `:stored`. A blob that is `:stored`
   # already, adopted by a second record, is not written to.
   defp confirm(blob, target, scope) do
-    service_mod = blob.service_name
+    {:ok, {service_mod, ctx}} = AshStorage.Pipeline.Service.for_blob(blob, scope, target)
 
     checked =
       if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
-        with {:ok, info} <- service_mod.head(blob.key, Target.blob_context(blob, scope, target)) do
+        with {:ok, info} <- service_mod.head(blob.key, ctx) do
           compare_checksum(blob, service_md5(info))
         end
       else

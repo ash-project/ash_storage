@@ -7,12 +7,13 @@ if Code.ensure_loaded?(ReqS3) do
 
     ## Configuration
 
-        storage do
-          service {AshStorage.Service.S3,
-            bucket: "my-bucket",
-            region: "us-east-1",
-            access_key_id_env: "MY_APP_AWS_ACCESS_KEY_ID",
-            secret_access_key_env: "MY_APP_AWS_SECRET_ACCESS_KEY"}
+        services do
+          service :primary,
+                  {AshStorage.Service.S3,
+                   bucket: "my-bucket",
+                   region: "us-east-1",
+                   access_key_id_env: "MY_APP_AWS_ACCESS_KEY_ID",
+                   secret_access_key_env: "MY_APP_AWS_SECRET_ACCESS_KEY"}
         end
 
     Prefer `:access_key_id_env` / `:secret_access_key_env` over literal

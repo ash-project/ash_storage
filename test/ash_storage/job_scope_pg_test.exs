@@ -42,7 +42,7 @@ defmodule AshStorage.JobScopePgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.JobScopePgTest.Blob)
       attachment_resource(AshStorage.JobScopePgTest.Attachment)
 

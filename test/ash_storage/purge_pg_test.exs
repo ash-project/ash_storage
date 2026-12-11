@@ -17,7 +17,11 @@ defmodule AshStorage.PurgePgTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       data_layer: :postgres,
-      blob: AshStorage.Test.PgBlob,
+      services: [
+        disk:
+          {AshStorage.Service.Disk,
+           root: Path.join(System.tmp_dir!(), "ash_storage_service_opts_test"), base_url: "/files"}
+      ],
       host: AshStorage.PurgePgTest.DiskPost
   end
 
@@ -34,12 +38,8 @@ defmodule AshStorage.PurgePgTest do
     end
 
     storage do
-      service(
-        {AshStorage.Service.Disk,
-         root: Path.join(System.tmp_dir!(), "ash_storage_service_opts_test"), base_url: "/files"}
-      )
-
-      blob_resource(AshStorage.Test.PgBlob)
+      service(:disk)
+      blob_resource(AshStorage.PurgePgTest.DiskStorage.Blob)
       attachment_resource(AshStorage.PurgePgTest.DiskStorage.Attachment)
       has_one_attached(:cover_image)
     end

@@ -16,12 +16,12 @@ defmodule AshStorage.Plug.ServingDefaultsTest do
   setup do
     File.rm_rf!(@root)
 
-    Application.put_env(:ash_storage, ConfigurablePost,
-      storage: [service: {AshStorage.Service.Disk, root: @root, base_url: "/files"}]
+    Application.put_env(:ash_storage, AshStorage.Test.Blob,
+      services: [configurable: {AshStorage.Service.Disk, root: @root, base_url: "/files"}]
     )
 
     on_exit(fn ->
-      Application.delete_env(:ash_storage, ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
       File.rm_rf!(@root)
     end)
   end
@@ -65,9 +65,10 @@ defmodule AshStorage.Plug.ServingDefaultsTest do
     @secret "serving-defaults-secret-32bytes!!"
 
     setup do
-      Application.put_env(:ash_storage, ConfigurablePost,
-        storage: [
-          service: {AshStorage.Service.Disk, root: @root, base_url: "/files", secret: @secret}
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [
+          configurable:
+            {AshStorage.Service.Disk, root: @root, base_url: "/files", secret: @secret}
         ]
       )
     end

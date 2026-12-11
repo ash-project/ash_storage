@@ -66,47 +66,21 @@ defmodule AshStorage.Info do
   end
 
   @doc """
-  Get the effective service for an attachment.
+  The name of the service an attachment uses: `{:ok, name}`, or `:error`
+  when neither the attachment nor the resource names one.
 
-  Resolution order:
-  1. Per-attachment app config: `config :my_app, MyResource, storage: [has_one_attached: [name: [service: ...]]]`
-  2. Per-attachment `service` option in the DSL
-  3. Resource-level app config: `config :my_app, MyResource, storage: [service: ...]`
-  4. Resource-level `service` option in the DSL
+  The attachment's `service` comes first, then the resource's. The name is
+  one the blob resource declares; `AshStorage.Services` resolves it.
   """
+  @spec service_for_attachment(
+          Ash.Resource.t() | Spark.Dsl.t(),
+          AshStorage.AttachmentDefinition.t()
+        ) ::
+          {:ok, AshStorage.Services.name()} | :error
   def service_for_attachment(resource, attachment) do
-    entity_type =
-      case attachment.type do
-        :one -> :has_one_attached
-        :many -> :has_many_attached
-      end
-
-    result =
-      with :error <- fetch_attachment_config(resource, entity_type, attachment.name, :service),
-           nil <- attachment.service do
-        Spark.Dsl.Extension.fetch_opt(resource, [:storage], :service, true)
-      else
-        {:ok, value} -> {:ok, value}
-        {mod, opts} when is_atom(mod) -> {:ok, {mod, opts}}
-      end
-
-    case result do
-      {:ok, tuple} -> {:ok, AshStorage.Service.Mirror.expand_sugar(tuple)}
-      other -> other
-    end
-  end
-
-  defp fetch_attachment_config(resource, entity_type, name, key) do
-    with otp_app when not is_nil(otp_app) <-
-           Spark.Dsl.Extension.get_persisted(resource, :otp_app),
-         {:ok, config} <- Application.fetch_env(otp_app, resource),
-         {:ok, storage_config} <- Keyword.fetch(config, :storage),
-         {:ok, entity_configs} <- Keyword.fetch(storage_config, entity_type),
-         {:ok, attachment_config} <- Keyword.fetch(entity_configs, name),
-         {:ok, value} <- Keyword.fetch(attachment_config, key) do
-      {:ok, value}
-    else
-      _ -> :error
+    case attachment.service do
+      nil -> Spark.Dsl.Extension.fetch_opt(resource, [:storage], :service)
+      name -> {:ok, name}
     end
   end
 end

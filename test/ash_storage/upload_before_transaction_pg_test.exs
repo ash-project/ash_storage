@@ -65,6 +65,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       data_layer: :postgres,
+      services: [probe: {AshStorage.UploadBeforeTransactionPgTest.ProbeService, []}],
       host: AshStorage.UploadBeforeTransactionPgTest.ProbePost
   end
 
@@ -72,6 +73,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       data_layer: :postgres,
+      services: [failing_delete: {AshStorage.Test.FailingDeleteService, []}],
       host: AshStorage.UploadBeforeTransactionPgTest.UndeletablePost
   end
 
@@ -90,7 +92,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     end
 
     storage do
-      service({AshStorage.Test.FailingDeleteService, []})
+      service(:failing_delete)
       blob_resource(AshStorage.UploadBeforeTransactionPgTest.Undeletable.Blob)
       attachment_resource(AshStorage.UploadBeforeTransactionPgTest.Undeletable.Attachment)
 
@@ -132,7 +134,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     end
 
     storage do
-      service({AshStorage.UploadBeforeTransactionPgTest.ProbeService, []})
+      service(:probe)
       blob_resource(AshStorage.UploadBeforeTransactionPgTest.Probe.Blob)
       attachment_resource(AshStorage.UploadBeforeTransactionPgTest.Probe.Attachment)
 

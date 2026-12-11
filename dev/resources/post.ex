@@ -11,15 +11,7 @@ defmodule Demo.Post do
   end
 
   storage do
-    service(
-      {AshStorage.Service.S3,
-       bucket: "ash-storage-dev",
-       region: "us-east-1",
-       access_key_id_env: "ASH_STORAGE_DEV_S3_ACCESS_KEY_ID",
-       secret_access_key_env: "ASH_STORAGE_DEV_S3_SECRET_ACCESS_KEY",
-       endpoint_url: "http://localhost:19000",
-       presigned: true}
-    )
+    service(:s3)
 
     blob_resource(Demo.Blob)
     attachment_resource(Demo.Attachment)

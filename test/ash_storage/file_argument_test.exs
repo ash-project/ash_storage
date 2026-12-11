@@ -41,7 +41,7 @@ defmodule AshStorage.FileArgumentTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.FileArgumentTest.Storage.Attachment)
 

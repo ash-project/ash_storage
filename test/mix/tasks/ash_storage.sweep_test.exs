@@ -32,7 +32,7 @@ defmodule Mix.Tasks.AshStorage.SweepTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(Mix.Tasks.AshStorage.SweepTest.Storage.Blob)
       attachment_resource(Mix.Tasks.AshStorage.SweepTest.Storage.Attachment)
 

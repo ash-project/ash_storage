@@ -5,12 +5,13 @@ defmodule AshStorage.Service.Mirror do
 
   ## Configuration
 
-      storage do
-        service {AshStorage.Service.Mirror,
-          services: [
-            {AshStorage.Service.S3, bucket: "primary"},
-            {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
-          ]}
+      services do
+        service :primary,
+                {AshStorage.Service.Mirror,
+                 services: [
+                   {AshStorage.Service.S3, bucket: "primary"},
+                   {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
+                 ]}
       end
 
   The first child is the *primary*. All write operations fan out to every
@@ -43,8 +44,8 @@ defmodule AshStorage.Service.Mirror do
 
   ## Runtime-config requirement
 
-  Mirror is configured at runtime via the resource's `storage` DSL or app
-  config. The blob row stores `service_name: AshStorage.Service.Mirror` with an
+  Mirror is configured at runtime via the blob resource's `services` section
+  or app config. The blob row stores `service_name: AshStorage.Service.Mirror` with an
   empty `service_opts` map — the child services are *not* persisted. This
   means:
 
@@ -68,23 +69,24 @@ defmodule AshStorage.Service.Mirror do
 
   ## `:mirrors` sugar
 
-  As a shorthand, you can decorate any service tuple with a `:mirrors` option
-  and it will be expanded into a Mirror automatically:
+  As a shorthand, you can decorate any service definition with a `:mirrors`
+  option and it will be expanded into a Mirror automatically:
 
-      service {AshStorage.Service.S3, [bucket: "primary", mirrors: [
-        {AshStorage.Service.S3, bucket: "backup"}
-      ]]}
+      service :primary,
+              {AshStorage.Service.S3,
+               bucket: "primary", mirrors: [{AshStorage.Service.S3, bucket: "backup"}]}
 
   is equivalent to:
 
-      service {AshStorage.Service.Mirror, services: [
-        {AshStorage.Service.S3, bucket: "primary"},
-        {AshStorage.Service.S3, bucket: "backup"}
-      ]}
+      service :primary,
+              {AshStorage.Service.Mirror,
+               services: [
+                 {AshStorage.Service.S3, bucket: "primary"},
+                 {AshStorage.Service.S3, bucket: "backup"}
+               ]}
 
-  The expansion happens once at service-resolution time
-  (`AshStorage.Info.service_for_attachment/2`); the rest of the system sees a
-  plain Mirror tuple. An empty or absent `:mirrors` list is a no-op.
+  The expansion happens each time the service is resolved for an upload; the
+  rest of the system sees a plain Mirror definition. An empty or absent `:mirrors` list is a no-op.
   """
 
   require Logger

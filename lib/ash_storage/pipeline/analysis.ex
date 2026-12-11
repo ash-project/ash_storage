@@ -118,8 +118,8 @@ defmodule AshStorage.Pipeline.Analysis do
   defp fetch(%Source{} = source, _blob, _target, _scope), do: {:ok, source}
 
   defp fetch(:remote, blob, target, scope) do
-    with {:ok, data} <-
-           AshStorage.Checksum.download(blob, Target.blob_context(blob, scope, target)) do
+    with {:ok, {_service_mod, ctx}} <- AshStorage.Pipeline.Service.for_blob(blob, scope, target),
+         {:ok, data} <- AshStorage.Checksum.download(blob, ctx) do
       {:ok, Source.new(data)}
     end
   end

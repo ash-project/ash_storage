@@ -29,16 +29,12 @@ defmodule AshStorage.Calculations.Url do
        with %{blob: %{}} <- attachment,
             {:ok, resource} <- resolve_parent_resource(attachment, parent_resources, hosts),
             {:ok, attachment_def} <- attachment_def(resource, attachment.name),
-            {:ok, {service_mod, service_opts}} <-
-              AshStorage.Info.service_for_attachment(resource, attachment_def) do
-         ctx =
-           AshStorage.Service.Context.new(service_opts,
-             resource: resource,
-             attachment: attachment_def,
-             actor: Map.get(context, :actor),
-             tenant: Map.get(context, :tenant)
-           )
-
+            {:ok, target} <- AshStorage.Pipeline.resolve(resource, attachment_def.name),
+            {:ok, {service_mod, ctx}} <-
+              AshStorage.Pipeline.Service.for_target(
+                target,
+                AshStorage.Pipeline.Scope.from_calculation(context)
+              ) do
          blob = attachment.blob
 
          url_ctx =

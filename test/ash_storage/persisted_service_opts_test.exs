@@ -9,11 +9,11 @@ defmodule AshStorage.PersistedServiceOptsTest do
   @root Path.join(System.tmp_dir!(), "ash_storage_persisted_service_opts")
 
   setup do
-    Application.put_env(:ash_storage, ConfigurablePost,
-      storage: [service: {AshStorage.Service.Disk, root: @root, base_url: "/files"}]
+    Application.put_env(:ash_storage, AshStorage.Test.Blob,
+      services: [configurable: {AshStorage.Service.Disk, root: @root, base_url: "/files"}]
     )
 
-    on_exit(fn -> Application.delete_env(:ash_storage, ConfigurablePost) end)
+    on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
   end
 
   # Under interactive code loading a module is loaded on its first call. The

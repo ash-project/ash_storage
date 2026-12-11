@@ -37,7 +37,7 @@ defmodule AshStorage.SweepTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(AshStorage.SweepTest.Main.Blob)
         attachment_resource(Module.concat(storage, Attachment))
 

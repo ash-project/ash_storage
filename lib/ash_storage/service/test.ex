@@ -7,10 +7,10 @@ defmodule AshStorage.Service.Test do
 
   ## Usage
 
-  In your test config:
+  In your test config, define the services of your blob resource as it:
 
-      config :my_app, MyApp.MyResource,
-        storage: [service: {AshStorage.Service.Test, []}]
+      config :my_app, MyApp.Storage.Blob,
+        services: [primary: {AshStorage.Service.Test, []}]
 
   In your test helper or setup:
 

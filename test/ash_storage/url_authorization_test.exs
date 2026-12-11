@@ -24,6 +24,10 @@ defmodule AshStorage.UrlAuthorizationTest do
     blob do
     end
 
+    services do
+      service :test, {AshStorage.Service.Test, []}
+    end
+
     policies do
       bypass AshStorage.Checks.AshStorageInteraction do
         authorize_if always()
@@ -85,7 +89,7 @@ defmodule AshStorage.UrlAuthorizationTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.UrlAuthorizationTest.Blob)
       attachment_resource(AshStorage.UrlAuthorizationTest.Attachment)
 
@@ -163,7 +167,7 @@ defmodule AshStorage.UrlAuthorizationTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.UrlAuthorizationTest.AdminAttachment)
       has_one_attached(:doc)

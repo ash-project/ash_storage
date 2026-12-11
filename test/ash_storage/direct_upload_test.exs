@@ -68,7 +68,7 @@ defmodule AshStorage.DirectUploadTest do
     end
 
     storage do
-      service({AshStorage.DirectUploadTest.CountingService, []})
+      service(:counting)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.DirectUploadTest.Storage.Attachment)
 
@@ -113,7 +113,7 @@ defmodule AshStorage.DirectUploadTest do
     end
 
     storage do
-      service({AshStorage.DirectUploadTest.FormService, []})
+      service(:form)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.DirectUploadTest.Storage.Attachment)
 
@@ -658,7 +658,7 @@ defmodule AshStorage.DirectUploadTest do
           end
 
           storage do
-            service({AshStorage.Service.Test, []})
+            service(:test)
             blob_resource(AshStorage.DirectUploadTest.NoSecret.Blob)
             attachment_resource(AshStorage.DirectUploadTest.NoSecret.Attachment)
             has_one_attached(:cover)

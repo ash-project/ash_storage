@@ -36,7 +36,7 @@ defmodule AshStorage.DependentPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.DependentPgTest.Sync.Blob)
       attachment_resource(AshStorage.DependentPgTest.Sync.Attachment)
 
@@ -76,7 +76,7 @@ defmodule AshStorage.DependentPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.PgBlob)
       attachment_resource(AshStorage.DependentPgTest.Kept.Attachment)
 
@@ -140,7 +140,7 @@ defmodule AshStorage.DependentPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.DependentPgTest.Sync.Blob)
       attachment_resource(AshStorage.DependentPgTest.LockedAttachment)
 
@@ -317,6 +317,10 @@ defmodule AshStorage.DependentPgTest do
     blob do
     end
 
+    services do
+      service :test, {AshStorage.Service.Test, []}
+    end
+
     oban do
       triggers do
         trigger :sweep_huge do
@@ -365,7 +369,7 @@ defmodule AshStorage.DependentPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.DependentPgTest.Swept)
       attachment_resource(AshStorage.DependentPgTest.SweptStorage.Attachment)
 
@@ -397,6 +401,10 @@ defmodule AshStorage.DependentPgTest do
     end
 
     blob do
+    end
+
+    services do
+      service :test, {AshStorage.Service.Test, []}
     end
 
     oban do
@@ -438,7 +446,7 @@ defmodule AshStorage.DependentPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.DependentPgTest.Renamed)
       attachment_resource(AshStorage.DependentPgTest.RenamedStorage.Attachment)
 
@@ -564,7 +572,7 @@ defmodule AshStorage.DependentPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.DependentPgTest.AnalyzersOnly.Blob)
       attachment_resource(AshStorage.DependentPgTest.AnalyzersOnly.Attachment)
 

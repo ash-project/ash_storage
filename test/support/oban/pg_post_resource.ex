@@ -40,7 +40,7 @@ defmodule AshStorage.Test.PgPostResource do
 
       storage do
         # the test service, which refuses to upload the content "REFUSE"
-        service({AshStorage.Test.RefusingUploadService, []})
+        service(:refusing)
         blob_resource(unquote(blob))
         attachment_resource(unquote(attachment))
 

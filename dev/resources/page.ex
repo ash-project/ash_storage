@@ -11,12 +11,7 @@ defmodule Demo.Page do
   end
 
   storage do
-    service(
-      {AshStorage.Service.Disk,
-       root: "tmp/dev_storage",
-       base_url: "/disk_files",
-       secret: "dev-secret-key-for-signed-urls!!"}
-    )
+    service(:disk)
 
     blob_resource(Demo.Blob)
     attachment_resource(Demo.Attachment)

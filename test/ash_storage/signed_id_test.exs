@@ -21,7 +21,7 @@ defmodule AshStorage.SignedIdTest.Host do
         end
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(unquote(Module.concat(module, Blob)))
           attachment_resource(unquote(Module.concat(module, Attachment)))
           has_one_attached(:cover)
@@ -73,7 +73,7 @@ defmodule AshStorage.SignedIdTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SignedIdTest.OtherPost.Storage.Attachment)
       has_one_attached(:cover_image)
