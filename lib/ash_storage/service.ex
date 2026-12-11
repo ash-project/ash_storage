@@ -55,11 +55,16 @@ defmodule AshStorage.Service do
     option is never passed, and `AshStorage.Operations.stream_download/2`
     with `:range` returns
     `{:error, %AshStorage.Error.Unsupported{capability: :range}}`.
+  - `:serve_by_key` - a file can be served from its key alone, with no
+    blob row and no state: `AshStorage.Plug.Proxy` and
+    `AshStorage.Plug.Redirect` serve from the service. Without it they
+    raise `ArgumentError` on each request: such a mount cannot work. A
+    service that needs a blob's state to read its files does not grant it.
   - `:url` - `c:url/3` may be called: the URL calculations and
     `AshStorage.Plug.Redirect` hand out the service's URLs. Without it a
     URL calculation fails with
-    `%AshStorage.Error.Unsupported{capability: :url}`, and the plug answers
-    `502`.
+    `%AshStorage.Error.Unsupported{capability: :url}`, and the plug raises
+    `ArgumentError`.
   - `:url_disposition` - the response to the service's URL carries the
     disposition, filename and content type of the
     `AshStorage.Service.UrlOptions` it was made with. Without it
@@ -125,7 +130,12 @@ defmodule AshStorage.Service do
           content_type: String.t() | nil
         }
   @type capability ::
-          :direct_upload | :logical_checksum | :range | :url | :url_disposition
+          :direct_upload
+          | :logical_checksum
+          | :range
+          | :serve_by_key
+          | :url
+          | :url_disposition
 
   @typedoc """
   An option of `c:stream/3`. `:range` is `{first, last}` in bytes, both
@@ -133,7 +143,14 @@ defmodule AshStorage.Service do
   """
   @type stream_option :: {:range, {non_neg_integer(), non_neg_integer() | nil}}
 
-  @capabilities [:direct_upload, :logical_checksum, :range, :url, :url_disposition]
+  @capabilities [
+    :direct_upload,
+    :logical_checksum,
+    :range,
+    :serve_by_key,
+    :url,
+    :url_disposition
+  ]
 
   @doc false
   defmacro __using__(_opts) do

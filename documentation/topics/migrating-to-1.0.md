@@ -2481,9 +2481,10 @@ the service options. When it has to force a download and the service does
 not grant `:url_disposition`, it answers `403` and logs a warning, since the
 file could otherwise render at the storage origin; S3 and Azure URLs without
 `presigned: true` and Disk URLs without a `:secret` are refused this way.
-A type allowed by `:inline` is still redirected over any service. A
-service that does not grant `:url`, or returns an error, gives `502` with
-the error logged (#91); `AshStorage.Error.NotFound` gives `404`. The plug
+A type allowed by `:inline` is still redirected over any service. An
+error from the service gives `502` with the error logged (#91);
+`AshStorage.Error.NotFound` gives `404`; a service that does not grant
+`:url` raises (see "The key-only plugs and `:serve_by_key`"). The plug
 does not ask whether the key exists before it redirects: the storage
 origin answers `404` for a missing key, and a check would cost a request
 to the service per redirect.
@@ -2505,6 +2506,47 @@ config :my_app, MyApp.Storage.Blob,
 config :my_app, MyApp.Storage.Blob,
   services: [s3: {AshStorage.Service.S3, bucket: "uploads", presigned: true}]
 ```
+
+## The key-only plugs and `:serve_by_key`
+
+What changed: `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` serve
+only from a service that grants the new `:serve_by_key` capability: a file
+can be read from its key alone, with no blob row and no state. The bundled
+services grant it, and a Mirror when every child does. `Plug.Redirect`
+also needs `:url`. A mount on a service without them raises
+`ArgumentError` on each request, where `Plug.Redirect` answered `502`. A
+definition with `:tenant_opts` is refused too, since a request has a key
+and no tenant.
+
+The plugs can now be mounted on a service the blob resource declares, by
+name, with `blob_resource:`. The name is resolved on each request, so a
+definition in runtime configuration is seen.
+
+Who this affects: custom services mounted under either plug, and
+applications that want the plugs to follow the blob resource's
+configuration.
+
+What to do: grant `:serve_by_key` in a custom service that reads a file
+from its key alone, and mount by name where the service is declared:
+
+```elixir
+# before
+forward "/storage", AshStorage.Plug.Proxy,
+  service: {AshStorage.Service.S3, bucket: "uploads"}
+
+# after: the same tuple still works, or the declared service
+forward "/storage", AshStorage.Plug.Proxy,
+  blob_resource: MyApp.Storage.Blob,
+  service: :primary
+```
+
+```elixir
+# in a custom service
+@impl true
+def capabilities(_ctx), do: [:logical_checksum, :serve_by_key, :url]
+```
+
+See [Serving files](serving.md#the-plugs).
 
 ## Custom services
 

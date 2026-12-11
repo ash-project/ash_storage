@@ -90,8 +90,8 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum` and `:url`. Not `:range` yet:
-    `stream/3` reads the whole blob.
+    `:direct_upload`, `:logical_checksum`, `:serve_by_key` and `:url`. Not
+    `:range` yet: `stream/3` reads the whole blob.
 
     `:url_disposition` with `presigned: true` and no configured SAS token,
     so that the service signs each URL: the disposition, the filename and
@@ -113,8 +113,8 @@ if Code.ensure_loaded?(Req) do
     @impl true
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       if Keyword.get(opts, :presigned, false) and resolve_sas_token(opts) == :error,
-        do: [:direct_upload, :logical_checksum, :url, :url_disposition],
-        else: [:direct_upload, :logical_checksum, :url]
+        do: [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :serve_by_key, :url]
     end
 
     @impl true

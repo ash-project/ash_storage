@@ -42,8 +42,8 @@ if Code.ensure_loaded?(ReqS3) do
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum` and `:url`. Not `:range` yet:
-    `stream/3` reads the whole object.
+    `:direct_upload`, `:logical_checksum`, `:serve_by_key` and `:url`. Not
+    `:range` yet: `stream/3` reads the whole object.
 
     With `presigned: true`, `url/3` returns a presigned `GET` URL, valid
     for `:expires_in` seconds, and the service grants `:url_disposition`:
@@ -71,8 +71,8 @@ if Code.ensure_loaded?(ReqS3) do
     @impl true
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       if Keyword.get(opts, :presigned, false),
-        do: [:direct_upload, :logical_checksum, :url, :url_disposition],
-        else: [:direct_upload, :logical_checksum, :url]
+        do: [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :serve_by_key, :url]
     end
 
     @impl true

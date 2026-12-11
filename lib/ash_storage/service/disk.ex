@@ -71,7 +71,8 @@ defmodule AshStorage.Service.Disk do
 
   ## Capabilities
 
-  `:logical_checksum` and `:range`. Disk takes no direct uploads: no plug receives
+  `:logical_checksum`, `:range` and `:serve_by_key`. Disk takes no direct
+  uploads: no plug receives
   them, so `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
 
@@ -98,7 +99,7 @@ defmodule AshStorage.Service.Disk do
         true -> [:url, :url_disposition]
       end
 
-    [:logical_checksum, :range] ++ url
+    [:logical_checksum, :range, :serve_by_key] ++ url
   end
 
   @impl true

@@ -355,8 +355,8 @@ defmodule AshStorage.Service.MirrorTest do
              Mirror.url("photo.jpg", ctx(:erroring_mirror), %AshStorage.Service.UrlOptions{})
   end
 
-  test "grants :logical_checksum and :range when every child does, the primary's URL grants, and no direct upload" do
-    assert [:logical_checksum, :range, :url, :url_disposition] ==
+  test "grants :logical_checksum, :range and :serve_by_key when every child does, the primary's URL grants, and no direct upload" do
+    assert [:logical_checksum, :range, :serve_by_key, :url, :url_disposition] ==
              Mirror.capabilities(ctx(:mirror))
 
     refute function_exported?(Mirror, :direct_upload, 2)

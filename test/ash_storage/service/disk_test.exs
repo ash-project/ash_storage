@@ -389,12 +389,13 @@ defmodule AshStorage.Service.DiskTest do
     end
 
     test "grants :url with a :base_url, and :url_disposition with a :secret too", %{root: root} do
-      assert [:logical_checksum, :range] == Disk.capabilities(Context.new(root: root))
+      assert [:logical_checksum, :range, :serve_by_key] ==
+               Disk.capabilities(Context.new(root: root))
 
-      assert [:logical_checksum, :range, :url] ==
+      assert [:logical_checksum, :range, :serve_by_key, :url] ==
                Disk.capabilities(Context.new(root: root, base_url: "/s"))
 
-      assert [:logical_checksum, :range, :url, :url_disposition] ==
+      assert [:logical_checksum, :range, :serve_by_key, :url, :url_disposition] ==
                Disk.capabilities(Context.new(root: root, base_url: "/s", secret: @secret))
     end
 

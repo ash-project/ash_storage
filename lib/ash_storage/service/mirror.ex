@@ -37,8 +37,9 @@ defmodule AshStorage.Service.Mirror do
   | `stream/3`, `head/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
   | `url/3` | The primary's; an error when the primary does not grant `:url`. |
 
-  A Mirror grants `:logical_checksum` and `:range` each when every child
-  grants it, since a read can fall through to any of them, and `:url` and
+  A Mirror grants `:logical_checksum`, `:range` and `:serve_by_key` each
+  when every child grants it, since a read can fall through to any of
+  them, and `:url` and
   `:url_disposition` each when the primary grants it, since its URLs are the
   primary's. It grants no other capability, so it takes no direct uploads:
   `AshStorage.Operations.prepare_direct_upload/3` returns
@@ -158,11 +159,11 @@ defmodule AshStorage.Service.Mirror do
   end
 
   # A checksum of the bytes holds for the Mirror only if every child gives
-  # back what it was given, and a range only if every child can read one: a
-  # read can fall through to any. A URL is the primary's. A child that is a
-  # Mirror, which is refused, grants nothing here, so that a Mirror naming itself is not
-  # asked again; nor do children not given as names, which `problems/4`
-  # reports.
+  # back what it was given, and a range, or a read by key alone, only if
+  # every child can do it: a read can fall through to any. A URL is the
+  # primary's. A child that is a Mirror, which is refused, grants nothing
+  # here, so that a Mirror naming itself is not asked again; nor do children
+  # not given as names, which `problems/4` reports.
   @impl true
   def capabilities(%Context{service_opts: opts} = ctx) do
     with true <- names?(opts),
@@ -170,7 +171,7 @@ defmodule AshStorage.Service.Mirror do
       [{primary, primary_ctx} | _] = children
 
       every_child =
-        Enum.filter([:logical_checksum, :range], fn capability ->
+        Enum.filter([:logical_checksum, :range, :serve_by_key], fn capability ->
           Enum.all?(children, fn {module, child_ctx} ->
             AshStorage.Pipeline.Service.granted?(module, child_ctx, capability)
           end)

@@ -159,6 +159,18 @@ defmodule AshStorage.Services do
     end
   end
 
+  @doc false
+  # The definition of `name` as declared or configured, with `:tenant_opts`
+  # still in its options, and the name as an atom
+  @spec definition(Ash.Resource.t(), name() | String.t()) ::
+          {:ok, name(), definition()} | {:error, UnknownService.t() | Invalid.t()}
+  def definition(blob_resource, name) do
+    with {:ok, declared} <- declared(blob_resource, name),
+         {:ok, definition} <- defined(blob_resource, declared) do
+      {:ok, declared.name, definition}
+    end
+  end
+
   defp defined(blob_resource, declared) do
     case configured(blob_resource, declared.name) do
       {:ok, definition} ->

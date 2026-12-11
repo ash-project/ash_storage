@@ -14,11 +14,12 @@ defmodule AshStorage.Plug.RedirectTest do
   defmodule CapturingService do
     @moduledoc false
     # Reports the URL options `url/3` receives to the test process. Grants
-    # :url_disposition unless `grants: [:url]` says otherwise.
+    # :serve_by_key, :url and :url_disposition unless `grants:` says otherwise.
     use AshStorage.Test.StubService
 
     @impl true
-    def capabilities(ctx), do: Keyword.get(ctx.service_opts, :grants, [:url, :url_disposition])
+    def capabilities(ctx),
+      do: Keyword.get(ctx.service_opts, :grants, [:serve_by_key, :url, :url_disposition])
 
     @impl true
     def url(key, ctx, options) do
@@ -136,18 +137,24 @@ defmodule AshStorage.Plug.RedirectTest do
       assert log =~ "missing_credentials"
     end
 
-    test "answers 502 for a service that does not grant :url" do
-      service = {CapturingService, test_pid: self(), grants: []}
+    test "raises for a service that does not grant :url or :serve_by_key" do
+      for {grants, missing} <- [
+            {[:serve_by_key], ":url"},
+            {[:url, :url_disposition], ":serve_by_key"},
+            {[], ":serve_by_key or :url"}
+          ] do
+        service = {CapturingService, test_pid: self(), grants: grants}
 
-      ExUnit.CaptureLog.capture_log(fn ->
-        assert call("/photo.png", service: service, inline: :images).status == 502
-      end)
+        assert_raise ArgumentError, ~r/CapturingService does not grant #{missing}, so/, fn ->
+          call("/photo.png", service: service, inline: :images)
+        end
+      end
 
       refute_received {:url_called, _, _}
     end
 
     test "refuses a forced download with 403 and a warning when the service cannot carry it" do
-      service = {CapturingService, test_pid: self(), grants: [:url]}
+      service = {CapturingService, test_pid: self(), grants: [:serve_by_key, :url]}
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->

@@ -20,6 +20,12 @@ defmodule AshStorage.Plug.Redirect do
       forward "/storage", AshStorage.Plug.Redirect,
         service: {AshStorage.Service.S3, bucket: "my-bucket", region: "us-east-1"}
 
+  Or on a service the blob resource declares:
+
+      forward "/storage", AshStorage.Plug.Redirect,
+        blob_resource: MyApp.Storage.Blob,
+        service: :primary
+
   With signed URL verification (matches `AshStorage.Plug.Proxy`):
 
       forward "/storage", AshStorage.Plug.Redirect,
@@ -28,7 +34,16 @@ defmodule AshStorage.Plug.Redirect do
 
   ## Options
 
-  - `:service` - (required) the `{module, opts}` tuple for the storage service.
+  - `:service` - (required) the storage service: a `{module, opts}` tuple, or
+    the name of a service that `:blob_resource` declares, resolved on each
+    request, so a definition from runtime configuration is seen. The service
+    must grant `:serve_by_key` and `:url`, and its definition must not have
+    `:tenant_opts`: a request has a key and no tenant. A mount that breaks
+    one of these raises `ArgumentError`, in `init/1` where its options show
+    it, else on each request.
+  - `:blob_resource` - the blob resource that declares the service `:service`
+    names. A tuple can be given with it, for a service, such as
+    `AshStorage.Service.Mirror`, that names other services.
   - `:secret` - the secret for verifying signed URLs: a binary, a list of
     binaries (for rotation), or a zero-arity function or `{module, function, args}`
     that returns one. When set, a request without a valid `token` parameter for
@@ -63,8 +78,7 @@ defmodule AshStorage.Plug.Redirect do
   the browser. An `:inline` decision is redirected either way.
 
   The service's answer: a URL is redirected to; `AshStorage.Error.NotFound`
-  is `404`; any other error, a service that does not grant `:url` included,
-  is `502`, with the error logged.
+  is `404`; any other error is `502`, with the error logged.
 
   On a signed mount the token decides whether a download is forced and gives
   the filename; the `disposition` and `filename` query parameters are ignored.
@@ -94,19 +108,17 @@ defmodule AshStorage.Plug.Redirect do
 
   require Logger
 
+  alias AshStorage.Plug.KeyService
   alias AshStorage.Plug.ResponseMetadata
   alias AshStorage.Plug.SignedRequest
 
   @impl true
   def init(opts) do
-    {service_mod, service_opts} = Keyword.fetch!(opts, :service)
-
     opts
     |> ResponseMetadata.init()
     |> Map.merge(SignedRequest.init(opts))
     |> Map.merge(%{
-      service_mod: service_mod,
-      service_opts: service_opts,
+      mount: KeyService.init(__MODULE__, opts),
       status: Keyword.get(opts, :status, 302)
     })
   end
@@ -121,6 +133,8 @@ defmodule AshStorage.Plug.Redirect do
   end
 
   defp serve(conn, opts) do
+    {module, ctx} = KeyService.resolve!(__MODULE__, opts.mount, [:serve_by_key, :url])
+    opts = Map.merge(opts, %{service_mod: module, ctx: ctx})
     key = conn.path_info |> Enum.join("/")
 
     if match?({:error, _}, AshStorage.Key.validate_lookup(key)) do
@@ -128,8 +142,7 @@ defmodule AshStorage.Plug.Redirect do
     else
       case SignedRequest.verify(conn, key, opts) do
         {:ok, access} ->
-          ctx = AshStorage.Service.Context.new(opts.service_opts)
-          redirect(conn, key, ctx, url_options(conn, access, key, opts), opts)
+          redirect(conn, key, opts.ctx, url_options(conn, access, key, opts), opts)
 
         {:error, _reason} ->
           conn |> Plug.Conn.send_resp(403, "Forbidden") |> Plug.Conn.halt()

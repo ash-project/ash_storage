@@ -9,6 +9,24 @@ response headers they send and how to choose what may render in the browser.
 - `AshStorage.Plug.Proxy` downloads a file from any service and sends it through your application.
 - `AshStorage.Plug.Redirect` redirects to the service's own URL for the file.
 
+`Plug.Proxy` and `Plug.Redirect` are mounted on a `{module, options}`
+tuple, or on a service the blob resource declares, by name:
+
+```elixir
+forward "/storage", AshStorage.Plug.Proxy,
+  blob_resource: MyApp.Storage.Blob,
+  service: :primary
+```
+
+A name is resolved on each request, so a definition in runtime
+configuration is seen. The service must grant `:serve_by_key`, which says
+that a file can be read from its key alone; the bundled services grant it,
+and a Mirror when every child does; a service that needs a blob's state to
+read a file does not. `Plug.Redirect` also needs `:url`. A definition with
+`:tenant_opts` is refused, since a request has a key and no tenant. A
+mount that breaks one of these raises `ArgumentError`, in `init/1` where
+its options show it, else on each request.
+
 They serve by storage key and do not look up the blob. The blob's recorded 
 `content_type` and `filename` are used only where they reach the plug in the 
 request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
@@ -231,8 +249,8 @@ domain in front of it) must then not be one your application trusts.
 
 The plug does not ask the service whether the key exists: the storage
 origin answers `404` for a missing key. A service that returns
-`AshStorage.Error.NotFound` gives `404`; one that does not grant `:url`, or
-returns another error, gives `502`, and the error is logged.
+`AshStorage.Error.NotFound` gives `404`; any other error gives `502`, and
+the error is logged.
 
 ## Serve user content from a separate origin
 
