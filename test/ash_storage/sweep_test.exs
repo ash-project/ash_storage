@@ -5,7 +5,9 @@ defmodule AshStorage.SweepTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureLog
-  import AshStorage.Test.Helpers, only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3]
+
+  import AshStorage.Test.Helpers,
+    only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3, source: 1]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Context
@@ -93,7 +95,7 @@ defmodule AshStorage.SweepTest do
   # A blob with its file and no attachment row
   defp seeded!(attrs \\ %{}) do
     key = AshStorage.generate_key()
-    :ok = Store.upload(key, "x", Context.new([]))
+    {:ok, _} = Store.upload(key, source("x"), Context.new([]))
 
     Ash.Seed.seed!(
       @blob,

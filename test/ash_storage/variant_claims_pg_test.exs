@@ -17,6 +17,8 @@ defmodule AshStorage.VariantClaimsPgTest do
   # calling process says so. It fails on the content "FAIL", with a reason of
   # 600 characters on "LONG", and when the calling process says so; it
   # writes the calling process's `:transform_output` instead, when it has one.
+  # An output of "NONAME" gets a `nil` filename, which the variant's row does
+  # not take.
   defmodule HeldVariant do
     @moduledoc false
     @behaviour AshStorage.Variant
@@ -45,8 +47,12 @@ defmodule AshStorage.VariantClaimsPgTest do
           {:error, String.duplicate("e", 600)}
 
         {_, content} ->
-          File.write!(dest, Process.get(:transform_output) || String.upcase(content))
-          {:ok, %{content_type: "text/plain"}}
+          output = Process.get(:transform_output) || String.upcase(content)
+          File.write!(dest, output)
+
+          if output == "NONAME",
+            do: {:ok, %{content_type: "text/plain", filename: nil}},
+            else: {:ok, %{content_type: "text/plain"}}
       end
     end
   end

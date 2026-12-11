@@ -6,6 +6,8 @@ defmodule AshStorage.Test.UppercaseVariant do
   def accept?("text/" <> _), do: true
   def accept?(_), do: false
 
+  # An output of "NONAME" gets a `nil` filename, which a variant's row does
+  # not take
   @impl true
   def transform(source_path, dest_path, opts) do
     content = File.read!(source_path)
@@ -15,7 +17,10 @@ defmodule AshStorage.Test.UppercaseVariant do
     transformed = transformed <> suffix
 
     File.write!(dest_path, transformed)
-    {:ok, %{content_type: "text/plain"}}
+
+    if transformed == "NONAME",
+      do: {:ok, %{content_type: "text/plain", filename: nil}},
+      else: {:ok, %{content_type: "text/plain"}}
   end
 end
 

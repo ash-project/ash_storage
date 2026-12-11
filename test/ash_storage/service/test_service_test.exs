@@ -1,6 +1,8 @@
 defmodule AshStorage.Service.TestServiceTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Service.Context
   alias AshStorage.Service.Test, as: TestService
 
@@ -16,12 +18,12 @@ defmodule AshStorage.Service.TestServiceTest do
 
   describe "upload/3 and download/2" do
     test "stores and retrieves binary data", %{ctx: ctx} do
-      assert :ok = TestService.upload("file.txt", "hello", ctx)
+      assert {:ok, %{}} = TestService.upload("file.txt", source("hello"), ctx)
       assert {:ok, "hello"} = TestService.download("file.txt", ctx)
     end
 
     test "stores and retrieves iolist data", %{ctx: ctx} do
-      assert :ok = TestService.upload("file.txt", ["hello", " ", "world"], ctx)
+      assert {:ok, %{}} = TestService.upload("file.txt", source(["hello", " ", "world"]), ctx)
       assert {:ok, "hello world"} = TestService.download("file.txt", ctx)
     end
 
@@ -31,15 +33,15 @@ defmodule AshStorage.Service.TestServiceTest do
     end
 
     test "overwrites existing key", %{ctx: ctx} do
-      TestService.upload("key", "first", ctx)
-      TestService.upload("key", "second", ctx)
+      TestService.upload("key", source("first"), ctx)
+      TestService.upload("key", source("second"), ctx)
       assert {:ok, "second"} = TestService.download("key", ctx)
     end
   end
 
   describe "delete/2" do
     test "removes a stored file", %{ctx: ctx} do
-      TestService.upload("file.txt", "data", ctx)
+      TestService.upload("file.txt", source("data"), ctx)
       assert :ok = TestService.delete("file.txt", ctx)
       assert {:error, %AshStorage.Error.NotFound{}} = TestService.download("file.txt", ctx)
     end
@@ -52,9 +54,9 @@ defmodule AshStorage.Service.TestServiceTest do
   describe "list_keys/1" do
     test "returns all stored keys" do
       opts = [name: @table]
-      TestService.upload("a.txt", "1", Context.new(opts))
-      TestService.upload("b.txt", "2", Context.new(opts))
-      TestService.upload("c.txt", "3", Context.new(opts))
+      TestService.upload("a.txt", source("1"), Context.new(opts))
+      TestService.upload("b.txt", source("2"), Context.new(opts))
+      TestService.upload("c.txt", source("3"), Context.new(opts))
 
       keys = TestService.list_keys(opts)
       assert Enum.sort(keys) == ["a.txt", "b.txt", "c.txt"]
@@ -67,8 +69,8 @@ defmodule AshStorage.Service.TestServiceTest do
 
   describe "reset!/1" do
     test "clears all stored files", %{ctx: ctx} do
-      TestService.upload("a.txt", "1", ctx)
-      TestService.upload("b.txt", "2", ctx)
+      TestService.upload("a.txt", source("1"), ctx)
+      TestService.upload("b.txt", source("2"), ctx)
       TestService.reset!(name: @table)
 
       assert TestService.list_keys(name: @table) == []
@@ -103,7 +105,7 @@ defmodule AshStorage.Service.TestServiceTest do
   describe "round-trip" do
     test "binary data survives round-trip", %{ctx: ctx} do
       content = :crypto.strong_rand_bytes(1024)
-      assert :ok = TestService.upload("random", content, ctx)
+      assert {:ok, %{}} = TestService.upload("random", source(content), ctx)
       assert {:ok, ^content} = TestService.download("random", ctx)
     end
   end
@@ -114,7 +116,7 @@ defmodule AshStorage.Service.TestServiceTest do
       ctx = Context.new(name: table)
 
       # Don't call start — should auto-create
-      assert :ok = TestService.upload("key", "data", ctx)
+      assert {:ok, %{}} = TestService.upload("key", source("data"), ctx)
       assert {:ok, "data"} = TestService.download("key", ctx)
 
       :ets.delete(table)
@@ -123,12 +125,12 @@ defmodule AshStorage.Service.TestServiceTest do
 
   describe "convenience helpers" do
     test "exists?/2 works with keyword opts", %{ctx: ctx} do
-      TestService.upload("file.txt", "data", ctx)
+      TestService.upload("file.txt", source("data"), ctx)
       assert TestService.exists?("file.txt", name: @table)
     end
 
     test "download/2 works with keyword opts", %{ctx: ctx} do
-      TestService.upload("file.txt", "data", ctx)
+      TestService.upload("file.txt", source("data"), ctx)
       assert {:ok, "data"} = TestService.download("file.txt", name: @table)
     end
   end

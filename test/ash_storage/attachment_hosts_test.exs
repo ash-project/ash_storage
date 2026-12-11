@@ -4,6 +4,8 @@ defmodule AshStorage.AttachmentHostsTest do
   # record type a host had before 1.0.
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   require Ash.Query
 
   alias AshStorage.Operations
@@ -167,7 +169,12 @@ defmodule AshStorage.AttachmentHostsTest do
       {:ok, upload} = Operations.prepare_direct_upload(LegacyPost, :cover, filename: "old.txt")
       blob = AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)
 
-      :ok = AshStorage.Service.Test.upload(blob.key, "old", AshStorage.Service.Context.new([]))
+      {:ok, _} =
+        AshStorage.Service.Test.upload(
+          blob.key,
+          source("old"),
+          AshStorage.Service.Context.new([])
+        )
 
       # a row as 0.x wrote it
       Ash.Seed.seed!(__MODULE__.Legacy.Attachment, %{

@@ -25,7 +25,7 @@ defmodule AshStorage.Service.CapabilitiesTest do
 
   defmodule NoCapabilities do
     @moduledoc false
-    def upload(_key, _data, _ctx), do: :ok
+    def upload(_key, _source, _ctx), do: {:ok, %{}}
   end
 
   defmodule NoHead do

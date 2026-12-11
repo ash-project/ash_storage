@@ -53,14 +53,13 @@ defmodule AshStorage.Test.Blob do
     service :multipart_etag, {AshStorage.Test.MultipartEtagService, []}
     service :actor_required, {AshStorage.Test.ActorRequiredService, []}
     service :checksum_verifying, {AshStorage.Test.ChecksumVerifyingService, []}
-    service :extra_attrs, {AshStorage.Test.ExtraAttrsService, []}
+    service :stateful, {AshStorage.Test.StatefulService, []}
+    service :stateful_mirror, {AshStorage.Service.Mirror, primary: :test, mirrors: [:stateful]}
 
     # services that tests define
     service :purging, {AshStorage.AttributeVisibilityTest.PurgingService, []}
     service :counting, {AshStorage.DirectUploadTest.CountingService, []}
     service :form, {AshStorage.DirectUploadTest.FormService, []}
-    service :reporting_bare, {AshStorage.ChecksumTest.ReportingService, report: :bare}
-    service :reporting_unknown, {AshStorage.ChecksumTest.ReportingService, report: :unknown}
   end
 
   attributes do

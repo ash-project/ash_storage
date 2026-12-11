@@ -97,11 +97,18 @@ defmodule AshStorage.Pipeline do
       |> Context.put_expected_md5(AshStorage.Checksum.md5(source.checksum))
       |> Context.put_blob_metadata(content_type: source.content_type, filename: source.filename)
 
-    case normalize_upload(service_mod.upload(blob.key, source.data, ctx)) do
-      {:ok, extra_attrs} ->
-        case Rows.store_blob(blob, extra_attrs, service_mod, Scope.to_opts(scope)) do
-          {:ok, blob} -> {:ok, blob, :stored}
-          {:error, reason} -> {:error, reason, blob}
+    service_source = Source.to_service(source)
+
+    case AshStorage.Pipeline.Service.upload(service_mod, blob.key, service_source, ctx) do
+      {:ok, service_state} ->
+        case Rows.store_blob(blob, service_state, Scope.to_opts(scope)) do
+          {:ok, blob} ->
+            {:ok, blob, :stored}
+
+          # the caller deletes the file with the state the service keeps for it
+          {:error, reason} ->
+            ash_storage = AshStorage.Pipeline.State.put_service(blob.ash_storage, service_state)
+            {:error, reason, %{blob | ash_storage: ash_storage}}
         end
 
       {:error, reason} ->
@@ -271,10 +278,6 @@ defmodule AshStorage.Pipeline do
   end
 
   defp service_md5(_), do: nil
-
-  defp normalize_upload(:ok), do: {:ok, %{}}
-  defp normalize_upload({:ok, attrs}) when is_map(attrs), do: {:ok, attrs}
-  defp normalize_upload({:error, _} = error), do: error
 
   @doc """
   Links `blob` to `record`. A row that already links them is kept, and

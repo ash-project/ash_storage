@@ -17,7 +17,7 @@ defmodule AshStorage.Test.PolymorphicAttachment do
     host "multipart_etag_post", AshStorage.Test.MultipartEtagPost
     host "actor_required_post", AshStorage.Test.ActorRequiredPost
     host "checksum_verifying_post", AshStorage.Test.ChecksumVerifyingPost
-    host "extra_attrs_post", AshStorage.Test.ExtraAttrsPost
+    host "stateful_post", AshStorage.Test.StatefulPost
   end
 
   attributes do

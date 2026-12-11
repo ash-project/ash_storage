@@ -11,7 +11,7 @@ defmodule AshStorage.Test.DelegatingService do
       def capabilities(ctx), do: AshStorage.Service.Test.capabilities(ctx)
 
       @impl true
-      def upload(key, data, ctx), do: AshStorage.Service.Test.upload(key, data, ctx)
+      def upload(key, source, ctx), do: AshStorage.Service.Test.upload(key, source, ctx)
 
       @impl true
       def download(key, ctx), do: AshStorage.Service.Test.download(key, ctx)

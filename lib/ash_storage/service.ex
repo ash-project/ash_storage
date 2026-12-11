@@ -21,7 +21,7 @@ defmodule AshStorage.Service do
         def capabilities(_context), do: []
 
         @impl true
-        def upload(key, data, context) do
+        def upload(key, source, context) do
           bucket = context.service_opts[:bucket]
           # Upload implementation
         end
@@ -48,6 +48,16 @@ defmodule AshStorage.Service do
   the capabilities, and `AshStorage.Services.validate!/1` reports it. The
   callback is called before each use that depends on a capability, so keep
   it pure and cheap.
+
+  ## What a service keeps per blob
+
+  `c:upload/3` can return a state for the blob: a map with string keys and
+  JSON values, which the library writes on the blob's row when the blob is
+  stored and does not look inside. Every later call for that blob gets it
+  back as `ctx.state`: `c:download/2`, `c:head/2`, `c:delete/2`, `c:url/2`.
+  A service that wraps another one keeps the inner service's state inside
+  the state it returns and hands it on, as `AshStorage.Service.Mirror` does
+  for its children; `AshStorage.Services.child/2` gives the inner context.
 
   ## Keys
 
@@ -107,23 +117,22 @@ defmodule AshStorage.Service do
   @callback capabilities(Context.t()) :: [capability()]
 
   @doc """
-  Upload a file to the storage service.
+  Store the source's bytes under `key`.
 
-  May return `:ok` or `{:ok, extra_blob_attrs}`. When a map is returned, its entries
-  are merged into the blob record on creation. This allows wrapping services (e.g.
-  encryption) to store per-file metadata such as encryption keys on the blob.
-  They may name only the attributes a new blob takes; anything else fails the
-  attach. A `:checksum` is a base64 MD5, bare or as `"md5:<base64>"`, or
-  `"sha256:<base64>"`; it is stored tagged with its algorithm.
+  Read the bytes with `AshStorage.Service.Source.stream/1` or
+  `AshStorage.Service.Source.binary/1`. The source also carries their size,
+  their SHA-256, and the filename and content type when known; the context
+  carries the same filename and content type, so a service can record them
+  on the object (the bundled S3 service sends `Content-Type`).
 
-  The Context carries the upload's `:content_type` and `:filename` when set
-  by the caller of `attach/4`, so services can record them on the underlying
-  object (e.g. the bundled S3 service forwards `:content_type` as the
-  `Content-Type` header on PUT). See `AshStorage.Service.Context` for the
-  full list of fields.
+  Return `{:ok, %{}}`, or `{:ok, %{state: map}}` to keep a state for the
+  blob (see "What a service keeps per blob" above). Any other key in the
+  result, or another shape, a bare `:ok` included, fails the upload with
+  `{:error, %ArgumentError{}}`, and the file and the blob's row are removed
+  as after any failed upload: a service cannot set the blob's attributes.
   """
-  @callback upload(key(), iodata() | File.Stream.t(), Context.t()) ::
-              :ok | {:ok, map()} | {:error, AshStorage.Error.t()}
+  @callback upload(key(), AshStorage.Service.Source.t(), Context.t()) ::
+              {:ok, %{optional(:state) => map()}} | {:error, AshStorage.Error.t()}
 
   @doc """
   Download a file from the storage service.

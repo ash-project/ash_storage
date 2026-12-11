@@ -8,6 +8,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   """
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
 
@@ -100,42 +102,29 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   describe "upload/3 and download/2" do
     test "round-trips binary data" do
       key = unique_key()
-      assert :ok = AzureBlob.upload(key, "hello azure", ctx())
+      assert {:ok, %{}} = AzureBlob.upload(key, source("hello azure"), ctx())
       assert {:ok, "hello azure"} = AzureBlob.download(key, ctx())
     end
 
     test "round-trips iolist data" do
       key = unique_key()
-      assert :ok = AzureBlob.upload(key, ["hello", " ", "azure"], ctx())
+      assert {:ok, %{}} = AzureBlob.upload(key, source(["hello", " ", "azure"]), ctx())
       assert {:ok, "hello azure"} = AzureBlob.download(key, ctx())
     end
 
     test "round-trips binary data (large)" do
       key = unique_key()
       data = :crypto.strong_rand_bytes(1024 * 1024)
-      assert :ok = AzureBlob.upload(key, data, ctx())
+      assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx())
       assert {:ok, ^data} = AzureBlob.download(key, ctx())
     end
 
-    test "round-trips a File.Stream" do
+    test "round-trips a source of several chunks" do
       key = unique_key()
-      data = :crypto.strong_rand_bytes(64 * 1024)
+      data = :crypto.strong_rand_bytes(200 * 1024)
 
-      path =
-        Path.join(
-          System.tmp_dir!(),
-          "ash_storage_azure_filestream_#{System.unique_integer([:positive])}.bin"
-        )
-
-      File.write!(path, data)
-
-      try do
-        stream = File.stream!(path, 8192)
-        assert :ok = AzureBlob.upload(key, stream, ctx())
-        assert {:ok, ^data} = AzureBlob.download(key, ctx())
-      after
-        File.rm(path)
-      end
+      assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx())
+      assert {:ok, ^data} = AzureBlob.download(key, ctx())
     end
 
     test "download returns not_found for missing key" do
@@ -147,7 +136,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       csv = "Name,Score\nAlice,95\nBob,87\n"
 
-      assert :ok = AzureBlob.upload(key, csv, ctx(content_type: "text/csv"))
+      assert {:ok, %{}} = AzureBlob.upload(key, source(csv), ctx(content_type: "text/csv"))
       assert {:ok, ^csv} = AzureBlob.download(key, ctx())
     end
 
@@ -155,7 +144,9 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       json = ~s({"name":"Alice","score":95})
 
-      assert :ok = AzureBlob.upload(key, json, ctx(content_type: "application/json"))
+      assert {:ok, %{}} =
+               AzureBlob.upload(key, source(json), ctx(content_type: "application/json"))
+
       assert {:ok, ^json} = AzureBlob.download(key, ctx())
     end
 
@@ -163,7 +154,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       json = ~s({"name":"Alice","score":95})
 
-      assert :ok = AzureBlob.upload(key, json, ctx(content_type: "application/json"))
+      assert {:ok, %{}} =
+               AzureBlob.upload(key, source(json), ctx(content_type: "application/json"))
 
       assert {:ok, %{"name" => "Alice", "score" => 95}} =
                AzureBlob.download(key, ctx(decode_body: true))
@@ -174,7 +166,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       data = "checksum-verified payload"
       ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, data)))
 
-      assert :ok = AzureBlob.upload(key, data, ctx)
+      assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx)
       assert {:ok, ^data} = AzureBlob.download(key, ctx())
     end
 
@@ -183,7 +175,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, "other")))
 
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
-               AzureBlob.upload(key, "actual", ctx)
+               AzureBlob.upload(key, source("actual"), ctx)
 
       assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, ctx())
     end
@@ -192,7 +184,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   describe "delete/2" do
     test "deletes an existing blob" do
       key = unique_key()
-      AzureBlob.upload(key, "data", ctx())
+      AzureBlob.upload(key, source("data"), ctx())
       assert {:ok, _} = AzureBlob.head(key, ctx())
 
       assert :ok = AzureBlob.delete(key, ctx())
@@ -214,7 +206,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
     test "generates a SAS URL that works" do
       key = unique_key()
-      AzureBlob.upload(key, "presigned content", ctx())
+      AzureBlob.upload(key, source("presigned content"), ctx())
 
       url = AzureBlob.url(key, ctx(presigned: true))
       assert url =~ "sig="
@@ -224,7 +216,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
     test "SAS URL respects expires_in" do
       key = unique_key()
-      AzureBlob.upload(key, "expiry test", ctx())
+      AzureBlob.upload(key, source("expiry test"), ctx())
 
       called_from = DateTime.utc_now() |> DateTime.truncate(:second)
       url = AzureBlob.url(key, ctx(presigned: true, expires_in: 60))
@@ -285,7 +277,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       prefixed_ctx = ctx(prefix: "uploads/")
 
-      assert :ok = AzureBlob.upload(key, "prefixed data", prefixed_ctx)
+      assert {:ok, %{}} = AzureBlob.upload(key, source("prefixed data"), prefixed_ctx)
       assert {:ok, "prefixed data"} = AzureBlob.download(key, prefixed_ctx)
 
       # The actual Azure blob key should be prefixed.
@@ -303,7 +295,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         |> Keyword.put(:sas_token, blob_sas_token(key, "rcwd"))
         |> Context.new()
 
-      assert :ok = AzureBlob.upload(key, "sas token content", sas_ctx)
+      assert {:ok, %{}} = AzureBlob.upload(key, source("sas token content"), sas_ctx)
       assert {:ok, _} = AzureBlob.head(key, sas_ctx)
       assert {:ok, "sas token content"} = AzureBlob.download(key, sas_ctx)
       assert :ok = AzureBlob.delete(key, sas_ctx)
@@ -314,7 +306,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   describe "Proxy plug with Azure Blob" do
     test "serves file through proxy" do
       key = unique_key()
-      AzureBlob.upload(key, "proxy azure content", ctx())
+      AzureBlob.upload(key, source("proxy azure content"), ctx())
 
       plug_opts =
         AshStorage.Plug.Proxy.init(service: {AshStorage.Service.AzureBlob, @service_opts})

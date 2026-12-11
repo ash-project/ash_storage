@@ -4,9 +4,9 @@ defmodule AshStorage.Test.ActorRequiredService do
   use AshStorage.Test.DelegatingService
 
   @impl true
-  def upload(key, data, ctx) do
+  def upload(key, source, ctx) do
     if ctx.actor == :authorized do
-      AshStorage.Service.Test.upload(key, data, ctx)
+      AshStorage.Service.Test.upload(key, source, ctx)
     else
       {:error, :missing_actor}
     end

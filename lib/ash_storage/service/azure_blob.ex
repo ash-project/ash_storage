@@ -109,16 +109,15 @@ if Code.ensure_loaded?(Req) do
     def capabilities(_ctx), do: [:direct_upload]
 
     @impl true
-    def upload(key, data, %AshStorage.Service.Context{} = ctx) do
+    def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
       # Azure's `Put Blob` rejects Transfer-Encoding: chunked, which Req+Finch
-      # emit for any non-iodata body (including File.Stream). Materialise the
-      # stream so the request goes out with a fixed Content-Length.
-      # Single-shot Put Blob only. Block uploads (Put Block / Put Block List)
+      # emit for any non-iodata body, so the body goes out as one binary with
+      # a fixed Content-Length. Single-shot Put Blob only. Block uploads (Put Block / Put Block List)
       # need per-block Content-MD5 + persisted x-ms-blob-content-md5 on the
       # assembly call; see documentation/topics/checksum-verification.md.
-      data = materialize_body(data)
+      data = AshStorage.Service.Source.binary(source)
 
       with {:ok, url} <-
              signed_url(full_key, ctx, :upload, key, permissions: "cw", expires_in: 900) do
@@ -134,7 +133,7 @@ if Code.ensure_loaded?(Req) do
 
         case Req.put(url, body: data, headers: headers) do
           {:ok, %{status: status}} when status in 200..299 ->
-            :ok
+            {:ok, %{}}
 
           {:ok, response} ->
             {:error,
@@ -269,9 +268,6 @@ if Code.ensure_loaded?(Req) do
     # -- Private helpers --
 
     # sobelow_skip ["Traversal.FileModule"]
-    defp materialize_body(%File.Stream{path: path}), do: File.read!(path)
-    defp materialize_body(data) when is_binary(data) or is_list(data), do: data
-
     defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
 
     # sobelow_skip ["Crypto.WeakHash"]

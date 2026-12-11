@@ -10,10 +10,7 @@ defmodule AshStorage.Pipeline.Rows do
 
   @changeset_opts [:actor, :tenant, :authorize?, :tracer, :context]
 
-  # What a new blob row may be given besides its `state`. A service's extra
-  # attributes from `upload/3`, written when the upload is done, are held to
-  # the same list; the state is the library's alone and is added after the
-  # check, so a service cannot, say, mark a new blob for purge.
+  # What a new blob row may be given besides its `state`
   @blob_attributes [
     :key,
     :filename,
@@ -47,7 +44,6 @@ defmodule AshStorage.Pipeline.Rows do
 
   # What an update of a variant's row may change besides: a claim moves the
   # row to a new key and service, and its end writes what the transform made
-  # and what the service returned from `upload/3`, as a new blob takes it
   @variant_updatable [
     :variant_status,
     :key,
@@ -65,7 +61,7 @@ defmodule AshStorage.Pipeline.Rows do
   @spec create_blob(Ash.Resource.t(), map(), :pending | :stored, keyword()) ::
           {:ok, struct()} | {:error, term()}
   def create_blob(blob_resource, attrs, state, opts) when state in [:pending, :stored] do
-    with :ok <- check_new_blob(attrs, @blob_attributes, attrs[:service_name]),
+    with :ok <- check_new_blob(attrs, @blob_attributes),
          {:ok, attrs} <- normalize_checksum(attrs) do
       case create(blob_resource, :create_blob, Map.put(attrs, :state, state), opts) do
         {:error, error} -> {:error, key_taken(error, attrs[:key])}
@@ -76,22 +72,19 @@ defmodule AshStorage.Pipeline.Rows do
 
   @doc """
   Moves a `:pending` blob to `:stored` once its file is in the service,
-  with the extra attributes the service returned from `upload/3`. They are
-  held to what a new blob takes, since the row was created without them.
+  with the state the service keeps for it (`nil` for none).
   """
-  @spec store_blob(struct(), map(), module(), keyword()) :: {:ok, struct()} | {:error, term()}
-  def store_blob(blob, extra, service_mod, opts) do
-    with :ok <- check_new_blob(extra, @blob_attributes, service_mod),
-         {:ok, extra} <- normalize_checksum(extra) do
-      blob
-      |> Ash.Changeset.for_update(:update_blob, %{}, Keyword.take(opts, @changeset_opts))
-      |> Ash.Changeset.force_change_attributes(Map.put(extra, :state, :stored))
-      |> Ash.update(opts)
-      |> case do
-        {:error, error} -> {:error, key_taken(error, Map.get(extra, :key, blob.key))}
-        stored -> stored
-      end
-    end
+  @spec store_blob(struct(), map() | nil, keyword()) :: {:ok, struct()} | {:error, term()}
+  def store_blob(blob, service_state, opts) do
+    changes =
+      if service_state,
+        do: %{ash_storage: AshStorage.Pipeline.State.put_service(blob.ash_storage, service_state)},
+        else: %{}
+
+    blob
+    |> Ash.Changeset.for_update(:update_blob, %{}, Keyword.take(opts, @changeset_opts))
+    |> Ash.Changeset.force_change_attributes(Map.put(changes, :state, :stored))
+    |> Ash.update(opts)
   end
 
   @doc """
@@ -150,7 +143,7 @@ defmodule AshStorage.Pipeline.Rows do
   @spec create_variant(Ash.Resource.t(), map(), atom(), keyword()) ::
           {:ok, struct()} | {:error, term()}
   def create_variant(blob_resource, attrs, status \\ :ready, opts) do
-    with :ok <- check_new_blob(attrs, @variant_attributes, attrs[:service_name]),
+    with :ok <- check_new_blob(attrs, @variant_attributes),
          {:ok, attrs} <- normalize_checksum(attrs) do
       state = if status == :ready, do: :stored, else: :pending
 
@@ -163,24 +156,15 @@ defmodule AshStorage.Pipeline.Rows do
     end
   end
 
-  @doc """
-  The attributes a service returned from `upload/3` for a variant's file,
-  held to what a new blob takes.
-  """
-  @spec check_upload_attributes(map(), module()) :: :ok | {:error, String.t()}
-  def check_upload_attributes(attrs, service_mod),
-    do: check_new_blob(attrs, @blob_attributes, service_mod)
-
-  defp check_new_blob(attrs, allowed, service_mod) do
+  defp check_new_blob(attrs, allowed) do
     case Map.keys(attrs) -- allowed do
       [] ->
         :ok
 
       other ->
-        {:error,
-         "#{inspect(service_mod)} returned attributes from upload/3 that a new " <>
-           "blob does not take: #{Enum.map_join(other, ", ", &inspect/1)}. It may return " <>
-           Enum.map_join(allowed, ", ", &inspect/1) <> "."}
+        raise ArgumentError,
+              "a new blob does not take #{Enum.map_join(other, ", ", &inspect/1)}; it takes " <>
+                Enum.map_join(allowed, ", ", &inspect/1)
     end
   end
 
@@ -220,8 +204,8 @@ defmodule AshStorage.Pipeline.Rows do
   end
 
   # Every checksum is stored tagged with its algorithm (`AshStorage.Checksum`):
-  # the one the library computes, one a client declares for a direct upload,
-  # and one a service returns from `upload/3`. A bare value is an MD5, as
+  # the one the library computes and one a client declares for a direct
+  # upload. A bare value is an MD5, as
   # before the tag; `""` is none. One that cannot be read is refused.
   defp normalize_checksum(%{checksum: checksum} = attrs) do
     with {:ok, stored} <- AshStorage.Checksum.normalize(checksum) do

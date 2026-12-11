@@ -77,7 +77,7 @@ defmodule AshStorage.Test.ChecksumVerifyingPost do
   use AshStorage.Test.ServicePost, service: :checksum_verifying
 end
 
-defmodule AshStorage.Test.ExtraAttrsPost do
+defmodule AshStorage.Test.StatefulPost do
   @moduledoc false
-  use AshStorage.Test.ServicePost, service: :extra_attrs
+  use AshStorage.Test.ServicePost, service: :stateful
 end

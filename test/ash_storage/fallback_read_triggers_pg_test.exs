@@ -5,7 +5,7 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
   use AshStorage.RepoCase, async: false
   use Oban.Testing, repo: AshStorage.TestRepo
 
-  import AshStorage.Test.Helpers, only: [drain: 2, worker: 2]
+  import AshStorage.Test.Helpers, only: [drain: 2, worker: 2, source: 1]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Context
@@ -71,7 +71,7 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
 
   test "the scheduler finds a blob awaiting its purge through the fallback read" do
     key = "fallback/" <> AshStorage.generate_key()
-    :ok = Store.upload(key, "x", Context.new([]))
+    {:ok, _} = Store.upload(key, source("x"), Context.new([]))
 
     blob =
       Ash.Seed.seed!(Blob, %{

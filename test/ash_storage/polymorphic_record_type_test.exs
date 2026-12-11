@@ -4,7 +4,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   require Ash.Query
 
   alias AshStorage.Operations
-  alias AshStorage.Test.{ExtraAttrsPost, MultipartEtagPost}
+  alias AshStorage.Test.{MultipartEtagPost, StatefulPost}
 
   # A blob resource and a polymorphic attachment resource for the two hosts
   # below, with a service for each whose URLs start with the host's name
@@ -255,9 +255,9 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   end
 
   describe "existing support resources (the reported case)" do
-    test "ExtraAttrsPost does not load MultipartEtagPost's cover_image" do
+    test "StatefulPost does not load MultipartEtagPost's cover_image" do
       id = Ash.UUID.generate()
-      post = Ash.Seed.seed!(ExtraAttrsPost, %{id: id, title: "a"})
+      post = Ash.Seed.seed!(StatefulPost, %{id: id, title: "a"})
       other = Ash.Seed.seed!(MultipartEtagPost, %{id: id, title: "b"})
 
       {:ok, %{blob: blob}} = Operations.attach(other, :cover_image, "other's", filename: "o.txt")

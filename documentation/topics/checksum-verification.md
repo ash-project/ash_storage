@@ -7,8 +7,7 @@ single source of truth for what is verified, when, and what's still planned.
 A blob's `checksum` names its algorithm: `"md5:<base64>"`. A value without a
 tag, written before the tag existed, is read as an MD5. A `"sha256:<base64>"`
 value is read too, and checked after a download. The library computes MD5
-only; a service's `upload/3` may return a SHA-256, which is stored as
-`"sha256:<base64>"`. A value with any other tag cannot be read: a download of that
+only. A value with any other tag cannot be read: a download of that
 blob fails with `{:error, {:invalid_checksum, :unknown_algorithm, value}}` rather than skip the
 check.
 

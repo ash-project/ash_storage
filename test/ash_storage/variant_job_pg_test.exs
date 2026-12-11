@@ -215,8 +215,8 @@ defmodule AshStorage.VariantJobPgTest do
     refute_received {:missing_delete, _}
   end
 
-  # The test service refuses to give the upload of "NONAME" a filename, so
-  # the uppercase variant's finished row cannot be written
+  # The uppercase transform gives "NONAME" no filename, so the variant's
+  # finished row cannot be written
   test "a variant whose finished row cannot be written is retried by the job, and :failed after the last attempt" do
     {_post, blob} = attach!(:report, "noname")
 

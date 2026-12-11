@@ -9,6 +9,8 @@ defmodule AshStorage.Service.S3IntegrationTest do
   """
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Service.Context
   alias AshStorage.Service.S3
 
@@ -74,20 +76,20 @@ defmodule AshStorage.Service.S3IntegrationTest do
   describe "upload/3 and download/2" do
     test "round-trips binary data" do
       key = unique_key()
-      assert :ok = S3.upload(key, "hello s3", ctx())
+      assert {:ok, %{}} = S3.upload(key, source("hello s3"), ctx())
       assert {:ok, "hello s3"} = S3.download(key, ctx())
     end
 
     test "round-trips iolist data" do
       key = unique_key()
-      assert :ok = S3.upload(key, ["hello", " ", "s3"], ctx())
+      assert {:ok, %{}} = S3.upload(key, source(["hello", " ", "s3"]), ctx())
       assert {:ok, "hello s3"} = S3.download(key, ctx())
     end
 
     test "round-trips binary data (large)" do
       key = unique_key()
       data = :crypto.strong_rand_bytes(1024 * 100)
-      assert :ok = S3.upload(key, data, ctx())
+      assert {:ok, %{}} = S3.upload(key, source(data), ctx())
       assert {:ok, ^data} = S3.download(key, ctx())
     end
 
@@ -119,7 +121,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       data = "checksum-verified payload"
       ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, data)))
 
-      assert :ok = S3.upload(key, data, ctx)
+      assert {:ok, %{}} = S3.upload(key, source(data), ctx)
       assert {:ok, ^data} = S3.download(key, ctx())
     end
 
@@ -128,7 +130,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, "other")))
 
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
-               S3.upload(key, "actual", ctx)
+               S3.upload(key, source("actual"), ctx)
 
       assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
     end
@@ -143,7 +145,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
         ctx()
         |> Context.put_blob_metadata(content_type: "image/jpeg", filename: "x.jpg")
 
-      assert :ok = S3.upload(key, "fake jpeg bytes", ctx)
+      assert {:ok, %{}} = S3.upload(key, source("fake jpeg bytes"), ctx)
 
       # The server answers HEAD with the stored Content-Type. Read it directly
       # off the wire — `S3.head/2` only surfaces size + checksums.
@@ -157,7 +159,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       # RustFS; `binary/octet-stream` on real AWS S3) — neither is a
       # caller-supplied value.
       key = unique_key()
-      assert :ok = S3.upload(key, "no content type", ctx())
+      assert {:ok, %{}} = S3.upload(key, source("no content type"), ctx())
 
       assert head_content_type(key) in ["application/octet-stream", "binary/octet-stream"]
     end
@@ -166,7 +168,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
   describe "delete/2" do
     test "deletes an existing object" do
       key = unique_key()
-      S3.upload(key, "data", ctx())
+      S3.upload(key, source("data"), ctx())
       assert {:ok, _} = S3.head(key, ctx())
 
       assert :ok = S3.delete(key, ctx())
@@ -187,7 +189,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
     test "generates a presigned URL that works" do
       key = unique_key()
-      S3.upload(key, "presigned content", ctx())
+      S3.upload(key, source("presigned content"), ctx())
 
       url = S3.url(key, ctx(presigned: true))
       assert url =~ "X-Amz-Signature"
@@ -198,7 +200,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
     test "presigned URL respects expires_in" do
       key = unique_key()
-      S3.upload(key, "expiry test", ctx())
+      S3.upload(key, source("expiry test"), ctx())
 
       url = S3.url(key, ctx(presigned: true, expires_in: 60))
       assert url =~ "X-Amz-Signature"
@@ -213,7 +215,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       key = unique_key()
       prefixed_ctx = ctx(prefix: "uploads/")
 
-      assert :ok = S3.upload(key, "prefixed data", prefixed_ctx)
+      assert {:ok, %{}} = S3.upload(key, source("prefixed data"), prefixed_ctx)
       assert {:ok, "prefixed data"} = S3.download(key, prefixed_ctx)
 
       # The actual S3 key should be prefixed
@@ -225,7 +227,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
   describe "Proxy plug with S3" do
     test "serves file through proxy" do
       key = unique_key()
-      S3.upload(key, "proxy s3 content", ctx())
+      S3.upload(key, source("proxy s3 content"), ctx())
 
       plug_opts =
         AshStorage.Plug.Proxy.init(service: {AshStorage.Service.S3, @service_opts})

@@ -3,7 +3,7 @@ defmodule AshStorage.ChecksumTest do
   # MD5 and behaves as it did, on every path that reads it
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, source: 1]
 
   alias AshStorage.Checksum
   alias AshStorage.Operations
@@ -52,80 +52,10 @@ defmodule AshStorage.ChecksumTest do
     assert Checksum.md5(nil) == nil
   end
 
-  # A service whose upload/3 returns the checksum it computed, bare as a
-  # service written before the tag would, or one with a tag nobody reads
-  defmodule ReportingService do
-    @moduledoc false
-    use AshStorage.Test.DelegatingService
-
-    @impl true
-    def upload(key, data, ctx) do
-      :ok = AshStorage.Service.Test.upload(key, data, ctx)
-
-      checksum =
-        case ctx.service_opts[:report] do
-          :bare -> data |> IO.iodata_to_binary() |> :erlang.md5() |> Base.encode64()
-          :unknown -> "crc32:abcd"
-        end
-
-      {:ok, %{checksum: checksum}}
-    end
-  end
-
-  defmodule Storage do
-    @moduledoc false
-    use AshStorage.Test.StorageResources,
-      blob: AshStorage.Test.Blob,
-      hosts: [{"reported_post", AshStorage.ChecksumTest.ReportedPost}]
-  end
-
-  defmodule ReportedPost do
-    @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: Ash.DataLayer.Ets,
-      extensions: [AshStorage]
-
-    ets do
-      private? true
-    end
-
-    storage do
-      blob_resource(AshStorage.Test.Blob)
-      attachment_resource(AshStorage.ChecksumTest.Storage.Attachment)
-
-      has_one_attached(:bare, service: :reporting_bare)
-      has_one_attached(:unknown, service: :reporting_unknown)
-    end
-
-    attributes do
-      uuid_primary_key :id
-    end
-
-    actions do
-      defaults [:read, create: []]
-    end
-  end
-
-  describe "a checksum a service returns from upload/3" do
-    test "is stored tagged when it is bare" do
-      post = Ash.create!(ReportedPost, %{})
-      {:ok, %{blob: blob}} = Operations.attach(post, :bare, @data, filename: "h.txt")
-      assert blob.checksum == "md5:" <> @md5
-    end
-
-    test "fails the attach when it cannot be read" do
-      post = Ash.create!(ReportedPost, %{})
-
-      assert {:error, error} = Operations.attach(post, :unknown, @data, filename: "h.txt")
-      assert Exception.message(error) =~ ~s({:invalid_checksum, :unknown_algorithm, "crc32:abcd"})
-    end
-  end
-
   # A blob row with `checksum`, and its file
   defp stored_blob(checksum, state \\ :stored) do
     key = "checksum/" <> AshStorage.generate_key()
-    :ok = Store.upload(key, @data, Context.new([]))
+    {:ok, _} = Store.upload(key, source(@data), Context.new([]))
 
     Ash.Seed.seed!(Blob, %{
       key: key,
@@ -138,7 +68,7 @@ defmodule AshStorage.ChecksumTest do
     })
   end
 
-  defp tamper(blob), do: :ok = Store.upload(blob.key, "tampered", Context.new([]))
+  defp tamper(blob), do: {:ok, _} = Store.upload(blob.key, source("tampered"), Context.new([]))
 
   describe "a download" do
     for {label, checksum} <- [
@@ -282,7 +212,7 @@ defmodule AshStorage.ChecksumTest do
         blob = prepared_blob!(upload, Blob)
 
         assert blob.checksum == "md5:" <> @md5
-        :ok = Store.upload(blob.key, @data, Context.new([]))
+        {:ok, _} = Store.upload(blob.key, source(@data), Context.new([]))
 
         assert {:ok, _} =
                  Ash.create!(Post, %{title: "p"})

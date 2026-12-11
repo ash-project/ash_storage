@@ -18,3 +18,16 @@ defmodule AshStorage.Service.MirrorConformanceTest do
     blob_resource: AshStorage.Test.Blob,
     name: :mirrored
 end
+
+defmodule AshStorage.Service.StatefulConformanceTest do
+  # A service that keeps a state for each file
+  use AshStorage.Test.ServiceConformance, service: {AshStorage.Test.StatefulService, []}
+end
+
+defmodule AshStorage.Service.StatefulMirrorConformanceTest do
+  # A Mirror whose mirror keeps a state for each file
+  use AshStorage.Test.ServiceConformance,
+    service: fn -> AshStorage.Services.fetch!(AshStorage.Test.Blob, :stateful_mirror) end,
+    blob_resource: AshStorage.Test.Blob,
+    name: :stateful_mirror
+end

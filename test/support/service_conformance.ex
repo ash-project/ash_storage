@@ -15,7 +15,7 @@ defmodule AshStorage.Test.ServiceConformance do
   # `{:skip, capability}` when the service does not grant what it needs, or
   # `{:error, description}`, and calls nothing of ExUnit.
 
-  alias AshStorage.Service.Context
+  alias AshStorage.Service.{Context, Source}
 
   @errors [
     AshStorage.Error.NotFound,
@@ -33,6 +33,7 @@ defmodule AshStorage.Test.ServiceConformance do
   @checks [
     capabilities: "capabilities/1 grants known names, with the callbacks for them",
     round_trip: "upload then download gives the bytes back",
+    state: "upload/3 returns a state or none; the state survives JSON and reads with it",
     head: "head/2 reports the stored size",
     missing: "a missing key is NotFound from download/2 and head/2, and :ok from delete/2",
     delete: "delete/2 removes the file, and a second delete is :ok",
@@ -42,6 +43,8 @@ defmodule AshStorage.Test.ServiceConformance do
   defmacro __using__(opts) do
     quote do
       use ExUnit.Case, async: Keyword.get(unquote(opts), :async, false)
+
+      import AshStorage.Test.Helpers, only: [source: 1]
 
       for tag <- Keyword.get(unquote(opts), :tags, []), do: @moduletag(tag)
 
@@ -104,7 +107,7 @@ defmodule AshStorage.Test.ServiceConformance do
     bodies = ["", "small", :binary.copy("0123456789abcdef", 16_384)]
 
     all(for(key <- @keys, body <- bodies, do: {key, body}), fn {key, body} ->
-      with :ok <- result(module.upload(key, body, ctx), :upload),
+      with :ok <- result(module.upload(key, Source.new(body), ctx), :upload),
            {:ok, read} <- module.download(key, ctx) |> error_check(:download) do
         _ = module.delete(key, ctx)
 
@@ -116,9 +119,52 @@ defmodule AshStorage.Test.ServiceConformance do
   end
 
   @doc false
+  def state(module, ctx) do
+    all(@keys, fn key ->
+      case module.upload(key, Source.new("stateful"), ctx) do
+        {:ok, result} when is_map(result) and not is_struct(result) ->
+          with :ok <- state_shape(result),
+               state = result |> Map.get(:state) |> json_round_trip(),
+               {:ok, read} <-
+                 module.download(key, %{ctx | state: state}) |> error_check(:download) do
+            _ = module.delete(key, %{ctx | state: state})
+
+            if read == "stateful",
+              do: :ok,
+              else: {:error, "download/2 with the state gave other bytes than were uploaded"}
+          end
+
+        other ->
+          result(other, :upload)
+          |> then(&if &1 == :ok, do: {:error, "upload/3 returned #{inspect(other)}"}, else: &1)
+      end
+    end)
+  end
+
+  defp state_shape(result) do
+    cond do
+      Map.keys(result) -- [:state] != [] ->
+        {:error,
+         "upload/3 returned keys besides :state: #{inspect(Map.keys(result) -- [:state])}"}
+
+      not (is_nil(result[:state]) or (is_map(result[:state]) and not is_struct(result[:state]))) ->
+        {:error, "upload/3 returned a :state that is not a map"}
+
+      result[:state] != json_round_trip(result[:state]) ->
+        {:error, "the :state of upload/3 does not survive JSON: #{inspect(result[:state])}"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp json_round_trip(nil), do: nil
+  defp json_round_trip(state), do: state |> Jason.encode!() |> Jason.decode!()
+
+  @doc false
   def head(module, ctx) do
     all(@keys, fn key ->
-      with :ok <- result(module.upload(key, "twelve bytes", ctx), :upload),
+      with :ok <- result(module.upload(key, Source.new("twelve bytes"), ctx), :upload),
            {:ok, info} <- module.head(key, ctx) |> error_check(:head) do
         _ = module.delete(key, ctx)
 
@@ -143,7 +189,7 @@ defmodule AshStorage.Test.ServiceConformance do
   @doc false
   def delete(module, ctx) do
     all(@keys, fn key ->
-      with :ok <- result(module.upload(key, "gone", ctx), :upload),
+      with :ok <- result(module.upload(key, Source.new("gone"), ctx), :upload),
            :ok <- result(module.delete(key, ctx), :delete),
            :ok <- not_found(module.download(key, ctx), :download) do
         result(module.delete(key, ctx), :delete)

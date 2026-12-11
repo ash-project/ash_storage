@@ -84,14 +84,14 @@ defmodule AshStorage.Service.Disk do
   def capabilities(_ctx), do: []
 
   @impl true
-  def upload(key, io, %AshStorage.Service.Context{} = ctx) do
+  def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
     owner_only? = owner_only!(ctx.service_opts)
 
     with {:ok, safe_path} <- path(key, ctx),
          :ok <- ensure_directory(Path.dirname(safe_path), owner_only?),
          :ok <- prepare_file(safe_path, owner_only?),
-         :ok <- write_file(safe_path, io) do
-      :ok
+         :ok <- write_file(safe_path, source) do
+      {:ok, %{}}
     else
       {:error, reason} -> {:error, error(ctx, :upload, key, reason)}
     end
@@ -109,15 +109,20 @@ defmodule AshStorage.Service.Disk do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
-  defp write_file(path, io) do
-    case io do
-      %File.Stream{} = stream ->
-        stream
-        |> Stream.into(File.stream!(path))
-        |> Stream.run()
-
-      data when is_binary(data) or is_list(data) ->
-        File.write(path, data)
+  defp write_file(path, source) do
+    with {:ok, device} <- File.open(path, [:write, :binary]) do
+      try do
+        source
+        |> AshStorage.Service.Source.stream()
+        |> Enum.reduce_while(:ok, fn chunk, :ok ->
+          case :file.write(device, chunk) do
+            :ok -> {:cont, :ok}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+      after
+        File.close(device)
+      end
     end
   end
 

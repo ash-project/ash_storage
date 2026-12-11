@@ -1,6 +1,8 @@
 defmodule AshStorage.Service.AzureBlobTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
 
@@ -429,7 +431,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       ctx = http_context(endpoint_url)
       key = "folder/hello.txt"
 
-      assert :ok = AzureBlob.upload(key, "hello azure", ctx)
+      assert {:ok, %{}} = AzureBlob.upload(key, source("hello azure"), ctx)
       assert {:ok, %{}} = AzureBlob.head(key, ctx)
       assert {:ok, "hello azure"} = AzureBlob.download(key, ctx)
       assert :ok = AzureBlob.delete(key, ctx)
@@ -480,7 +482,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       ctx = http_context(endpoint_url, service_version: "2021-12-02")
       key = "version/blob.txt"
 
-      :ok = AzureBlob.upload(key, "data", ctx)
+      {:ok, _} = AzureBlob.upload(key, source("data"), ctx)
       {:ok, _} = AzureBlob.download(key, ctx)
       {:ok, _} = AzureBlob.head(key, ctx)
       :ok = AzureBlob.delete(key, ctx)
@@ -496,7 +498,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       key = "force-status-400/explode.txt"
 
       assert {:error, %AshStorage.Error.Invalid{operation: :upload, reason: 400}} =
-               AzureBlob.upload(key, "boom", ctx)
+               AzureBlob.upload(key, source("boom"), ctx)
     end
 
     test "maps Azure's statuses and codes to errors", %{endpoint_url: endpoint_url} do
@@ -507,17 +509,21 @@ defmodule AshStorage.Service.AzureBlobTest do
                 operation: :upload,
                 algorithm: :md5,
                 expected: "YWJjMTIz"
-              }} = AzureBlob.upload("force-status-400-Md5Mismatch/a.txt", "data", ctx)
+              }} = AzureBlob.upload("force-status-400-Md5Mismatch/a.txt", source("data"), ctx)
 
       assert {:error, %AshStorage.Error.Invalid{reason: "InvalidHeaderValue"}} =
-               AzureBlob.upload("force-status-400-InvalidHeaderValue/a.txt", "data", ctx)
+               AzureBlob.upload("force-status-400-InvalidHeaderValue/a.txt", source("data"), ctx)
 
       assert {:error, %AshStorage.Error.Denied{reason: "AuthenticationFailed"}} =
-               AzureBlob.upload("force-status-403-AuthenticationFailed/a.txt", "data", ctx)
+               AzureBlob.upload(
+                 "force-status-403-AuthenticationFailed/a.txt",
+                 source("data"),
+                 ctx
+               )
 
       # 501, which Req does not retry
       assert {:error, %AshStorage.Error.Unavailable{reason: 501}} =
-               AzureBlob.upload("force-status-501/a.txt", "data", ctx)
+               AzureBlob.upload("force-status-501/a.txt", source("data"), ctx)
 
       # a DELETE, which Req does not retry
       assert {:error, %AshStorage.Error.Unavailable{reason: 429}} =
@@ -530,7 +536,7 @@ defmodule AshStorage.Service.AzureBlobTest do
     test "sends Content-MD5 and x-ms-blob-content-md5 headers on PUT when ctx has expected_md5",
          %{endpoint_url: endpoint_url, server_state: server_state} do
       ctx = http_context(endpoint_url) |> Context.put_expected_md5("YWJjMTIz")
-      :ok = AzureBlob.upload("with/md5.txt", "any data", ctx)
+      {:ok, _} = AzureBlob.upload("with/md5.txt", source("any data"), ctx)
 
       [put_request] = recorded_requests(server_state)
       assert put_request.headers["content-md5"] == "YWJjMTIz"
@@ -542,7 +548,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       server_state: server_state
     } do
       ctx = http_context(endpoint_url)
-      :ok = AzureBlob.upload("without/md5.txt", "any data", ctx)
+      {:ok, _} = AzureBlob.upload("without/md5.txt", source("any data"), ctx)
 
       [put_request] = recorded_requests(server_state)
       refute Map.has_key?(put_request.headers, "content-md5")

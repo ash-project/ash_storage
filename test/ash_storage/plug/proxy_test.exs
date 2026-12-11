@@ -1,6 +1,8 @@
 defmodule AshStorage.Plug.ProxyTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   import AshStorage.Test.PlugHelpers, only: [header: 2]
 
   import Plug.Test
@@ -40,13 +42,13 @@ defmodule AshStorage.Plug.ProxyTest do
   end
 
   defp upload(key, data \\ "data") do
-    AshStorage.Service.Test.upload(key, data, AshStorage.Service.Context.new([]))
+    AshStorage.Service.Test.upload(key, source(data), AshStorage.Service.Context.new([]))
   end
 
   describe "proxying files" do
     test "serves file from storage service" do
       ctx = AshStorage.Service.Context.new([])
-      AshStorage.Service.Test.upload("test/file.txt", "proxy content", ctx)
+      AshStorage.Service.Test.upload("test/file.txt", source("proxy content"), ctx)
 
       conn = call("/test/file.txt")
       assert conn.status == 200
@@ -57,7 +59,7 @@ defmodule AshStorage.Plug.ProxyTest do
 
     test "sets content-type from key extension" do
       ctx = AshStorage.Service.Context.new([])
-      AshStorage.Service.Test.upload("photo.jpg", "image data", ctx)
+      AshStorage.Service.Test.upload("photo.jpg", source("image data"), ctx)
 
       conn = call("/photo.jpg")
       assert conn.status == 200

@@ -13,7 +13,7 @@ defmodule AshStorage.Test.StubService do
       def capabilities(_ctx), do: []
 
       @impl true
-      def upload(_key, _data, _ctx), do: :ok
+      def upload(_key, _source, _ctx), do: {:ok, %{}}
 
       @impl true
       def download(key, _ctx),

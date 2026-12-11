@@ -257,7 +257,8 @@ defmodule AshStorage.Services do
   The service `name` for a composite service, such as
   `AshStorage.Service.Mirror`, that calls other services by name: the module
   and a context for it, which is `ctx` with `service` and `service_opts`
-  replaced. The name is resolved on `ctx.blob_resource`, with the tenant
+  replaced and `state` set to `nil`, for the composite to fill in with the
+  child's part of its state. The name is resolved on `ctx.blob_resource`, with the tenant
   found as for the composite itself, so a child with `:tenant_opts` gets the
   same tenant.
   """
@@ -270,7 +271,7 @@ defmodule AshStorage.Services do
     tenant = fn -> ctx.tenant || (ctx.blob && blob_tenant(blob_resource, ctx.blob)) end
 
     with {:ok, {module, opts}} <- resolve(blob_resource, name, tenant) do
-      {:ok, {module, %{ctx | service: name, service_opts: opts}}}
+      {:ok, {module, %{ctx | service: name, service_opts: opts, state: nil}}}
     end
   end
 

@@ -2,6 +2,8 @@ defmodule AshStorage.ServiceConfigChangeTest do
   # Mutates application config; keep it out of the async pool.
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Operations
   alias AshStorage.Service.Context
   alias AshStorage.Test.{Blob, ConfigurablePost}
@@ -96,7 +98,7 @@ defmodule AshStorage.ServiceConfigChangeTest do
       Operations.prepare_direct_upload(ConfigurablePost, :avatar, filename: "new.jpg")
 
     new_blob = AshStorage.Test.Helpers.prepared_blob!(upload, Blob)
-    :ok = AshStorage.Service.Test.upload(new_blob.key, "new avatar", Context.new([]))
+    {:ok, _} = AshStorage.Service.Test.upload(new_blob.key, source("new avatar"), Context.new([]))
 
     post
     |> Ash.Changeset.for_update(:attach_avatar_blob, %{

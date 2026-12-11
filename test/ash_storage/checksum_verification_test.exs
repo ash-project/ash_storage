@@ -1,7 +1,7 @@
 defmodule AshStorage.ChecksumVerificationTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, tmp_path: 1]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, tmp_path: 1, source: 1]
 
   alias AshStorage.Service.Context
   alias AshStorage.Test.ChecksumVerifyingPost
@@ -16,7 +16,7 @@ defmodule AshStorage.ChecksumVerificationTest do
   describe "ChecksumVerifyingService.upload/3" do
     test "stores when expected_md5 matches the body" do
       ctx = Context.put_expected_md5(Context.new([]), encoded_md5("hello"))
-      assert :ok = ChecksumVerifyingService.upload("k", "hello", ctx)
+      assert {:ok, %{}} = ChecksumVerifyingService.upload("k", source("hello"), ctx)
       assert {:ok, "hello"} = AshStorage.Service.Test.download("k", [])
     end
 
@@ -24,14 +24,14 @@ defmodule AshStorage.ChecksumVerificationTest do
       ctx = Context.put_expected_md5(Context.new([]), encoded_md5("other"))
 
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, key: "k"}} =
-               ChecksumVerifyingService.upload("k", "hello", ctx)
+               ChecksumVerifyingService.upload("k", source("hello"), ctx)
 
       refute AshStorage.Service.Test.exists?("k")
     end
 
     test "rejects when expected_md5 is missing" do
       assert {:error, %AshStorage.Error.Invalid{reason: :missing_expected_md5}} =
-               ChecksumVerifyingService.upload("k", "hello", Context.new([]))
+               ChecksumVerifyingService.upload("k", source("hello"), Context.new([]))
     end
   end
 
@@ -83,7 +83,8 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
-      :ok = AshStorage.Service.Test.upload(blob.key, data, AshStorage.Service.Context.new([]))
+      {:ok, _} =
+        AshStorage.Service.Test.upload(blob.key, source(data), AshStorage.Service.Context.new([]))
 
       post =
         AshStorage.Test.Post
@@ -107,8 +108,12 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
-      :ok =
-        AshStorage.Service.Test.upload(blob.key, "actual", AshStorage.Service.Context.new([]))
+      {:ok, _} =
+        AshStorage.Service.Test.upload(
+          blob.key,
+          source("actual"),
+          AshStorage.Service.Context.new([])
+        )
 
       post =
         AshStorage.Test.Post
@@ -142,7 +147,8 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       assert blob.checksum == nil
 
-      :ok = AshStorage.Service.Test.upload(blob.key, data, AshStorage.Service.Context.new([]))
+      {:ok, _} =
+        AshStorage.Service.Test.upload(blob.key, source(data), AshStorage.Service.Context.new([]))
 
       post =
         AshStorage.Test.Post

@@ -88,6 +88,52 @@ defmodule AshStorage.Pipeline.Service do
     end
   end
 
+  @doc """
+  Calls `module.upload/3` and returns the state it kept for the blob, or
+  `nil`. A result other than `{:ok, map}` with no key but `:state`, whose
+  state is a map, or `{:error, error}`, fails the upload with
+  `{:error, %ArgumentError{}}` naming the module: a service cannot set the
+  blob's attributes. The file may be stored by then, so the caller cleans
+  up as after any failed upload.
+  """
+  @spec upload(module(), String.t(), AshStorage.Service.Source.t(), Context.t()) ::
+          {:ok, map() | nil} | {:error, term()}
+  def upload(module, key, %AshStorage.Service.Source{} = source, %Context{} = ctx) do
+    case module.upload(key, source, ctx) do
+      {:ok, result} when is_map(result) and not is_struct(result) ->
+        case Map.keys(result) -- [:state] do
+          [] -> state(module, Map.get(result, :state))
+          keys -> {:error, ArgumentError.exception(result_message(module, keys))}
+        end
+
+      {:error, _} = error ->
+        error
+
+      other ->
+        {:error,
+         ArgumentError.exception(
+           "#{inspect(module)}.upload/3 returned #{inspect(other)}; it returns " <>
+             "{:ok, %{}}, {:ok, %{state: map}} or {:error, error}"
+         )}
+    end
+  end
+
+  defp state(_module, nil), do: {:ok, nil}
+  defp state(_module, state) when is_map(state) and not is_struct(state), do: {:ok, state}
+
+  defp state(module, other) do
+    {:error,
+     ArgumentError.exception(
+       "#{inspect(module)}.upload/3 returned a :state that is not a map: #{inspect(other)}"
+     )}
+  end
+
+  defp result_message(module, keys) do
+    "#{inspect(module)}.upload/3 returned #{keys |> Enum.sort() |> Enum.map_join(", ", &inspect/1)}; " <>
+      "the result of upload/3 takes :state alone, and a service cannot set the blob's " <>
+      "attributes"
+  end
+
   @doc "The text a blob's row holds for the service `name`."
   @spec stored_name(Services.name()) :: String.t()
   def stored_name(name) when is_atom(name), do: Atom.to_string(name)
@@ -108,6 +154,7 @@ defmodule AshStorage.Pipeline.Service do
       service: name,
       blob_resource: blob_resource,
       blob: blob,
+      state: blob && AshStorage.Pipeline.State.service(blob),
       resource: target && target.resource,
       attachment: target && target.attachment,
       actor: scope.actor,

@@ -4,7 +4,7 @@ defmodule AshStorage.SweepPgTest do
   use AshStorage.RepoCase, async: false
   use Oban.Testing, repo: AshStorage.TestRepo
 
-  import AshStorage.Test.Helpers, only: [drain: 2, worker: 2]
+  import AshStorage.Test.Helpers, only: [drain: 2, worker: 2, source: 1]
 
   alias AshStorage.Operations
   alias AshStorage.Service.Context
@@ -137,7 +137,7 @@ defmodule AshStorage.SweepPgTest do
   # A blob with its file and no attachment row, past the grace period
   defp aged!(resource, attrs \\ %{}) do
     key = AshStorage.generate_key()
-    :ok = Store.upload(key, "x", Context.new([]))
+    {:ok, _} = Store.upload(key, source("x"), Context.new([]))
     past = DateTime.add(DateTime.utc_now(), -3, :day)
 
     Ash.Seed.seed!(

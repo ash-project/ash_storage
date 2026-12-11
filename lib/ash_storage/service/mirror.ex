@@ -43,10 +43,10 @@ defmodule AshStorage.Service.Mirror do
 
   ## Partial-failure cleanup
 
-  If `upload/3` fails on a mirror, the bytes written to the children before
-  it are not deleted. An attach whose upload fails removes its blob again,
-  and that delete goes to every child, so the earlier children's copies go
-  with it. A `delete/2` that fails on a child leaves the blob marked for
+  If `upload/3` fails on a child, the Mirror deletes the file again from the
+  children that stored it, each with the state it returned, and returns the
+  error. An attach whose upload fails also removes its blob again, and that
+  delete goes to every child. A `delete/2` that fails on a child leaves the blob marked for
   purge, and a later purge tries every child again.
 
   ## A blob's row names the Mirror
@@ -56,10 +56,19 @@ defmodule AshStorage.Service.Mirror do
   row, the `:purge_blob` job or `AshStorage.Operations.purge_marked/2`,
   reaches every child as it is configured then.
 
-  ## Limitations
+  ## State
 
-  - Of what the children's `upload/3` return beyond `:ok`, only the
-    primary's is kept on the blob row.
+  The Mirror keeps its children's states, each under the child's name, and
+  hands each child the entry under its name as `ctx.state`, whatever its
+  role is now:
+
+      %{"primary" => primary_state, "backup" => backup_state}
+
+  A child that keeps no state has no key, and a Mirror whose children keep
+  none keeps no state. Since the entries follow the names, swapping the
+  primary and a mirror keeps every child's state. Renaming a child means
+  moving its entry in the rows' state, as renaming any service means moving
+  its rows.
 
   ## Options
 
@@ -149,29 +158,42 @@ defmodule AshStorage.Service.Mirror do
   def capabilities(_ctx), do: []
 
   @impl true
-  def upload(key, data, %Context{} = ctx) do
-    with {:ok, [{primary, primary_ctx} | mirrors]} <- children(ctx, :upload),
-         {:ok, result} <- upload_child(primary, key, data, primary_ctx),
-         :ok <- upload_mirrors(mirrors, key, data) do
-      result
+  def upload(key, %AshStorage.Service.Source{} = source, %Context{} = ctx) do
+    with {:ok, children} <- children(ctx, :upload),
+         {:ok, states} <- upload_children(children, key, source) do
+      {:ok, if(states == %{}, do: %{}, else: %{state: states})}
     end
   end
 
-  defp upload_child(module, key, data, ctx) do
-    case module.upload(key, data, ctx) do
-      :ok -> {:ok, :ok}
-      {:ok, attrs} = result when is_map(attrs) -> {:ok, result}
-      {:error, _} = error -> error
-    end
-  end
+  # Each child in order, and the states they kept by child name: a key only
+  # for a child that kept one. At a child's error the children that stored
+  # the file are deleted again, each with the state it returned, so that a
+  # child that needs its state to delete gets it; then the error is returned.
+  defp upload_children(children, key, source) do
+    result =
+      Enum.reduce_while(children, {:ok, [], %{}}, fn {module, child_ctx}, {:ok, stored, states} ->
+        case AshStorage.Pipeline.Service.upload(module, key, source, child_ctx) do
+          {:ok, state} ->
+            states =
+              if state,
+                do: Map.put(states, Atom.to_string(child_ctx.service), state),
+                else: states
 
-  defp upload_mirrors(mirrors, key, data) do
-    Enum.reduce_while(mirrors, :ok, fn {module, ctx}, :ok ->
-      case upload_child(module, key, data, ctx) do
-        {:ok, _result} -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
+            {:cont, {:ok, [{module, %{child_ctx | state: state}} | stored], states}}
+
+          {:error, _} = error ->
+            {:halt, {error, stored}}
+        end
+      end)
+
+    case result do
+      {:ok, _stored, states} ->
+        {:ok, states}
+
+      {error, stored} ->
+        Enum.each(stored, fn {module, child_ctx} -> module.delete(key, child_ctx) end)
+        error
+    end
   end
 
   @impl true
@@ -211,9 +233,10 @@ defmodule AshStorage.Service.Mirror do
     end
   end
 
-  # The children, primary first, each resolved by name with its context. A
-  # child that resolves to a Mirror, this one or another, is an error before
-  # any child is called: calling it could recurse without end.
+  # The children, primary first, each resolved by name with its context and
+  # its entry of the Mirror's state. A child that resolves to a Mirror, this
+  # one or another, is an error before any child is called: calling it could
+  # recurse without end.
   defp children(%Context{service_opts: opts} = ctx, operation) do
     names = [Keyword.get(opts, :primary) | Keyword.get(opts, :mirrors, [])]
 
@@ -228,8 +251,9 @@ defmodule AshStorage.Service.Mirror do
               reason: {:mirror_as_child, to_string(name)}
             }}}
 
-        {:ok, child} ->
-          {:cont, {:ok, children ++ [child]}}
+        {:ok, {module, child_ctx}} ->
+          child_ctx = %{child_ctx | state: Map.get(ctx.state || %{}, Atom.to_string(name))}
+          {:cont, {:ok, children ++ [{module, child_ctx}]}}
 
         {:error, _} = error ->
           {:halt, error}

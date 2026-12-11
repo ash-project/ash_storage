@@ -388,10 +388,10 @@ defmodule AshStorage.VariantGenerator do
       end
 
     case result do
-      {:ok, attrs, upload_ctx} ->
+      {:ok, stored, upload_ctx} ->
         # a row that could not be written ready is marked as any failure is;
         # the upload is gone already
-        case finish_or_discard(claimed, token, attrs, {service_mod, upload_ctx}, scope) do
+        case finish_or_discard(claimed, token, stored, {service_mod, upload_ctx}, scope) do
           {:error, reason} when reason != :claim_lost ->
             fail(claimed, token, reason, {service_mod, ctx}, scope, mode)
 
@@ -451,29 +451,28 @@ defmodule AshStorage.VariantGenerator do
 
     # Services that forward the content type and filename onto the object
     # (AshStorage.Service.S3 sets the Content-Type header) need them here
-    # the call is for the variant's row
+    # the call is for the variant's row, which has no state yet
     ctx =
-      %{ctx | blob: claimed}
+      %{ctx | blob: claimed, state: nil}
       |> Context.put_expected_md5(AshStorage.Checksum.md5(checksum))
       |> Context.put_blob_metadata(content_type: content_type, filename: filename)
 
-    with {:ok, extra} <-
-           normalize_upload(upload_file(service_mod, claimed.key, variant_data, ctx)),
-         :ok <- Rows.check_upload_attributes(extra, service_mod) do
-      attrs =
-        Map.merge(
-          %{
-            filename: filename,
-            content_type: content_type,
-            byte_size: byte_size(variant_data),
-            checksum: checksum,
-            analysis: analysis
-          },
-          extra
-        )
+    source =
+      AshStorage.Service.Source.new(variant_data, content_type: content_type, filename: filename)
 
-      {:ok, attrs, ctx}
-    else
+    case upload_file(service_mod, claimed.key, source, ctx) do
+      {:ok, service_state} ->
+        attrs = %{
+          filename: filename,
+          content_type: content_type,
+          byte_size: byte_size(variant_data),
+          checksum: checksum,
+          analysis: analysis
+        }
+
+        # a delete of the new file gets the state the service keeps for it
+        {:ok, {attrs, service_state}, %{ctx | state: service_state}}
+
       # a failed upload may have left part of the file
       {:error, _} = error ->
         service_mod.delete(claimed.key, ctx)
@@ -481,40 +480,36 @@ defmodule AshStorage.VariantGenerator do
     end
   end
 
-  defp upload_file(service_mod, key, data, ctx) do
-    service_mod.upload(key, data, ctx)
+  defp upload_file(service_mod, key, source, ctx) do
+    AshStorage.Pipeline.Service.upload(service_mod, key, source, ctx)
   rescue
     exception ->
       service_mod.delete(key, ctx)
       reraise exception, __STACKTRACE__
   end
 
-  defp normalize_upload(:ok), do: {:ok, %{}}
-  defp normalize_upload({:ok, attrs}) when is_map(attrs), do: {:ok, attrs}
-  defp normalize_upload({:error, _} = error), do: error
-
   # An exception on the way to the row takes the upload with it, as no later
   # claim deletes the key of a row that is not `:processing`. The row is then
   # marked as any failure is, if it can still be written.
-  defp finish_or_discard(claimed, token, attrs, {service_mod, ctx} = service, scope) do
-    finish(claimed, token, attrs, service, scope)
+  defp finish_or_discard(claimed, token, stored, {service_mod, ctx} = service, scope) do
+    finish(claimed, token, stored, service, scope)
   rescue
     exception ->
-      service_mod.delete(Map.get(attrs, :key, claimed.key), ctx)
+      service_mod.delete(claimed.key, ctx)
       reraise exception, __STACKTRACE__
   end
 
-  # The row is ready if this call still holds it
-  defp finish(claimed, token, attrs, {service_mod, ctx}, scope) do
+  # The row is ready if this call still holds it, with the state the service
+  # keeps for the variant's file
+  defp finish(claimed, token, {attrs, service_state}, {service_mod, ctx}, scope) do
     result =
       State.update(claimed, scope, fn fresh ->
         if fresh.variant_status == :processing and holds?(fresh, token) do
+          ash_storage =
+            fresh |> State.read() |> Map.delete("variant") |> State.put_service(service_state)
+
           {:ok,
-           Map.merge(attrs, %{
-             variant_status: :ready,
-             state: :stored,
-             ash_storage: Map.delete(State.read(fresh), "variant")
-           })}
+           Map.merge(attrs, %{variant_status: :ready, state: :stored, ash_storage: ash_storage})}
         else
           {:error, :claim_lost}
         end
@@ -525,11 +520,11 @@ defmodule AshStorage.VariantGenerator do
         {:ok, variant}
 
       {:error, reason} when reason in [:claim_lost, :blob_not_found] ->
-        service_mod.delete(Map.get(attrs, :key, claimed.key), ctx)
+        service_mod.delete(claimed.key, ctx)
         {:error, :claim_lost}
 
       {:error, _} = error ->
-        service_mod.delete(Map.get(attrs, :key, claimed.key), ctx)
+        service_mod.delete(claimed.key, ctx)
         error
     end
   end

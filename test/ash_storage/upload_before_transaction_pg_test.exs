@@ -25,7 +25,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     require Ash.Query
 
     @impl true
-    def upload(key, data, ctx) do
+    def upload(key, source, ctx) do
       blob = AshStorage.UploadBeforeTransactionPgTest.Probe.Blob
 
       row =
@@ -35,8 +35,10 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
 
       send(self(), {:upload, Ash.DataLayer.in_transaction?(blob), row && row.state})
 
-      with :ok <- AshStorage.Service.Test.upload(key, data, ctx) do
-        if IO.iodata_to_binary(data) == "STORED", do: {:error, :failed_after_storing}, else: :ok
+      with {:ok, _} <- AshStorage.Service.Test.upload(key, source, ctx) do
+        if AshStorage.Service.Source.binary(source) == "STORED",
+          do: {:error, :failed_after_storing},
+          else: {:ok, %{}}
       end
     end
 
