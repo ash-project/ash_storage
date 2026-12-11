@@ -162,30 +162,6 @@ defmodule AshStorage.ChecksumVerificationTest do
   end
 
   describe "AttachBlob auto-confirm fallbacks" do
-    test "links without verification when service does not implement head/2" do
-      {:ok, upload} =
-        AshStorage.Operations.prepare_direct_upload(AshStorage.Test.NoHeadPost, :cover_image,
-          filename: "f.txt"
-        )
-
-      blob = prepared_blob!(upload, AshStorage.Test.Blob)
-
-      :ok =
-        AshStorage.Service.Test.upload(blob.key, "anything", AshStorage.Service.Context.new([]))
-
-      post =
-        AshStorage.Test.NoHeadPost
-        |> Ash.Changeset.for_create(:create, %{title: "p"})
-        |> Ash.create!()
-
-      assert {:ok, _post} =
-               post
-               |> Ash.Changeset.for_update(:attach_blob, %{
-                 cover_image_blob_id: signed_id(blob, post.__struct__, :cover_image)
-               })
-               |> Ash.update()
-    end
-
     test "links silently when service returns multipart-style ETag and blob.checksum empty" do
       {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(

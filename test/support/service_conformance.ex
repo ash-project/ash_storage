@@ -1,0 +1,208 @@
+defmodule AshStorage.Test.ServiceConformance do
+  @moduledoc false
+  # Checks that a storage service keeps the contract of `AshStorage.Service`.
+  #
+  #     use AshStorage.Test.ServiceConformance,
+  #       service: {AshStorage.Service.Disk, root: "..."},
+  #       blob_resource: MyBlob,
+  #       name: :primary
+  #
+  # `service` is a definition, or a zero-arity function that returns one,
+  # called in each test. `blob_resource` and `name` go into the context, for
+  # a service that resolves other services by name. `tags` are module tags.
+  #
+  # Each check is a function of this module that returns `:ok`,
+  # `{:skip, capability}` when the service does not grant what it needs, or
+  # `{:error, description}`, and calls nothing of ExUnit.
+
+  alias AshStorage.Service.Context
+
+  @errors [
+    AshStorage.Error.NotFound,
+    AshStorage.Error.Denied,
+    AshStorage.Error.Unavailable,
+    AshStorage.Error.Invalid,
+    AshStorage.Error.ChecksumMismatch,
+    AshStorage.Error.Unsupported,
+    AshStorage.Error.UnknownService
+  ]
+
+  # Keys with a `/`, a space and text outside ASCII
+  @keys ["conformance/a b/#{"été"}.txt", "conformance/plain.bin"]
+
+  @checks [
+    capabilities: "capabilities/1 grants known names, with the callbacks for them",
+    round_trip: "upload then download gives the bytes back",
+    head: "head/2 reports the stored size",
+    missing: "a missing key is NotFound from download/2 and head/2, and :ok from delete/2",
+    delete: "delete/2 removes the file, and a second delete is :ok",
+    direct_upload: "direct_upload/2 returns a URL, a method and string headers"
+  ]
+
+  defmacro __using__(opts) do
+    quote do
+      use ExUnit.Case, async: Keyword.get(unquote(opts), :async, false)
+
+      for tag <- Keyword.get(unquote(opts), :tags, []), do: @moduletag(tag)
+
+      # The options, as a function: a definition can be a function, which an
+      # attribute cannot hold
+      def __conformance_opts__, do: unquote(opts)
+
+      for {check, title} <- unquote(@checks) do
+        @check check
+        test "conformance: #{title}" do
+          case AshStorage.Test.ServiceConformance.run(@check, __conformance_opts__()) do
+            :ok -> :ok
+            {:skip, _capability} -> :ok
+            {:error, description} -> flunk(description)
+          end
+        end
+      end
+    end
+  end
+
+  @doc false
+  def run(check, opts) do
+    {module, service_opts} =
+      case Keyword.fetch!(opts, :service) do
+        fun when is_function(fun, 0) -> fun.()
+        definition -> definition
+      end
+
+    ctx =
+      Context.new(service_opts,
+        service: Keyword.get(opts, :name),
+        blob_resource: Keyword.get(opts, :blob_resource)
+      )
+
+    apply(__MODULE__, check, [module, ctx])
+  end
+
+  @doc false
+  def capabilities(module, ctx) do
+    granted = module.capabilities(ctx)
+    known = AshStorage.Service.known_capabilities()
+
+    cond do
+      not is_list(granted) ->
+        {:error, "capabilities/1 returned #{inspect(granted)}, not a list"}
+
+      (unknown = Enum.reject(granted, &(&1 in known))) != [] ->
+        {:error, "capabilities/1 grants unknown names: #{inspect(unknown)}"}
+
+      :direct_upload in granted and not function_exported?(module, :direct_upload, 2) ->
+        {:error, "grants :direct_upload without direct_upload/2"}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc false
+  def round_trip(module, ctx) do
+    bodies = ["", "small", :binary.copy("0123456789abcdef", 16_384)]
+
+    all(for(key <- @keys, body <- bodies, do: {key, body}), fn {key, body} ->
+      with :ok <- result(module.upload(key, body, ctx), :upload),
+           {:ok, read} <- module.download(key, ctx) |> error_check(:download) do
+        _ = module.delete(key, ctx)
+
+        if read == body,
+          do: :ok,
+          else: {:error, "download/2 of #{inspect(key)} gave other bytes than were uploaded"}
+      end
+    end)
+  end
+
+  @doc false
+  def head(module, ctx) do
+    all(@keys, fn key ->
+      with :ok <- result(module.upload(key, "twelve bytes", ctx), :upload),
+           {:ok, info} <- module.head(key, ctx) |> error_check(:head) do
+        _ = module.delete(key, ctx)
+
+        case info do
+          %{byte_size: 12} -> :ok
+          other -> {:error, "head/2 of #{inspect(key)} reported #{inspect(other)}"}
+        end
+      end
+    end)
+  end
+
+  @doc false
+  def missing(module, ctx) do
+    key = "conformance/missing-#{System.unique_integer([:positive])}"
+
+    with :ok <- not_found(module.download(key, ctx), :download),
+         :ok <- not_found(module.head(key, ctx), :head) do
+      result(module.delete(key, ctx), :delete)
+    end
+  end
+
+  @doc false
+  def delete(module, ctx) do
+    all(@keys, fn key ->
+      with :ok <- result(module.upload(key, "gone", ctx), :upload),
+           :ok <- result(module.delete(key, ctx), :delete),
+           :ok <- not_found(module.download(key, ctx), :download) do
+        result(module.delete(key, ctx), :delete)
+      end
+    end)
+  end
+
+  @doc false
+  def direct_upload(module, ctx) do
+    if :direct_upload in module.capabilities(ctx) do
+      case module.direct_upload("conformance/direct.txt", ctx) |> error_check(:direct_upload) do
+        {:ok, %{url: url} = target} when is_binary(url) ->
+          headers = Map.get(target, :headers, %{})
+
+          if Map.get(target, :method, :put) in [:put, :post] and
+               Enum.all?(headers, fn {k, v} -> is_binary(k) and is_binary(v) end),
+             do: :ok,
+             else: {:error, "direct_upload/2 returned #{inspect(target)}"}
+
+        {:ok, other} ->
+          {:error, "direct_upload/2 returned #{inspect(other)}, without a :url"}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:skip, :direct_upload}
+    end
+  end
+
+  # The first failure of `fun` over `items`, else `:ok`
+  defp all(items, fun) do
+    Enum.reduce_while(items, :ok, fn item, :ok ->
+      case fun.(item) do
+        :ok -> {:cont, :ok}
+        other -> {:halt, other}
+      end
+    end)
+  end
+
+  defp result(:ok, _operation), do: :ok
+  defp result({:ok, _}, _operation), do: :ok
+  defp result(other, operation), do: error_check(other, operation)
+
+  defp not_found({:error, %AshStorage.Error.NotFound{}}, _operation), do: :ok
+
+  defp not_found(other, operation),
+    do: {:error, "#{operation} of a missing key returned #{inspect(other)}, not NotFound"}
+
+  # A result whose error is one of the library's structs passes through;
+  # any other error is a failure of the check
+  defp error_check({:error, %struct{}} = error, operation) do
+    if struct in @errors,
+      do: {:error, "#{operation} failed: #{inspect(error)}"},
+      else: {:error, "#{operation} returned #{inspect(struct)}, not one of AshStorage.Error"}
+  end
+
+  defp error_check({:error, other}, operation),
+    do: {:error, "#{operation} returned {:error, #{inspect(other)}}, not an AshStorage.Error"}
+
+  defp error_check(result, _operation), do: result
+end

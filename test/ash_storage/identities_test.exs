@@ -13,7 +13,7 @@ defmodule AshStorage.IdentitiesTest do
   defmodule Keyed do
     @moduledoc false
     use AshStorage.Test.StorageResources,
-      services: [no_head: {AshStorage.Test.NoHeadService, []}],
+      services: [elsewhere: {AshStorage.Service.Test, []}],
       host: AshStorage.IdentitiesTest.KeyedPost
   end
 
@@ -52,7 +52,7 @@ defmodule AshStorage.IdentitiesTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       multitenancy: :attribute,
-      services: [no_head: {AshStorage.Test.NoHeadService, []}],
+      services: [elsewhere: {AshStorage.Service.Test, []}],
       host: AshStorage.IdentitiesTest.TenantPost
   end
 
@@ -104,7 +104,7 @@ defmodule AshStorage.IdentitiesTest do
 
         # the same key on another service
         has_one_attached :fixed_elsewhere do
-          service(:no_head)
+          service(:elsewhere)
           path(fn _ctx, _changeset -> "fixed/one" end)
         end
       end
@@ -215,7 +215,7 @@ defmodule AshStorage.IdentitiesTest do
 
       services do
         service :test, {AshStorage.Service.Test, []}
-        service :no_head, {AshStorage.Test.NoHeadService, []}
+        service :elsewhere, {AshStorage.Service.Test, []}
       end
 
       identities do
@@ -264,7 +264,7 @@ defmodule AshStorage.IdentitiesTest do
         end
 
         has_one_attached :fixed_elsewhere do
-          service(:no_head)
+          service(:elsewhere)
           path(fn _ctx, _changeset -> "fixed/one" end)
         end
       end
@@ -392,7 +392,7 @@ defmodule AshStorage.IdentitiesTest do
       assert {:ok, _} =
                Rows.create_blob(
                  Keyed.Blob,
-                 %{attrs | service_name: "no_head"},
+                 %{attrs | service_name: "elsewhere"},
                  :stored,
                  []
                )

@@ -1,23 +1,14 @@
 defmodule AshStorage.Test.DelegatingService do
   @moduledoc false
   # A storage service that delegates every callback to `AshStorage.Service.Test`.
-  # A test service `use`s it and overrides the callbacks it changes. With
-  # `head: false` it has no `head/2`, for a service that cannot report on an
-  # object.
+  # A test service `use`s it and overrides the callbacks it changes.
 
-  defmacro __using__(opts) do
-    head =
-      if Keyword.get(opts, :head, true) do
-        quote do
-          @impl true
-          def head(key, ctx), do: AshStorage.Service.Test.head(key, ctx)
-
-          defoverridable head: 2
-        end
-      end
-
+  defmacro __using__(_opts) do
     quote do
-      @behaviour AshStorage.Service
+      use AshStorage.Service
+
+      @impl true
+      def capabilities(ctx), do: AshStorage.Service.Test.capabilities(ctx)
 
       @impl true
       def upload(key, data, ctx), do: AshStorage.Service.Test.upload(key, data, ctx)
@@ -26,10 +17,10 @@ defmodule AshStorage.Test.DelegatingService do
       def download(key, ctx), do: AshStorage.Service.Test.download(key, ctx)
 
       @impl true
-      def delete(key, ctx), do: AshStorage.Service.Test.delete(key, ctx)
+      def head(key, ctx), do: AshStorage.Service.Test.head(key, ctx)
 
       @impl true
-      def exists?(key, ctx), do: AshStorage.Service.Test.exists?(key, ctx)
+      def delete(key, ctx), do: AshStorage.Service.Test.delete(key, ctx)
 
       @impl true
       def url(key, ctx), do: AshStorage.Service.Test.url(key, ctx)
@@ -37,9 +28,13 @@ defmodule AshStorage.Test.DelegatingService do
       @impl true
       def direct_upload(key, ctx), do: AshStorage.Service.Test.direct_upload(key, ctx)
 
-      defoverridable upload: 3, download: 2, delete: 2, exists?: 2, url: 2, direct_upload: 2
-
-      unquote(head)
+      defoverridable capabilities: 1,
+                     upload: 3,
+                     download: 2,
+                     head: 2,
+                     delete: 2,
+                     url: 2,
+                     direct_upload: 2
     end
   end
 end

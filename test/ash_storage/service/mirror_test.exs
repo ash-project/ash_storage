@@ -180,7 +180,6 @@ defmodule AshStorage.Service.MirrorTest do
       assert {:ok, stream} = Mirror.stream_download("file.txt", ctx(:mirror))
       assert Enum.join(stream) == "secondary-bytes"
       assert {:ok, %{byte_size: 15}} = Mirror.head("file.txt", ctx(:mirror))
-      assert {:ok, true} == Mirror.exists?("file.txt", ctx(:mirror))
     end
 
     test "are NotFound when no child has the file" do
@@ -188,7 +187,6 @@ defmodule AshStorage.Service.MirrorTest do
                Mirror.download("missing.txt", ctx(:mirror))
 
       assert {:error, %NotFound{operation: :head}} = Mirror.head("missing.txt", ctx(:mirror))
-      assert {:ok, false} == Mirror.exists?("missing.txt", ctx(:mirror))
     end
 
     test "return an error other than NotFound as it is" do
@@ -236,15 +234,13 @@ defmodule AshStorage.Service.MirrorTest do
     end
   end
 
-  describe "url/2 and direct_upload/2" do
-    test "url/2 only consults the primary" do
-      assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx(:mirror))
-    end
+  test "url/2 only consults the primary" do
+    assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx(:mirror))
+  end
 
-    test "direct_upload/2 only consults the primary" do
-      assert {:ok, %{url: url, method: :put}} = Mirror.direct_upload("photo.jpg", ctx(:mirror))
-      assert url == "http://primary.test/direct/photo.jpg"
-    end
+  test "grants no capability, so a direct upload on a Mirror is refused" do
+    assert [] == Mirror.capabilities(ctx(:mirror))
+    refute function_exported?(Mirror, :direct_upload, 2)
   end
 
   test "a child with :tenant_opts gets the Mirror's tenant" do

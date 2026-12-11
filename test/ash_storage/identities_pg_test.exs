@@ -38,7 +38,7 @@ defmodule AshStorage.IdentitiesPgTest do
 
       services do
         service :test, {AshStorage.Service.Test, []}
-        service :no_head, {AshStorage.Test.NoHeadService, []}
+        service :elsewhere, {AshStorage.Service.Test, []}
       end
 
       identities do
@@ -85,7 +85,7 @@ defmodule AshStorage.IdentitiesPgTest do
       end
 
       storage do
-        service(:no_head)
+        service(:elsewhere)
         blob_resource(Module.concat([AshStorage.IdentitiesPgTest, name, Blob]))
         attachment_resource(Module.concat([AshStorage.IdentitiesPgTest, name, Attachment]))
 

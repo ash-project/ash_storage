@@ -90,9 +90,13 @@ if Code.ensure_loaded?(Req) do
     set. Browsers performing direct uploads typically set their own
     `Content-Type` request header, so the SAS-signed override is only needed
     when you want it pinned server-side.
+
+    ## Capabilities
+
+    `:direct_upload`.
     """
 
-    @behaviour AshStorage.Service
+    use AshStorage.Service
 
     alias AshStorage.Error
     alias AshStorage.Service.HttpErrors
@@ -100,6 +104,9 @@ if Code.ensure_loaded?(Req) do
     @default_account_key_env "AZURE_STORAGE_ACCOUNT_KEY"
     @default_sas_token_env "AZURE_STORAGE_SAS_TOKEN"
     @default_service_version "2020-12-06"
+
+    @impl true
+    def capabilities(_ctx), do: [:direct_upload]
 
     @impl true
     def upload(key, data, %AshStorage.Service.Context{} = ctx) do
@@ -187,28 +194,6 @@ if Code.ensure_loaded?(Req) do
 
           {:error, exception} ->
             {:error, HttpErrors.from_transport(ctx.service, :delete, key, exception)}
-        end
-      end
-    end
-
-    @impl true
-    def exists?(key, %AshStorage.Service.Context{} = ctx) do
-      full_key = prefixed_key(key, ctx)
-
-      with {:ok, url} <-
-             signed_url(full_key, ctx, :exists?, key, permissions: "r", expires_in: 900) do
-        case Req.head(url, headers: base_headers(ctx)) do
-          {:ok, %{status: 200}} ->
-            {:ok, true}
-
-          {:ok, %{status: 404}} ->
-            {:ok, false}
-
-          {:ok, response} ->
-            {:error, response_error(ctx, :exists?, key, response)}
-
-          {:error, exception} ->
-            {:error, HttpErrors.from_transport(ctx.service, :exists?, key, exception)}
         end
       end
     end

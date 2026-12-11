@@ -34,9 +34,12 @@ defmodule AshStorage.Service.Mirror do
   |---|---|
   | `upload/3` | The primary, then each mirror in order. The first error stops it and is returned. |
   | `delete/2` | Every child, whatever the others answer; then the first error, if any. |
-  | `download/2`, `stream_download/2`, `head/2`, `exists?/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
+  | `download/2`, `stream_download/2`, `head/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
   | `url/2` | The primary's. |
-  | `direct_upload/2` | The primary's. |
+
+  A Mirror grants no capability, so it takes no direct uploads:
+  `AshStorage.Operations.prepare_direct_upload/3` returns
+  `AshStorage.Error.Unsupported` for an attachment on a Mirror.
 
   ## Partial-failure cleanup
 
@@ -65,7 +68,7 @@ defmodule AshStorage.Service.Mirror do
     (default: `[]`)
   """
 
-  @behaviour AshStorage.Service
+  use AshStorage.Service
 
   alias AshStorage.Error.NotFound
   alias AshStorage.Service.Context
@@ -143,6 +146,9 @@ defmodule AshStorage.Service.Mirror do
   end
 
   @impl true
+  def capabilities(_ctx), do: []
+
+  @impl true
   def upload(key, data, %Context{} = ctx) do
     with {:ok, [{primary, primary_ctx} | mirrors]} <- children(ctx, :upload),
          {:ok, result} <- upload_child(primary, key, data, primary_ctx),
@@ -185,40 +191,8 @@ defmodule AshStorage.Service.Mirror do
   end
 
   @impl true
-  def head(key, %Context{} = ctx) do
-    first_found(ctx, :head, key, fn module, child_ctx ->
-      if function_exported?(module, :head, 2) do
-        module.head(key, child_ctx)
-      else
-        case module.exists?(key, child_ctx) do
-          {:ok, true} ->
-            {:ok, %{etag: nil, content_md5: nil, byte_size: nil}}
-
-          {:ok, false} ->
-            {:error, %NotFound{service: child_ctx.service, operation: :head, key: key}}
-
-          {:error, _} = error ->
-            error
-        end
-      end
-    end)
-  end
-
-  @impl true
-  def exists?(key, %Context{} = ctx) do
-    result =
-      first_found(ctx, :exists?, key, fn module, child_ctx ->
-        case module.exists?(key, child_ctx) do
-          {:ok, false} -> {:error, %NotFound{operation: :exists?, key: key}}
-          other -> other
-        end
-      end)
-
-    case result do
-      {:error, %NotFound{}} -> {:ok, false}
-      other -> other
-    end
-  end
+  def head(key, %Context{} = ctx),
+    do: first_found(ctx, :head, key, fn module, child_ctx -> module.head(key, child_ctx) end)
 
   @impl true
   def delete(key, %Context{} = ctx) do
@@ -234,13 +208,6 @@ defmodule AshStorage.Service.Mirror do
     case children(ctx, :url) do
       {:ok, [{module, child_ctx} | _]} -> module.url(key, child_ctx)
       {:error, error} -> raise error
-    end
-  end
-
-  @impl true
-  def direct_upload(key, %Context{} = ctx) do
-    with {:ok, [{module, child_ctx} | _]} <- children(ctx, :direct_upload) do
-      module.direct_upload(key, child_ctx)
     end
   end
 

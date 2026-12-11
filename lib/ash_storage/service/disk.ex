@@ -64,15 +64,24 @@ defmodule AshStorage.Service.Disk do
   `AshStorage.Error.Invalid`; any other error of the file system, such as
   `:enospc`, is `AshStorage.Error.Unavailable` with the POSIX error as its
   `:reason`. `delete/2` returns `:ok` for a key that holds no file.
+
+  ## Capabilities
+
+  None. Disk takes no direct uploads: no plug receives them, so
+  `AshStorage.Operations.prepare_direct_upload/3` returns
+  `AshStorage.Error.Unsupported` for an attachment on Disk.
   """
 
-  @behaviour AshStorage.Service
+  use AshStorage.Service
 
   alias AshStorage.Error
 
   @default_chunk_size 65_536
   @file_mode 0o600
   @directory_mode 0o700
+
+  @impl true
+  def capabilities(_ctx), do: []
 
   @impl true
   def upload(key, io, %AshStorage.Service.Context{} = ctx) do
@@ -213,15 +222,6 @@ defmodule AshStorage.Service.Disk do
     end
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
-  @impl true
-  def exists?(key, %AshStorage.Service.Context{} = ctx) do
-    case path(key, ctx) do
-      {:ok, safe_path} -> {:ok, File.exists?(safe_path)}
-      {:error, reason} -> {:error, error(ctx, :exists?, key, reason)}
-    end
-  end
-
   # sobelow_skip ["Crypto.WeakHash", "Traversal.FileModule"]
   @impl true
   def head(key, %AshStorage.Service.Context{} = ctx) do
@@ -261,25 +261,6 @@ defmodule AshStorage.Service.Disk do
 
   defp present(""), do: nil
   defp present(value), do: value
-
-  @impl true
-  def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
-    case Keyword.get(ctx.service_opts, :base_url) do
-      base_url when is_binary(base_url) ->
-        {:ok,
-         %{
-           url: "#{base_url}/disk/#{key}",
-           method: :put,
-           headers: %{
-             "content-type" =>
-               Keyword.get(ctx.service_opts, :content_type, "application/octet-stream")
-           }
-         }}
-
-      _ ->
-        {:error, error(ctx, :direct_upload, key, :missing_base_url)}
-    end
-  end
 
   defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
 

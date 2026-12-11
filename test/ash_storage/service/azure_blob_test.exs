@@ -422,7 +422,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       start_mock_azure()
     end
 
-    test "upload, download, exists?, and delete round-trip through HTTP", %{
+    test "upload, head, download and delete round-trip through HTTP", %{
       endpoint_url: endpoint_url,
       server_state: server_state
     } do
@@ -430,10 +430,10 @@ defmodule AshStorage.Service.AzureBlobTest do
       key = "folder/hello.txt"
 
       assert :ok = AzureBlob.upload(key, "hello azure", ctx)
-      assert {:ok, true} = AzureBlob.exists?(key, ctx)
+      assert {:ok, %{}} = AzureBlob.head(key, ctx)
       assert {:ok, "hello azure"} = AzureBlob.download(key, ctx)
       assert :ok = AzureBlob.delete(key, ctx)
-      assert {:ok, false} = AzureBlob.exists?(key, ctx)
+      assert {:error, %AshStorage.Error.NotFound{operation: :head}} = AzureBlob.head(key, ctx)
 
       assert {:error, %AshStorage.Error.NotFound{operation: :download, key: ^key}} =
                AzureBlob.download(key, ctx)
@@ -482,7 +482,7 @@ defmodule AshStorage.Service.AzureBlobTest do
 
       :ok = AzureBlob.upload(key, "data", ctx)
       {:ok, _} = AzureBlob.download(key, ctx)
-      {:ok, true} = AzureBlob.exists?(key, ctx)
+      {:ok, _} = AzureBlob.head(key, ctx)
       :ok = AzureBlob.delete(key, ctx)
 
       for request <- recorded_requests(server_state) do
@@ -565,12 +565,12 @@ defmodule AshStorage.Service.AzureBlobTest do
                AzureBlob.delete(key, ctx)
     end
 
-    test "surfaces unexpected exists? statuses as errors", %{endpoint_url: endpoint_url} do
+    test "surfaces unexpected head statuses as errors", %{endpoint_url: endpoint_url} do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
 
-      assert {:error, %AshStorage.Error.Invalid{operation: :exists?, reason: 400}} =
-               AzureBlob.exists?(key, ctx)
+      assert {:error, %AshStorage.Error.Invalid{operation: :head, reason: 400}} =
+               AzureBlob.head(key, ctx)
     end
   end
 

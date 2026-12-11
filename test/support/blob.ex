@@ -50,7 +50,6 @@ defmodule AshStorage.Test.Blob do
             {AshStorage.Service.Mirror,
              primary: :test, mirrors: [:legacy_mirror_a, :legacy_mirror_b]}
 
-    service :no_head, {AshStorage.Test.NoHeadService, []}
     service :multipart_etag, {AshStorage.Test.MultipartEtagService, []}
     service :actor_required, {AshStorage.Test.ActorRequiredService, []}
     service :checksum_verifying, {AshStorage.Test.ChecksumVerifyingService, []}

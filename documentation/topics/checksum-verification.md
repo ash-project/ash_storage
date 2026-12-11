@@ -88,9 +88,8 @@ When `head/2` returns no MD5, AttachBlob falls back to a tier-3 decision:
 - If `blob.checksum` is empty, the attach succeeds and a
   `Logger.warning/1` is emitted so operators see the gap.
 
-Services that don't implement the optional `head/2` callback at all skip
-auto-confirmation entirely; AttachBlob logs a warning once per service
-module so the gap is visible.
+Every service implements `head/2`, so every direct upload is confirmed
+this way before it is attached.
 
 ## Multipart / block-based uploads (planned)
 

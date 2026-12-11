@@ -208,17 +208,6 @@ defmodule AshStorage.Service.DiskTest do
     end
   end
 
-  describe "exists?/2" do
-    test "returns true for existing file", %{ctx: ctx, root: root} do
-      File.write!(Path.join(root, "test.txt"), "hello")
-      assert {:ok, true} = Disk.exists?("test.txt", ctx)
-    end
-
-    test "returns false for missing file", %{ctx: ctx} do
-      assert {:ok, false} = Disk.exists?("nonexistent.txt", ctx)
-    end
-  end
-
   describe "url/2" do
     test "generates a URL with the base_url and key", %{ctx: ctx} do
       assert Disk.url("abc/test.txt", ctx) == "http://localhost:4000/storage/abc/test.txt"
@@ -394,13 +383,6 @@ defmodule AshStorage.Service.DiskTest do
       assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.delete("k", ctx)
     end
 
-    test "a direct upload without a :base_url is invalid", %{root: root} do
-      ctx = Context.new(root: root)
-
-      assert {:error, %Error.Invalid{operation: :direct_upload, reason: :missing_base_url}} =
-               Disk.direct_upload("k", ctx)
-    end
-
     test "any other file-system error is unavailable", %{ctx: ctx} do
       # A name longer than the file system allows: :enametoolong
       key = String.duplicate("a", 300)
@@ -426,26 +408,6 @@ defmodule AshStorage.Service.DiskTest do
     test "returns not_found for a directory", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
       assert {:error, %Error.NotFound{}} = Disk.file_path("a", ctx)
-    end
-  end
-
-  describe "direct_upload/2" do
-    test "generates upload URL and headers", %{ctx: ctx} do
-      assert {:ok, %{url: url, headers: headers}} = Disk.direct_upload("my-key", ctx)
-      assert url == "http://localhost:4000/storage/disk/my-key"
-      assert headers["content-type"] == "application/octet-stream"
-    end
-
-    test "uses provided content_type", %{root: root} do
-      ctx =
-        Context.new(
-          root: root,
-          base_url: "http://localhost:4000/storage",
-          content_type: "image/png"
-        )
-
-      assert {:ok, %{headers: headers}} = Disk.direct_upload("my-key", ctx)
-      assert headers["content-type"] == "image/png"
     end
   end
 
@@ -522,13 +484,6 @@ defmodule AshStorage.Service.DiskTest do
       end
 
       assert File.exists?(outside)
-    end
-
-    test "exists?/2 rejects them", %{ctx: ctx, outside: outside} do
-      for key <- unsafe_keys(outside) do
-        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.exists?(key, ctx),
-               "key: #{key}"
-      end
     end
 
     test "keys with .. that stay inside the root are allowed", %{ctx: ctx, root: root} do

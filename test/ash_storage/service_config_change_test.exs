@@ -3,6 +3,7 @@ defmodule AshStorage.ServiceConfigChangeTest do
   use ExUnit.Case, async: false
 
   alias AshStorage.Operations
+  alias AshStorage.Service.Context
   alias AshStorage.Test.{Blob, ConfigurablePost}
 
   @root Path.join(System.tmp_dir!(), "ash_storage_service_config_change")
@@ -86,16 +87,16 @@ defmodule AshStorage.ServiceConfigChangeTest do
   test "replacing via AttachBlob deletes the old file from the blob's service" do
     {post, blob} = post_with_avatar_in_archive()
 
+    # Disk takes no direct uploads, so the host's name moves to the Test service
+    Application.put_env(:ash_storage, AshStorage.Test.Blob,
+      services: [configurable: {AshStorage.Service.Test, []}, archive: disk(@old_root)]
+    )
+
     {:ok, upload} =
       Operations.prepare_direct_upload(ConfigurablePost, :avatar, filename: "new.jpg")
 
     new_blob = AshStorage.Test.Helpers.prepared_blob!(upload, Blob)
-
-    AshStorage.Service.Disk.upload(
-      new_blob.key,
-      "new avatar",
-      AshStorage.Service.Context.new(root: @new_root)
-    )
+    :ok = AshStorage.Service.Test.upload(new_blob.key, "new avatar", Context.new([]))
 
     post
     |> Ash.Changeset.for_update(:attach_avatar_blob, %{
@@ -104,7 +105,7 @@ defmodule AshStorage.ServiceConfigChangeTest do
     |> Ash.update!()
 
     refute File.exists?(Path.join(@old_root, blob.key))
-    assert File.exists?(Path.join(@new_root, new_blob.key))
+    assert AshStorage.Service.Test.exists?(new_blob.key)
   end
 
   test "replacing via a file argument deletes the old file from the blob's service" do

@@ -62,11 +62,6 @@ defmodule AshStorage.Test.ServicePost do
   end
 end
 
-defmodule AshStorage.Test.NoHeadPost do
-  @moduledoc false
-  use AshStorage.Test.ServicePost, service: :no_head
-end
-
 defmodule AshStorage.Test.MultipartEtagPost do
   @moduledoc false
   use AshStorage.Test.ServicePost, service: :multipart_etag

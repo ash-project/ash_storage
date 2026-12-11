@@ -43,9 +43,12 @@ if Code.ensure_loaded?(ReqS3) do
       `download/2`. Defaults to `false`; see the `AshStorage.Service`
       `download/2` callback docs for the raw-bytes contract.
 
+    ## Capabilities
+
+    `:direct_upload`.
     """
 
-    @behaviour AshStorage.Service
+    use AshStorage.Service
 
     alias AshStorage.Error
     alias AshStorage.Service.HttpErrors
@@ -56,6 +59,9 @@ if Code.ensure_loaded?(ReqS3) do
 
     @default_access_key_id_env "AWS_ACCESS_KEY_ID"
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
+
+    @impl true
+    def capabilities(_ctx), do: [:direct_upload]
 
     @impl true
     def upload(key, data, %AshStorage.Service.Context{} = ctx) do
@@ -130,27 +136,6 @@ if Code.ensure_loaded?(ReqS3) do
 
           {:error, exception} ->
             {:error, HttpErrors.from_transport(ctx.service, :delete, key, exception)}
-        end
-      end
-    end
-
-    @impl true
-    def exists?(key, %AshStorage.Service.Context{} = ctx) do
-      full_key = prefixed_key(key, ctx)
-
-      with {:ok, request} <- req(ctx, :exists?, key) do
-        case Req.head(request, url: "/#{full_key}") do
-          {:ok, %{status: 200}} ->
-            {:ok, true}
-
-          {:ok, %{status: 404}} ->
-            {:ok, false}
-
-          {:ok, %{status: status}} ->
-            {:error, HttpErrors.from_status(ctx.service, :exists?, key, status, nil)}
-
-          {:error, exception} ->
-            {:error, HttpErrors.from_transport(ctx.service, :exists?, key, exception)}
         end
       end
     end

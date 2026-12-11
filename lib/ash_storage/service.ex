@@ -11,10 +11,14 @@ defmodule AshStorage.Service do
 
   ## Implementing a Service
 
-  To implement a custom storage service, define a module that adopts this behaviour:
+  To implement a custom storage service, define a module that uses this
+  module:
 
       defmodule MyApp.Storage.CustomService do
-        @behaviour AshStorage.Service
+        use AshStorage.Service
+
+        @impl true
+        def capabilities(_context), do: []
 
         @impl true
         def upload(key, data, context) do
@@ -22,8 +26,28 @@ defmodule AshStorage.Service do
           # Upload implementation
         end
 
-        # ... implement all callbacks
+        # ... implement the other callbacks
       end
+
+  `use AshStorage.Service` sets the behaviour. Use it rather than
+  `@behaviour AshStorage.Service`: a later version can give an optional
+  callback a default through it without breaking your service.
+
+  ## Capabilities
+
+  `c:capabilities/1` lists what may be done with the service as the context
+  configures it. What it does not list is refused:
+
+  - `:direct_upload` - `c:direct_upload/2` may be called, so
+    `AshStorage.Operations.prepare_direct_upload/3` works for attachments
+    on the service. Without it that call returns
+    `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
+    before any blob is created.
+
+  A name outside this list raises `ArgumentError` where the library reads
+  the capabilities, and `AshStorage.Services.validate!/1` reports it. The
+  callback is called before each use that depends on a capability, so keep
+  it pure and cheap.
 
   ## Keys
 
@@ -61,6 +85,26 @@ defmodule AshStorage.Service do
   alias AshStorage.Service.Context
 
   @type key :: String.t()
+  @type capability :: :direct_upload
+
+  @capabilities [:direct_upload]
+
+  @doc false
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour AshStorage.Service
+    end
+  end
+
+  @doc false
+  @spec known_capabilities() :: [capability()]
+  def known_capabilities, do: @capabilities
+
+  @doc """
+  What may be done with the service as `context` configures it. See
+  "Capabilities" above.
+  """
+  @callback capabilities(Context.t()) :: [capability()]
 
   @doc """
   Upload a file to the storage service.
@@ -131,11 +175,6 @@ defmodule AshStorage.Service do
   @callback delete(key(), Context.t()) :: :ok | {:error, AshStorage.Error.t()}
 
   @doc """
-  Check if a file exists in the storage service.
-  """
-  @callback exists?(key(), Context.t()) :: {:ok, boolean()} | {:error, AshStorage.Error.t()}
-
-  @doc """
   Generate a URL for accessing a file.
 
   Service-specific options like `:expires_in`, `:disposition`, `:filename`,
@@ -144,23 +183,9 @@ defmodule AshStorage.Service do
   @callback url(key(), Context.t()) :: String.t()
 
   @doc """
-  Upload multiple files to the storage service in bulk.
-
-  Receives a list of `{key, data}` tuples. Services that support bulk/multipart
-  uploads can override this for efficiency.
-  """
-  @callback upload_many([{key(), iodata() | File.Stream.t()}], Context.t()) ::
-              :ok | {:error, AshStorage.Error.t()}
-
-  @doc """
-  Delete multiple files from the storage service in bulk.
-
-  Services that support bulk deletes can override this for efficiency.
-  """
-  @callback delete_many([key()], Context.t()) :: :ok | {:error, AshStorage.Error.t()}
-
-  @doc """
   Generate a signed URL or form for direct client-side upload.
+
+  Needed, and called, only when `c:capabilities/1` grants `:direct_upload`.
 
   Returns a map with at minimum a `:url` key. Depending on the service,
   it may also include `:headers` (for signed PUT URLs such as S3 presigned
@@ -185,11 +210,8 @@ defmodule AshStorage.Service do
 
   Returns `{:ok, info}` with whichever of `:etag`, `:content_md5`, and
   `:byte_size` the service can provide; values the service cannot determine
-  are `nil`. Used by `AshStorage.Changes.AttachBlob` to confirm direct
-  uploads before linking.
-
-  Services that don't implement this callback skip auto-confirmation; the
-  framework logs a warning once per such service module so the gap is visible.
+  are `nil`, and a missing key is `AshStorage.Error.NotFound`. Used by
+  `AshStorage.Changes.AttachBlob` to confirm direct uploads before linking.
   """
   @callback head(key(), Context.t()) ::
               {:ok,
@@ -200,9 +222,5 @@ defmodule AshStorage.Service do
                }}
               | {:error, AshStorage.Error.t()}
 
-  @optional_callbacks upload_many: 2,
-                      delete_many: 2,
-                      direct_upload: 2,
-                      head: 2,
-                      stream_download: 2
+  @optional_callbacks direct_upload: 2, stream_download: 2
 end

@@ -170,7 +170,7 @@ defmodule AshStorage.Pipeline do
   variant nor `:purging`, else the result is `:invalid_signed_blob_id` too.
   When `record` already links this blob under the target's attachment it is
   `:linked`, and nothing else is asked. Otherwise the service confirms the
-  upload with `head/2`, when it has one: the blob's checksum must match the
+  upload with `head/2`: the blob's checksum must match the
   service's, an empty one is filled in from it. A `:pending` blob becomes
   `:stored` in the same update.
   """
@@ -230,12 +230,8 @@ defmodule AshStorage.Pipeline do
   end
 
   defp check_upload(blob, service_mod, ctx) do
-    if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
-      with {:ok, info} <- service_mod.head(blob.key, ctx) do
-        compare_checksum(blob, service_md5(info), ctx)
-      end
-    else
-      {:ok, %{}}
+    with {:ok, info} <- service_mod.head(blob.key, ctx) do
+      compare_checksum(blob, service_md5(info), ctx)
     end
   end
 

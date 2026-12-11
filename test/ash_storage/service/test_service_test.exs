@@ -49,17 +49,6 @@ defmodule AshStorage.Service.TestServiceTest do
     end
   end
 
-  describe "exists?/2" do
-    test "returns true for stored file", %{ctx: ctx} do
-      TestService.upload("file.txt", "data", ctx)
-      assert {:ok, true} = TestService.exists?("file.txt", ctx)
-    end
-
-    test "returns false for missing file", %{ctx: ctx} do
-      assert {:ok, false} = TestService.exists?("missing", ctx)
-    end
-  end
-
   describe "list_keys/1" do
     test "returns all stored keys" do
       opts = [name: @table]

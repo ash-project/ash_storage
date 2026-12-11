@@ -14,7 +14,6 @@ defmodule AshStorage.Test.PolymorphicAttachment do
     host "matrix_post", AshStorage.Test.Matrix.Plain.Post
     host "configurable_post", AshStorage.Test.ConfigurablePost
     host "key_rules_post", AshStorage.Test.KeyRulesPost
-    host "no_head_post", AshStorage.Test.NoHeadPost
     host "multipart_etag_post", AshStorage.Test.MultipartEtagPost
     host "actor_required_post", AshStorage.Test.ActorRequiredPost
     host "checksum_verifying_post", AshStorage.Test.ChecksumVerifyingPost

@@ -13,8 +13,14 @@ The flow has two steps:
 
 Direct uploads require a storage service that can delegate client uploads via signed URLs or forms.
 `AshStorage.Service.S3` supports S3 presigned URLs/forms, and
-`AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs. Declare the
-service on the blob resource:
+`AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs. A service
+takes direct uploads when it grants `:direct_upload` (see "Capabilities" in
+`AshStorage.Service`): S3, AzureBlob and the Test service do;
+`AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
+`AshStorage.Operations.prepare_direct_upload/3` returns
+`{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}` for an
+attachment on them, before any blob is created. Declare the service on the
+blob resource:
 
 ```elixir
 services do
@@ -206,8 +212,7 @@ await fetch("/api/posts", {
 No separate confirm step — the blob is attached as part of the normal action.
 
 Before the record is written, the action verifies the signed blob id, reads the
-blob and asks the service whether the upload arrived intact (with `head/2`, for
-services that have it). An id that is not valid here, a checksum that does not
+blob and asks the service whether the upload arrived intact (with `head/2`). An id that is not valid here, a checksum that does not
 match, a variant blob or a blob marked for purge fails the action before
 anything is saved. Sending back the blob the record already has, as a form that
 re-submits its current value does, changes nothing and asks the service

@@ -41,7 +41,7 @@ defmodule AshStorage.Test.RefusingUploadService do
     end
 
     with pid when is_pid(pid) <- :persistent_term.get(@watcher, nil),
-         {:ok, false} <- AshStorage.Service.Test.exists?(key, ctx) do
+         false <- AshStorage.Service.Test.exists?(key, ctx.service_opts) do
       send(pid, {:missing_delete, key})
     end
 

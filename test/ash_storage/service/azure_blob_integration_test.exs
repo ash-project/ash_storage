@@ -185,19 +185,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
                AzureBlob.upload(key, "actual", ctx)
 
-      assert {:ok, false} = AzureBlob.exists?(key, ctx())
-    end
-  end
-
-  describe "exists?/2" do
-    test "returns true for existing key" do
-      key = unique_key()
-      AzureBlob.upload(key, "data", ctx())
-      assert {:ok, true} = AzureBlob.exists?(key, ctx())
-    end
-
-    test "returns false for missing key" do
-      assert {:ok, false} = AzureBlob.exists?(unique_key(), ctx())
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, ctx())
     end
   end
 
@@ -205,10 +193,10 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     test "deletes an existing blob" do
       key = unique_key()
       AzureBlob.upload(key, "data", ctx())
-      assert {:ok, true} = AzureBlob.exists?(key, ctx())
+      assert {:ok, _} = AzureBlob.head(key, ctx())
 
       assert :ok = AzureBlob.delete(key, ctx())
-      assert {:ok, false} = AzureBlob.exists?(key, ctx())
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, ctx())
     end
 
     test "succeeds for missing key" do
@@ -316,10 +304,10 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         |> Context.new()
 
       assert :ok = AzureBlob.upload(key, "sas token content", sas_ctx)
-      assert {:ok, true} = AzureBlob.exists?(key, sas_ctx)
+      assert {:ok, _} = AzureBlob.head(key, sas_ctx)
       assert {:ok, "sas token content"} = AzureBlob.download(key, sas_ctx)
       assert :ok = AzureBlob.delete(key, sas_ctx)
-      assert {:ok, false} = AzureBlob.exists?(key, sas_ctx)
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, sas_ctx)
     end
   end
 
@@ -423,7 +411,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       # Purge should remove from Azure Blob Storage, through the service the
       # row names.
       {:ok, _} = AshStorage.Operations.purge(post, :avatar)
-      assert {:ok, false} = AzureBlob.exists?(blob.key, ctx())
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(blob.key, ctx())
     after
       Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
@@ -466,7 +454,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
       # Calling :purge_blob directly drives the same code path AshOban would.
       assert :ok = Ash.destroy(blob, action: :purge_blob)
-      assert {:ok, false} = AzureBlob.exists?(blob.key, ctx())
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(blob.key, ctx())
     after
       Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end

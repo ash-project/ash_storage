@@ -130,7 +130,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
                S3.upload(key, "actual", ctx)
 
-      assert {:ok, false} = S3.exists?(key, ctx())
+      assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
     end
 
     test "records ctx.content_type on the stored object" do
@@ -163,26 +163,14 @@ defmodule AshStorage.Service.S3IntegrationTest do
     end
   end
 
-  describe "exists?/2" do
-    test "returns true for existing key" do
-      key = unique_key()
-      S3.upload(key, "data", ctx())
-      assert {:ok, true} = S3.exists?(key, ctx())
-    end
-
-    test "returns false for missing key" do
-      assert {:ok, false} = S3.exists?(unique_key(), ctx())
-    end
-  end
-
   describe "delete/2" do
     test "deletes an existing object" do
       key = unique_key()
       S3.upload(key, "data", ctx())
-      assert {:ok, true} = S3.exists?(key, ctx())
+      assert {:ok, _} = S3.head(key, ctx())
 
       assert :ok = S3.delete(key, ctx())
-      assert {:ok, false} = S3.exists?(key, ctx())
+      assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
     end
 
     test "succeeds for missing key" do
@@ -318,7 +306,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
       # Purge should remove from S3
       {:ok, _} = AshStorage.Operations.purge(post, :avatar)
-      assert {:ok, false} = S3.exists?(blob.key, ctx())
+      assert {:error, %AshStorage.Error.NotFound{}} = S3.head(blob.key, ctx())
     after
       Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end

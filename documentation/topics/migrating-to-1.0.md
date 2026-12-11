@@ -2523,3 +2523,90 @@ end
 ```
 
 `delete/2` returns `:ok` for a key with no file, not `NotFound`.
+
+### A service states what it grants
+
+What changed: a service implements `capabilities/1`, which lists what may
+be done with it as its context configures it, and `head/2`, which is no
+longer optional. It should `use AshStorage.Service` rather than set
+`@behaviour AshStorage.Service`, so that a later version can give an
+optional callback a default without breaking it. The callbacks
+`exists?/2`, `upload_many/2` and `delete_many/2` are removed: the library
+never called the last two, and `head/2` answers what `exists?/2` did.
+
+The only capability so far is `:direct_upload`: a service that grants it
+takes `AshStorage.Operations.prepare_direct_upload/3`, which calls its
+`direct_upload/2`. Without it that call returns
+`{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
+before any blob is created. `AshStorage.Service.S3`,
+`AshStorage.Service.AzureBlob` and `AshStorage.Service.Test` grant it.
+`AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
+their `direct_upload/2` is removed: Disk's returned a URL that nothing
+received (#81), and a Mirror's went to its primary alone (#78). A name
+outside the known capabilities raises `ArgumentError` naming the module,
+and `AshStorage.Services.validate!/1` reports it, as it reports a module
+without `capabilities/1` or `head/2`, one whose `capabilities/1` does not
+return a list, and one that grants `:direct_upload` without
+`direct_upload/2`.
+
+A direct upload is confirmed with `head/2` before it is attached. A service
+without `head/2` used to skip that check; every service has it now.
+
+Who this affects: custom services; code that calls `exists?/2`,
+`upload_many/2` or `delete_many/2`; applications that prepare direct uploads
+for an attachment on Disk or on a Mirror.
+
+What to do: in a custom service, `use AshStorage.Service`, add
+`capabilities/1` and `head/2`, and remove the three callbacks.
+
+```elixir
+# before
+defmodule MyApp.Storage.CustomService do
+  @behaviour AshStorage.Service
+
+  @impl true
+  def exists?(key, ctx), do: {:ok, MyApp.Store.member?(key, ctx)}
+
+  @impl true
+  def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
+
+  # upload/3, download/2, delete/2, url/2 ...
+end
+```
+
+```elixir
+# after
+defmodule MyApp.Storage.CustomService do
+  use AshStorage.Service
+
+  @impl true
+  def capabilities(_ctx), do: [:direct_upload]
+
+  @impl true
+  def head(key, ctx) do
+    case MyApp.Store.stat(key, ctx) do
+      {:ok, size} -> {:ok, %{etag: nil, content_md5: nil, byte_size: size}}
+      :missing -> {:error, %AshStorage.Error.NotFound{operation: :head, key: key}}
+    end
+  end
+
+  @impl true
+  def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
+
+  # upload/3, download/2, delete/2, url/2 ...
+end
+```
+
+Replace a call of `exists?/2` with `head/2`:
+
+```elixir
+# before
+{:ok, true} = MyApp.Storage.CustomService.exists?(key, ctx)
+
+# after
+{:ok, _info} = MyApp.Storage.CustomService.head(key, ctx)
+```
+
+For an attachment on Disk or on a Mirror that took direct uploads, name a
+service that grants `:direct_upload` on that attachment, or upload through
+the server with `AshStorage.Operations.attach/4`.

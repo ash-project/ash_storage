@@ -23,9 +23,14 @@ defmodule AshStorage.Service.Test do
   ## Options
 
   - `:name` - The name of the ETS table (default: `AshStorage.Service.Test`)
+
+  ## Capabilities
+
+  `:direct_upload`: `direct_upload/2` returns a URL under `:base_url`, which
+  nothing receives; a test puts the bytes in with `upload/3`.
   """
 
-  @behaviour AshStorage.Service
+  use AshStorage.Service
 
   @default_table __MODULE__
 
@@ -69,6 +74,9 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
+  def capabilities(_ctx), do: [:direct_upload]
+
+  @impl true
   def upload(key, io, %AshStorage.Service.Context{} = ctx) do
     do_upload(key, io, ctx.service_opts)
   end
@@ -91,11 +99,6 @@ defmodule AshStorage.Service.Test do
   @impl true
   def delete(key, %AshStorage.Service.Context{} = ctx) do
     do_delete(key, ctx.service_opts)
-  end
-
-  @impl true
-  def exists?(key, %AshStorage.Service.Context{} = ctx) do
-    {:ok, do_exists?(key, ctx.service_opts)}
   end
 
   @doc """

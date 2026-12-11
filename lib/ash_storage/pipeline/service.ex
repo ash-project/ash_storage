@@ -41,6 +41,53 @@ defmodule AshStorage.Pipeline.Service do
     end
   end
 
+  @doc """
+  What `module` grants as `ctx` configures it. A name outside the closed set
+  raises `ArgumentError` naming the module.
+  """
+  @spec capabilities(module(), Context.t()) :: [AshStorage.Service.capability()]
+  def capabilities(module, %Context{} = ctx) do
+    granted = module.capabilities(ctx)
+    known = AshStorage.Service.known_capabilities()
+
+    case granted do
+      list when is_list(list) ->
+        case Enum.reject(list, &(&1 in known)) do
+          [] -> list
+          unknown -> raise ArgumentError, unknown_message(module, unknown, known)
+        end
+
+      other ->
+        raise ArgumentError,
+              "#{inspect(module)}.capabilities/1 returned #{inspect(other)}, not a list of " <>
+                "capabilities"
+    end
+  end
+
+  defp unknown_message(module, unknown, known) do
+    "#{inspect(module)}.capabilities/1 grants #{Enum.map_join(unknown, ", ", &inspect/1)}, " <>
+      "which is not a capability; the capabilities are #{Enum.map_join(known, ", ", &inspect/1)}"
+  end
+
+  @doc """
+  `:ok` when `module` grants `capability` as `ctx` configures it, else
+  `AshStorage.Error.Unsupported` for `operation`.
+  """
+  @spec check_grant(module(), Context.t(), AshStorage.Service.capability(), atom()) ::
+          :ok | {:error, AshStorage.Error.Unsupported.t()}
+  def check_grant(module, %Context{} = ctx, capability, operation) do
+    if capability in capabilities(module, ctx) do
+      :ok
+    else
+      {:error,
+       %AshStorage.Error.Unsupported{
+         service: ctx.service,
+         operation: operation,
+         capability: capability
+       }}
+    end
+  end
+
   @doc "The text a blob's row holds for the service `name`."
   @spec stored_name(Services.name()) :: String.t()
   def stored_name(name) when is_atom(name), do: Atom.to_string(name)

@@ -21,9 +21,6 @@ defmodule AshStorage.Plug.ProxyTest do
     end
 
     @impl true
-    def exists?(_, _), do: {:ok, true}
-
-    @impl true
     def url(key, _), do: "https://example.test/#{key}"
   end
 

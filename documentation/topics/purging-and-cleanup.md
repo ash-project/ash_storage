@@ -128,7 +128,6 @@ that follows an upload:
 | S3 direct upload by `PUT` | 24 hours |
 | S3 direct upload by `POST` form | 1 hour |
 | Azure Blob Storage direct upload | 900 seconds by default, `:direct_upload_expires_in` |
-| Disk direct upload | does not expire (the URL is not signed) |
 | Signed blob id | a day by default, never longer than the grace period |
 
 A signed blob id cannot be issued for longer than the grace period: a

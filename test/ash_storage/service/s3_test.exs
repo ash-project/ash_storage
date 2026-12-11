@@ -121,7 +121,7 @@ defmodule AshStorage.Service.S3Test do
       missing = %AshStorage.Error.Invalid{reason: :missing_credentials, key: "k"}
 
       assert {:error, %{missing | operation: :download}} == S3.download("k", ctx)
-      assert {:error, %{missing | operation: :exists?}} == S3.exists?("k", ctx)
+      assert {:error, %{missing | operation: :head}} == S3.head("k", ctx)
       assert {:error, %{missing | operation: :direct_upload}} == S3.direct_upload("k", ctx)
 
       assert_raise ArgumentError, ~r/could not generate S3 presigned URL/, fn ->
