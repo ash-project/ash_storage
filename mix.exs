@@ -126,6 +126,7 @@ defmodule AshStorage.MixProject do
           AshStorage.Plug.Redirect
         ],
         Utilities: [
+          AshStorage.BlobState,
           AshStorage.Key,
           AshStorage.Token
         ],
