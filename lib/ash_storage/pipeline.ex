@@ -376,6 +376,7 @@ defmodule AshStorage.Pipeline do
                "status" => "pending",
                "module" => to_string(module),
                "opts" => Map.new(opts, fn {k, v} -> {to_string(k), v} end),
+               "version" => variant.version,
                "resource" => to_string(target.resource),
                "attachment" => to_string(target.attachment.name)
              }}
