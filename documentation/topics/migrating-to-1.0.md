@@ -850,6 +850,99 @@ attachment resources in one repo: a job finds an analyzer through the
 attachment rows, and the attach's write of the row and its mark on the blob
 commit together only when both are in one transaction.
 
+## `analyzers` becomes `ash_storage`, with entries by name
+
+What changed:
+
+- The blob attribute `analyzers` is replaced by `ash_storage`, a private map
+  that is not writable and not nullable, with the library's bookkeeping on the
+  blob. The analyzers' entries are under `"analyzers"`, keyed by the
+  analyzer's name instead of its module:
+  `%{"v" => 1, "analyzers" => %{"image_dimensions" => %{"status" => "complete"}}}`.
+  A service's `upload/3` can no longer return analyzer entries.
+- `AshStorage.Operations.run_analyzer/3` takes the analyzer's name,
+  `run_analyzer(blob, :image_dimensions)`, instead of its module.
+- The blob resource's `:complete_analysis` action takes the arguments
+  `analyzer` (the name), `status`, `result` and `error`, instead of
+  `analyzer_key`, `status`, `metadata_to_merge` and `error`. It is no longer
+  atomic: it reads the blob's row again under the lock on it and writes the
+  entry from that row, on every data layer. An `analyzer` the blob has no
+  entry for is an `Ash.Error.Changes.InvalidArgument` and writes nothing;
+  before, it raised on ETS and was not refused on Postgres.
+  A `status` other than `"complete"`, `"error"`, `"skipped"` or `"stale"` is
+  refused the same way. `AshStorage.BlobResource` documents when the action
+  runs.
+- `:run_pending_analyzers` runs without a transaction. The download and the
+  analyzers no longer hold the blob's row, and each analyzer's outcome is
+  written on its own: an outcome recorded before a later analyzer raises
+  stays, and the job retries only what is still pending. A change or hook of
+  yours on that action no longer runs in a transaction with the analyzers'
+  writes.
+
+Who this affects: every application with a blob table; code that reads
+`blob.analyzers`, calls `run_analyzer/3`, or calls or hooks into
+`:complete_analysis`; and blob resources with a calculation over `analyzers`,
+such as `calculate :analysis, :map, expr(analyzers)`, which this guide
+suggested before and which no longer compiles.
+
+What to do:
+
+1. Generate the migration, answering no when the generator asks whether
+   `analyzers` is renamed to `ash_storage`. It adds `ash_storage` and drops
+   `analyzers`. Between the two, copy the entries over, naming each analyzer
+   module as your DSL names it. Entries of modules you do not list are
+   dropped. The migration then reads:
+
+   ```elixir
+   def up do
+     alter table(:storage_blobs) do
+       add :ash_storage, :map, null: false, default: %{}
+     end
+
+     # Each analyzer module, with the name it has in your DSL
+     execute """
+     WITH names (module, name) AS (
+       VALUES ('Elixir.MyApp.ImageDimensions', 'image_dimensions'),
+              ('Elixir.MyApp.FileInfo', 'file_info')
+     )
+     UPDATE storage_blobs AS b
+     SET ash_storage = jsonb_build_object(
+           'v', 1,
+           'analyzers', coalesce((
+             SELECT jsonb_object_agg(
+                      names.name,
+                      jsonb_strip_nulls(jsonb_build_object(
+                        'status', entry.value ->> 'status',
+                        'error', entry.value ->> 'error')))
+             FROM jsonb_each(b.analyzers) AS entry
+             JOIN names ON names.module = entry.key
+           ), '{}'::jsonb))
+     WHERE b.analyzers IS NOT NULL AND b.analyzers <> '{}'::jsonb
+     """
+
+     execute """
+     UPDATE storage_blobs AS b
+     SET pending_analyzers = EXISTS (
+       SELECT 1
+       FROM jsonb_each(coalesce(b.ash_storage -> 'analyzers', '{}'::jsonb)) AS entry
+       WHERE entry.value ->> 'status' = 'pending')
+     WHERE b.pending_analyzers
+     """
+
+     alter table(:storage_blobs) do
+       remove :analyzers
+     end
+   end
+   ```
+
+   Old code cannot run against the new column, so stop it before you
+   migrate, or keep the `remove` for a later migration.
+2. Read `blob.ash_storage["analyzers"]["<name>"]` where you read
+   `blob.analyzers["<module>"]`, and pass names to `run_analyzer/3`.
+3. In a notifier or change on `:complete_analysis`, read the `analyzer` and
+   `result` arguments.
+4. Delete a calculation over `analyzers`.
+
 ## A warning for a host without multitenancy over tenant-scoped storage
 
 What changed: a host resource without a multitenancy strategy, whose blob
@@ -1161,7 +1254,7 @@ accept list could change them. Now:
 
 | Resource | Public, writable | Public, not writable | Private, not writable |
 |---|---|---|---|
-| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `analyzers`, `state`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `inserted_at`, `updated_at` |
+| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `ash_storage`, `state`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `inserted_at`, `updated_at` |
 | Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys, `inserted_at` |
 
 Relationships stay public. The generated actions accept no input; the library
@@ -1176,8 +1269,7 @@ into it, not replace it.
   only those. Over an attachment resource it shows `id`, `name` and the
   relationships.
 - Private attributes are still on the records your code loads, and your code
-  can still filter on them with `Ash.Query.filter/2`. `blob.analyzers` holds
-  each analyzer's status as before.
+  can still filter on them with `Ash.Query.filter/2`.
 - An action of yours that accepts a now non-writable attribute, such as
   `accept [:key]`, is reported when the resource compiles:
 
@@ -1196,11 +1288,11 @@ resource, and applications whose actions accept or change those attributes.
 
 What to do: remove the internal attributes from your actions' `accept`
 lists. To show a private value through an API on purpose, add a calculation,
-for example the analyzers' status:
+for example the blob's checksum:
 
 ```elixir
 calculations do
-  calculate :analysis, :map, expr(analyzers), public?: true
+  calculate :stored_checksum, :string, expr(checksum), public?: true
 end
 ```
 

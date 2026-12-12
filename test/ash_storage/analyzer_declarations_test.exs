@@ -126,7 +126,7 @@ defmodule AshStorage.AnalyzerDeclarationsTest do
   defp rerun(blob) do
     log =
       capture_log(fn ->
-        {:ok, blob} = Operations.run_analyzer(blob, OptsAnalyzer)
+        {:ok, blob} = Operations.run_analyzer(blob, :opts_analyzer)
         send(self(), {:rerun, blob})
       end)
 

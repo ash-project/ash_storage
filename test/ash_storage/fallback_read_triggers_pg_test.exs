@@ -32,7 +32,7 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
 
   alias __MODULE__.Storage.{Blob, Post}
 
-  @analyzer to_string(AshStorage.Test.TestAnalyzer)
+  @analyzer "test_analyzer"
 
   test "the triggers read through the fallback read" do
     assert Enum.map(AshOban.Info.oban_triggers(Blob), &{&1.name, &1.read_action}) == [
@@ -50,7 +50,7 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
 
     assert_enqueued(worker: worker(Blob, :run_pending_analyzers))
     assert %{failure: 0, success: 1} = drain(Blob, :run_pending_analyzers)
-    assert Ash.get!(Blob, blob.id).analyzers[@analyzer]["status"] == "complete"
+    assert Ash.get!(Blob, blob.id).ash_storage["analyzers"][@analyzer]["status"] == "complete"
 
     assert_enqueued(worker: worker(Blob, :run_pending_variants))
     assert %{failure: 0, success: 1} = drain(Blob, :run_pending_variants)

@@ -21,7 +21,7 @@ any name and type; everything that refers to a blob takes its type.
 | `service_name` | `text` | no | | private |
 | `service_opts` | `jsonb` | yes | `{}` | private |
 | `metadata` | `jsonb` | yes | `{}` | public, writable |
-| `analyzers` | `jsonb` | yes | `{}` | private |
+| `ash_storage` | `jsonb` | no | `{}` | private |
 | `state` | `text` | no | `stored` | private |
 | `pending_analyzers` | `boolean` | no | `false` | private |
 | `pending_variants` | `boolean` | no | `false` | private |
@@ -35,7 +35,7 @@ any name and type; everything that refers to a blob takes its type.
 be accepted by actions you declare. Private attributes are on the records your
 code loads but nowhere else: not in API layers, filters from outside, or the
 input of any action. Expose one with a calculation if you need to, such as
-`calculate :analysis, :map, expr(analyzers), public?: true`. `byte_size` is
+`calculate :stored_checksum, :string, expr(checksum), public?: true`. `byte_size` is
 `NULL` until a direct upload is confirmed. `checksum` is `"md5:<base64>"`; a
 value without a tag, written before the tag, is an MD5. See
 [Checksum verification](checksum-verification.md).
@@ -45,7 +45,8 @@ What the other columns hold:
 - `metadata`: the caller's metadata and what analyzers found;
 - `service_opts`: the service options the blob was stored with, for the jobs
   that later read or delete its file;
-- `analyzers`: each analyzer's status on the blob;
+- `ash_storage`: the library's bookkeeping on the blob, a map with a
+  version, `"v"`, and each analyzer's status under `"analyzers"`, by name;
 - `variant_of_blob_id`, `variant_name`, `variant_digest`: on a variant's row,
   its source blob, the variant's name, and a digest of its definition;
 - `inserted_at`, `updated_at`: added unless the resource declares attributes

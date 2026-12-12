@@ -31,7 +31,7 @@ defmodule AshStorage.BlobKeyNamePgTest do
 
   alias __MODULE__.Storage.{Blob, Post}
 
-  @analyzer to_string(AshStorage.Test.TestAnalyzer)
+  @analyzer "test_analyzer"
 
   setup do
     for sql <- [
@@ -97,7 +97,7 @@ defmodule AshStorage.BlobKeyNamePgTest do
     assert %{failure: 0} = drain(Blob, :run_pending_analyzers)
 
     blob = Ash.get!(Blob, blob.uid)
-    assert blob.analyzers[@analyzer]["status"] == "complete"
+    assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
     assert blob.metadata["line_count"] == 2
   end
 

@@ -92,9 +92,9 @@ defmodule AshStorage.OperationsScopeTest do
         Process.delete({Capture, :download, blob.key})
 
         assert {:ok, blob} =
-                 Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer, scope: scopes[@kind])
+                 Operations.run_analyzer(blob, :test_analyzer, scope: scopes[@kind])
 
-        assert blob.analyzers[to_string(AshStorage.Test.TestAnalyzer)]["status"] == "complete"
+        assert blob.ash_storage["analyzers"]["test_analyzer"]["status"] == "complete"
         assert seen?(Capture.captured_download_context(blob.key), tenant)
       end
     end

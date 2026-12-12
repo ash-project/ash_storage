@@ -85,7 +85,7 @@ defmodule AshStorage.AttachMatrixPgTest do
   @gaps %{}
 
   @entries [:action, :file_argument, :direct_upload]
-  @analyzer to_string(AshStorage.Test.TestAnalyzer)
+  @analyzer "test_analyzer"
 
   setup %{config: config} do
     %{m: configuration(config)}
@@ -153,13 +153,13 @@ defmodule AshStorage.AttachMatrixPgTest do
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.pending_analyzers
-          assert blob.analyzers[@analyzer]["status"] == "pending"
+          assert blob.ash_storage["analyzers"][@analyzer]["status"] == "pending"
           assert_enqueued(worker: worker(m.blob, :run_pending_analyzers))
 
           assert %{failure: 0} = drain(m.blob, :run_pending_analyzers)
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
-          assert blob.analyzers[@analyzer]["status"] == "complete"
+          assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
           assert blob.metadata["line_count"] == 2
           refute blob.pending_analyzers
         end)

@@ -394,7 +394,8 @@ defmodule AshStorage.Pipeline do
   end
 
   defp enqueue(blob, target, scope) do
-    if blob.pending_analyzers do
+    if blob.pending_analyzers and
+         Enum.any?(target.attachment.analyzers || [], &(&1.analyze == :oban)) do
       AshOban.run_trigger(
         blob,
         :run_pending_analyzers,

@@ -28,7 +28,7 @@ defmodule AshStorage.BlobResource do
   - the attributes `filename` and `metadata`, public and writable;
     `content_type` and `byte_size`, public; and the library's bookkeeping,
     private and not writable: `key`, `checksum`, `service_name`,
-    `service_opts`, `analyzers`, `state`, `pending_analyzers`,
+    `service_opts`, `ash_storage`, `state`, `pending_analyzers`,
     `pending_variants`, `inserted_at`, `updated_at`, `variant_of_blob_id`,
     `variant_name` and `variant_digest`;
   - the identities `:unique_key` and `:unique_variant`;
@@ -54,9 +54,8 @@ defmodule AshStorage.BlobResource do
   - `:destroy_blob` (destroy)
   - `:update_blob` (update)
   - `:mark_for_purge` (update) - moves the blob to `:purging`
-  - `:complete_analysis` (update) - records one analyzer's outcome:
-    its `status`, the metadata it found (`metadata_to_merge`), and when it
-    failed, the reason as text (`error`)
+  - `:complete_analysis` (update) - records one analyzer's outcome; see
+    below
   - `:create_variant` (create)
   - `:run_pending_analyzers` (update) - runs the `analyze: :oban`
     analyzers
@@ -72,6 +71,42 @@ defmodule AshStorage.BlobResource do
 
   None of them is primary. Declare create, update and destroy actions as you
   need them.
+
+  ## `:complete_analysis`
+
+  The library runs `:complete_analysis` once for each analyzer each time the
+  analyzer runs on a blob, whatever its outcome: eagerly in the attach that
+  records the analyzer, in the `:run_pending_analyzers` job for
+  `analyze: :oban`, and in `AshStorage.Operations.run_analyzer/3` for any
+  analyzer. It also runs for an analyzer the blob's attachments no longer
+  declare, to mark it `"stale"`. A notifier on the blob resource sees each
+  outcome there; match on the action's name. A change in the blob
+  resource's `changes` block applies to the generated actions too, and the
+  atomic ones among them, such as `:update_blob` and `:mark_for_purge`, then
+  fail unless the change implements `atomic/3`. The action's arguments:
+
+  - `analyzer` - the analyzer's name, as text, such as `"dimensions"`;
+  - `status` - `"complete"`, `"error"`, `"skipped"` (the analyzer does not
+    accept the blob's content type) or `"stale"`;
+  - `result` - the map the analyzer returned, merged into `metadata`; `%{}`
+    unless the status is `"complete"`;
+  - `error` - for `"error"`, the reason as text, at most 500 characters;
+    otherwise `nil`.
+
+  The action reads the blob's row again under the lock on it, in its
+  transaction, and writes the analyzer's entry from that row, so outcomes
+  recorded at the same time do not undo each other. It is not atomic. An
+  `analyzer` the blob has no entry for is an `Ash.Error.Changes.InvalidArgument`
+  and writes nothing. Each outcome is a write of its own: the
+  `:run_pending_analyzers` action has no transaction, so an outcome recorded
+  before a later analyzer fails stays.
+
+  Its notification is Ash's, as for any action. The job sends it once the
+  outcome is written. When the attach or `run_analyzer/3` runs inside a
+  transaction, an action's of yours or one opened with `Ash.transact/3`,
+  Ash holds it until that transaction commits and drops it if it rolls
+  back; inside `Repo.transaction/1`, or another transaction not opened
+  through Ash, it is not sent and Ash logs it as missed.
 
   A blob resource can have any number of attachment resources. It finds them
   through a module each of them defines (see `AshStorage.AttachmentResource`),

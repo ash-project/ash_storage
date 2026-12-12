@@ -117,7 +117,7 @@ defmodule AshStorage.AuthorizationGuideTest do
     assert %{success: 1, failure: 0} = drain(StorageBlob, :run_pending_analyzers)
 
     blob = Ash.get!(StorageBlob, blob.id, authorize?: false)
-    assert blob.analyzers[to_string(ImageDimensions)]["status"] == "complete"
+    assert blob.ash_storage["analyzers"]["image_dimensions"]["status"] == "complete"
     assert blob.metadata["width"] == 5
   end
 

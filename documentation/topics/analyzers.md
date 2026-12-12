@@ -63,26 +63,19 @@ By default, analyzers run eagerly — synchronously during the attach operation,
 
 Analyzer results are stored across two blob fields:
 
-- `blob.analyzers` tracks the status of each analyzer
+- `blob.ash_storage["analyzers"]` tracks the status of each analyzer, by name
 - `blob.metadata` holds the merged result data from all analyzers
 
-`metadata` is public. `analyzers` is private: it is on the blob records your
-code loads, as below, but an API layer over the blob resource does not show it
-and no action accepts it. To expose the status on purpose, add a calculation to
-the blob resource:
-
-```elixir
-calculations do
-  calculate :analysis, :map, expr(analyzers), public?: true
-end
-```
+`metadata` is public. `ash_storage` is private: it is the library's
+bookkeeping on the blob, on the blob records your code loads, as below, but an
+API layer over the blob resource does not show it and no action accepts it.
 
 ```elixir
 post = Ash.load!(post, cover_image: :blob)
 
-post.cover_image.blob.analyzers
+post.cover_image.blob.ash_storage["analyzers"]
 #=> %{
-#   "MyApp.ImageDimensions" => %{"status" => "complete"}
+#   "image_dimensions" => %{"status" => "complete"}
 # }
 
 post.cover_image.blob.metadata
@@ -93,7 +86,8 @@ If multiple analyzers return overlapping keys, later results overwrite earlier o
 
 An entry holds the analyzer's status, and for a failure its reason; its
 statuses are `"pending"`, `"complete"`, `"error"`, `"skipped"` (the analyzer
-does not accept the blob's content type) and `"stale"` (below). The module
+does not accept the blob's content type; an eager one is marked so at the
+attach, a background one by its job, neither runs) and `"stale"` (below). The module
 and options an analyzer runs with are not stored: they come from the
 declaration.
 
@@ -103,19 +97,22 @@ Attaching a blob that already has entries, to a second record or again to
 the same one, adds entries for the analyzers the blob has none for, and
 leaves the others as they are: an analyzer that has completed, failed or
 been skipped on the blob does not run again. To run one again, call
-`AshStorage.Operations.run_analyzer/3`.
+`AshStorage.Operations.run_analyzer/3` with its name:
+
+```elixir
+{:ok, blob} = AshStorage.Operations.run_analyzer(blob, :image_dimensions)
+```
 
 ## When an analyzer fails
 
-An analyzer that returns `{:error, reason}` gets `"status" => "error"` in the blob's `analyzers`
-map, and `"error"` holds the reason as text: a string as it is, any other term as `inspect/1`
+An analyzer that returns `{:error, reason}` gets `"status" => "error"` in its entry, and `"error"` holds the reason as text: a string as it is, any other term as `inspect/1`
 shows it, cut to 500 characters. A warning is logged with the analyzer and the blob's id. When
 the analyzer runs again on the blob and does not fail, its `"error"` is removed.
 
 ```elixir
-post.cover_image.blob.analyzers
+post.cover_image.blob.ash_storage["analyzers"]
 #=> %{
-#   "MyApp.ImageDimensions" => %{"status" => "error", "error" => ":unsupported_format"}
+#   "image_dimensions" => %{"status" => "error", "error" => ":unsupported_format"}
 # }
 ```
 
@@ -219,8 +216,10 @@ is in the record's metadata under `:<name>_blob`. A change declared after
 
 **A column set when a background analyzer completes.** The analyzer job
 records each analyzer's outcome through the blob resource's
-`:complete_analysis` action. A notifier on the blob resource sees that
-action, after its write, and finds the host records through the
+`:complete_analysis` action, whose arguments are the analyzer's name
+(`analyzer`), its `status`, the `result` it returned and, for a failure, the
+`error` (see `AshStorage.BlobResource`). A notifier on the blob resource sees
+that action, after its write, and finds the host records through the
 application's attachment rows:
 
 ```elixir
@@ -234,7 +233,7 @@ defmodule MyApp.LineCountNotifier do
     changeset = notification.changeset
 
     if Ash.Changeset.get_argument(changeset, :status) == "complete" do
-      lines = Ash.Changeset.get_argument(changeset, :metadata_to_merge)["line_count"]
+      lines = Ash.Changeset.get_argument(changeset, :result)["line_count"]
       blob_id = notification.data.id
 
       MyApp.StorageAttachment
@@ -315,7 +314,13 @@ end
 
 A notifier runs after the analyzer's outcome is written, outside its
 transaction, and at most once: if the process stops between the write and
-the notifier, the column is not set.
+the notifier, the column is not set. When the attach, or
+`AshStorage.Operations.run_analyzer/3`, runs inside a transaction of yours,
+an action's or one opened with `Ash.transact/3`, Ash holds the notification
+until that transaction commits, and drops it if the transaction rolls back,
+as for any action. Inside `Repo.transaction/1`, or another transaction not
+opened through Ash such as `Ash.DataLayer.transaction/2`, the notification
+is not sent, and Ash logs "Missed 1 notifications".
 
 ## Background analysis with AshOban
 

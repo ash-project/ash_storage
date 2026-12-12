@@ -83,13 +83,13 @@ defmodule AshStorage.Test.Helpers do
 
   @doc """
   Analyzer entries in the pending state, as an attach records them for
-  `analyze: :oban` analyzers: one per module, or per `{module, extra}`,
+  `analyze: :oban` analyzers: one per name, or per `{name, extra}`,
   whose `extra` is merged into the entry.
   """
   def pending_analyzers(analyzers) do
     Map.new(analyzers, fn
-      {module, extra} -> {to_string(module), Map.merge(pending_entry(), extra)}
-      module -> {to_string(module), pending_entry()}
+      {name, extra} -> {to_string(name), Map.merge(pending_entry(), extra)}
+      name -> {to_string(name), pending_entry()}
     end)
   end
 
@@ -112,8 +112,9 @@ defmodule AshStorage.Test.Helpers do
     Ash.Seed.seed!(target.attachment_resource, params, opts)
   end
 
-  @doc "Replaces `blob`'s analyzer entries."
+  @doc "Replaces `blob`'s analyzer entries, keyed by name."
   def put_analyzers!(blob, analyzers) do
-    Ash.Seed.update!(blob, %{analyzers: analyzers})
+    state = AshStorage.Pipeline.State.read(blob)
+    Ash.Seed.update!(blob, %{ash_storage: Map.put(state, "analyzers", analyzers)})
   end
 end
