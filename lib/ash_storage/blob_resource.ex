@@ -30,9 +30,11 @@ defmodule AshStorage.BlobResource do
     private and not writable: `key`, `checksum`, `service_name`,
     `service_opts`, `ash_storage`, `state`, `pending_analyzers`,
     `pending_variants`, `inserted_at`, `updated_at`, `variant_of_blob_id`,
-    `variant_name` and `variant_digest`;
+    `variant_name`, `variant_digest` and `variant_status`;
   - the identities `:unique_key` and `:unique_variant`;
-  - the relationships `source_blob` and `variants`;
+  - the public relationships `source_blob` and `variants`, which holds the
+    variants whose `variant_status` is `:ready`, and the private
+    `all_variants`, which holds every variant row;
   - the private calculation `sweepable`, true for a source blob that is not
     `:purging`, whose `updated_at` is older than the `grace_period`, and that
     no attachment row references;

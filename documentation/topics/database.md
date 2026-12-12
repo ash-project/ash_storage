@@ -29,6 +29,7 @@ any name and type; everything that refers to a blob takes its type.
 | `variant_of_blob_id` | the key's type | yes | | private |
 | `variant_name` | `text` | yes | | private |
 | `variant_digest` | `text` | yes | | private |
+| `variant_status` | `text` | yes | | private |
 | `inserted_at` | `timestamp` | no | now | private |
 | `updated_at` | `timestamp` | no | now | private |
 
@@ -56,6 +57,10 @@ What the other columns hold:
   the state extensions keep through `AshStorage.BlobState` under `"ext"`;
 - `variant_of_blob_id`, `variant_name`, `variant_digest`: on a variant's row,
   its source blob, the variant's name, and a digest of its definition;
+- `variant_status`: on a variant's row, `ready` once its file is stored,
+  and `pending`, `processing`, `failed` or `not_applicable` before or
+  instead; `NULL` on a source blob. Until a variant row is marked for
+  purge, its `state` is `stored` when it is `ready` and `pending` otherwise;
 - `inserted_at`, `updated_at`: added unless the resource declares attributes
   of those names, which it then keeps.
 
@@ -67,7 +72,8 @@ What the other columns hold:
   `variant_digest`: a source has one variant per name and definition.
 
 **Relationships:** `source_blob` (a variant to its source) and `variants`,
-both public.
+both public; `variants` holds the ready variants only. The private
+`all_variants` holds every variant row, for the purge of the source.
 
 **Actions:** `:create_blob`, `:read_blobs`, `:destroy_blob`, `:update_blob`,
 `:mark_for_purge`, `:complete_analysis`, `:create_variant`,

@@ -45,19 +45,25 @@ defmodule AshStorage.AttributeVisibilityTest do
         :pending_variants,
         :variant_of_blob_id,
         :variant_name,
-        :variant_digest
+        :variant_digest,
+        :variant_status
       ]
 
       assert visibility(Blob, names) == Map.new(names, &{&1, {false, false}})
 
       assert Ash.Resource.Info.attribute(Blob, :state).constraints[:one_of] ==
                [:pending, :stored, :purging]
+
+      assert Ash.Resource.Info.attribute(Blob, :variant_status).constraints[:one_of] ==
+               [:pending, :processing, :ready, :failed, :not_applicable]
     end
 
-    test "the relationships stay public" do
+    test "the relationships stay public, but for the one purge reads" do
       for name <- [:source_blob, :variants] do
         assert Ash.Resource.Info.relationship(Blob, name).public?
       end
+
+      refute Ash.Resource.Info.relationship(Blob, :all_variants).public?
     end
   end
 
