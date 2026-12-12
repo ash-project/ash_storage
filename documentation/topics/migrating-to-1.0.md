@@ -2800,7 +2800,11 @@ end
 # after
 @impl true
 def upload(key, %AshStorage.Service.Source{} = source, ctx) do
-  with :ok <- MyApp.Store.put(key, AshStorage.Service.Source.binary(source), ctx) do
+  # the store refuses bytes that do not match the checksum
+  {:sha256, sha256} = source.checksum
+  data = AshStorage.Service.Source.binary(source)
+
+  with :ok <- MyApp.Store.put(key, data, ctx, sha256: sha256) do
     {:ok, %{state: %{"etag" => MyApp.Store.etag(key, ctx)}}}
   end
 end
@@ -3171,3 +3175,25 @@ Set `:checksum_algorithm` when the service can confirm the declared
 checksum in that algorithm, as S3 and Azure do for an MD5: the attach
 confirms the upload with `head/2`.
 See [Direct uploads](direct-uploads.md#step-1-prepare-the-upload).
+
+### Every callback, before and after
+
+The changes above, callback by callback. The
+[Services](services.md#writing-a-service) guide has a whole service as
+1.0 expects it, and `AshStorage.Service.Conformance` checks one.
+
+| Before | After |
+|---|---|
+| `@behaviour AshStorage.Service` | `use AshStorage.Service` |
+| nothing | `capabilities(ctx)`, a list of the names in `AshStorage.Service` |
+| `upload(key, data, ctx)` returning `:ok` or `{:ok, attrs}` merged into the blob | `upload(key, source, ctx)` returning `{:ok, %{}}` or `{:ok, %{state: map}}` |
+| `ctx.expected_md5` | `source.checksum`, or `AshStorage.Service.Source.checksum(source, :md5)` |
+| `download(key, ctx)` returning the bytes; optional `stream_download(key, ctx)` | `stream(key, ctx, opts)` returning an enumerable |
+| `delete(key, ctx)` | unchanged; `:ok` for a missing key is now required |
+| `exists?(key, ctx)` | removed; `head/2` answers it |
+| optional `head(key, ctx)` returning `%{etag:, content_md5:, byte_size:}` | required, returning `%{byte_size:, checksum:, content_type:}` |
+| `url(key, ctx)` returning a string, options read from `ctx.service_opts` | `url(key, ctx, url_options)` returning `{:ok, url}` or an error; needs `:url` |
+| `direct_upload(key, ctx)` returning a map | `direct_upload(key, ctx, request)` returning an `AshStorage.DirectUpload.Target`; needs `:direct_upload` |
+| `upload_many/2`, `delete_many/2` | removed |
+| `service_opts_fields/0` and options stored on the blob | removed; what a service keeps per blob goes into its state |
+| errors as atoms or provider terms | `AshStorage.Error` exceptions |
