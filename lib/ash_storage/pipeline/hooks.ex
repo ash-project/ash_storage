@@ -20,12 +20,13 @@ defmodule AshStorage.Pipeline.Hooks do
 
   `input` is `{:upload, io, source_opts}`, bytes to upload, or
   `{:blob, signed_id}`, a blob uploaded directly to the service, named by a
-  signed blob id. Either is stored or confirmed, analyzed, and its eager
-  variants generated, before the action's transaction, so that a signed
+  signed blob id. Either is stored or confirmed, run through its eager
+  analyzers, and its eager variants generated, before the action's transaction, so that a signed
   id that cannot be used or a failing variant fails before anything is
   written. Such an id is an `InvalidArgument` error on `:argument`. An upload creates its blob row `:pending`
   first and makes it `:stored` once the file is in the service. The blob is
-  linked to the record, and its background jobs started, after the write. A
+  linked to the record, its background analyzers recorded, and its
+  background jobs started, after the write, in the action's transaction. A
   blob the record already has under this attachment is only linked again.
 
   When the action fails, a blob this attach created is purged after the
@@ -142,6 +143,7 @@ defmodule AshStorage.Pipeline.Hooks do
         scope = Scope.from_change(changeset, context)
 
         with {:ok, linked} <- link_blob(record, blob, target, scope, origin, key),
+             {:ok, linked} <- analyze_later(origin, linked, target, scope),
              {:ok, blob} <- start_background(origin, linked, target, scope) do
           {:ok,
            record
@@ -250,6 +252,16 @@ defmodule AshStorage.Pipeline.Hooks do
 
     for {_key, %{blob: blob, target: target, origin: :stored}} <- changeset.context[@state] || %{} do
       Purge.discard_files(blob, scope, target)
+    end
+  end
+
+  # The background analyzers are recorded with the attachment row, in its
+  # transaction. A blob this record already had recorded them when it came.
+  defp analyze_later(:linked, linked, _target, _scope), do: {:ok, linked}
+
+  defp analyze_later(_origin, %{blob: blob} = linked, target, scope) do
+    with {:ok, blob} <- Pipeline.analyze_later(blob, target, scope) do
+      {:ok, %{linked | blob: blob}}
     end
   end
 

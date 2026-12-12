@@ -282,7 +282,8 @@ attached any other way does:
 - eager variants are generated after the analyzers, also before the
   transaction;
 - `analyze: :oban` analyzers and `generate: :oban` variants are recorded on the
-  blob and their jobs enqueued.
+  blob, when the attachment row is written and in its transaction, and their
+  jobs enqueued.
 
 The server never had the bytes of a direct upload, so the eager steps download
 them: once for all eager analyzers, when at least one of them accepts the

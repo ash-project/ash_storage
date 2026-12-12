@@ -98,7 +98,13 @@ defmodule AshStorage.JobScopePgTest do
              )
 
     assert blob.org_id == tenant.id
-    assert blob.analyzers[@analyzer]["tenant"] == tenant.id
+    # the entry holds no tenant: a job without one takes the row's
+    assert blob.analyzers[@analyzer] == %{"status" => "pending"}
+
+    assert {:ok, blob} =
+             Operations.run_analyzer(blob, AshStorage.Test.TestAnalyzer, actor: @actor)
+
+    assert blob.analyzers[@analyzer]["status"] == "complete"
   end
 
   test "the jobs carry the caller's tenant and actor", %{post: post, tenant: tenant} do
@@ -147,7 +153,7 @@ defmodule AshStorage.JobScopePgTest do
     refute Store.exists?(blob.key)
   end
 
-  test "an entry with a string tenant runs without one being passed",
+  test "a blob runs in the tenant of its row without one being passed",
        %{post: post, tenant: tenant} do
     blob = attach_report!(post, tenant)
 

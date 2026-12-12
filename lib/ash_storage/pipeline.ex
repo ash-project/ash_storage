@@ -133,17 +133,29 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
-  Records the target's analyzers on `blob` and runs the eager ones on
-  `source`. With `:remote` the bytes come from the blob's service, for a
-  direct upload.
+  Records the target's eager analyzers on `blob` and runs them on `source`.
+  With `:remote` the bytes come from the blob's service, for a direct
+  upload. The analyzers that run in the background are recorded by
+  `analyze_later/3`, once the blob is linked.
   """
   @spec analyze(struct(), Source.t() | :remote, Target.t(), Scope.t()) ::
           {:ok, struct()} | {:error, term()}
   def analyze(blob, source, %Target{} = target, %Scope{} = scope) do
-    with {:ok, blob} <- Analysis.init(blob, target, scope) do
+    with {:ok, blob} <- Analysis.init(blob, target, :eager, scope) do
       Analysis.run_eager(blob, source, target, scope)
     end
   end
+
+  @doc """
+  Records the target's `analyze: :oban` analyzers on `blob` as pending, and
+  marks the blob for the analyzer job. Called after `link/4`, in the
+  transaction that writes the attachment row, so that the mark and the row
+  commit together: a job that ran between them would find no declaration
+  for the analyzer.
+  """
+  @spec analyze_later(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
+  def analyze_later(blob, %Target{} = target, %Scope{} = scope),
+    do: Analysis.init(blob, target, :background, scope)
 
   @doc """
   Takes a blob that was uploaded directly to the service, named by a signed
@@ -382,7 +394,7 @@ defmodule AshStorage.Pipeline do
   end
 
   defp enqueue(blob, target, scope) do
-    if Enum.any?(target.attachment.analyzers || [], &(&1.analyze == :oban)) do
+    if blob.pending_analyzers do
       AshOban.run_trigger(
         blob,
         :run_pending_analyzers,
