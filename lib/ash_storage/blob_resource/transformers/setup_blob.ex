@@ -58,6 +58,7 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
            |> add_identities()
            |> add_relationships(key)
            |> add_calculations(key)
+           |> add_variant_due()
            |> add_actions() do
       InternalActions.add_fallback_read(dsl_state, "a blob")
     end
@@ -224,6 +225,28 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   end
 
   defp add_calculations({:error, error}, _key), do: {:error, error}
+
+  # The variant rows a job has to generate: pending, or claimed longer ago
+  # than the `variant_timeout`
+  defp add_variant_due({:ok, dsl_state}) do
+    {amount, unit} =
+      Spark.Dsl.Transformer.get_option(dsl_state, [:blob], :variant_timeout, {15, :minute})
+
+    Ash.Resource.Builder.add_calculation(
+      dsl_state,
+      :variant_due,
+      :boolean,
+      {Ash.Resource.Calculation.Expression,
+       expr:
+         Ash.Expr.expr(
+           variant_status == :pending or
+             (variant_status == :processing and updated_at < ago(^amount, ^unit))
+         )},
+      public?: false
+    )
+  end
+
+  defp add_variant_due({:error, error}), do: {:error, error}
 
   defp add_actions({:ok, dsl_state}) do
     with {:ok, dsl_state} <-

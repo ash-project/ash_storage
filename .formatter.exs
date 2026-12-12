@@ -25,6 +25,7 @@ spark_locals_without_parens = [
   sort: 1,
   variant: 2,
   variant: 3,
+  variant_timeout: 1,
   version: 1
 ]
 

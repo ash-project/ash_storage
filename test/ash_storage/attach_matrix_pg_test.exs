@@ -298,9 +298,16 @@ defmodule AshStorage.AttachMatrixPgTest do
           blobs = Ash.read!(m.blob, m.rows)
 
           if @entry == :direct_upload do
-            # a direct upload stays, to be attached again
+            # a direct upload stays, to be attached again, with the variant
+            # made before the failure and the failed one, which the next
+            # attach tries again
             assert [source] = Enum.filter(blobs, &is_nil(&1.variant_of_blob_id))
-            assert [%{variant_name: "upper"}] = blobs -- [source]
+
+            assert blobs
+                   |> Kernel.--([source])
+                   |> Enum.map(&{&1.variant_name, &1.variant_status})
+                   |> Enum.sort() == [{"checked", :failed}, {"upper", :ready}]
+
             assert source.state == :stored
             assert Store.exists?(source.key)
           else

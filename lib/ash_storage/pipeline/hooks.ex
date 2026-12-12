@@ -59,11 +59,15 @@ defmodule AshStorage.Pipeline.Hooks do
     link = &link(&1, &2, context, key, {blob_key, attachment_key}, nested?)
 
     if nested? do
+      # The record's lock comes before the eager variants' claims, for any
+      # attachment: a claim keeps the source blob's row locked until the
+      # caller's transaction ends, and an attach of that blob to this record,
+      # which holds the record's row, takes the blob's in its link step
       changeset
+      |> lock_record(context, attachment_name, [:one, :many])
       |> Ash.Changeset.before_action(fn changeset ->
         changeset |> prepare.() |> discard_files_unless_valid(context)
       end)
-      |> lock_record(context, attachment_name)
       |> Ash.Changeset.after_action(fn changeset, record ->
         with {:error, _} = error <- link.(changeset, record) do
           discard_files(changeset, context)
@@ -72,8 +76,10 @@ defmodule AshStorage.Pipeline.Hooks do
       end)
     else
       changeset
-      |> Ash.Changeset.before_transaction(prepare)
-      |> lock_record(context, attachment_name)
+      |> Ash.Changeset.before_transaction(fn changeset ->
+        changeset |> lock_in_open_transaction(context) |> prepare.()
+      end)
+      |> lock_record(context, attachment_name, [:one])
       |> Ash.Changeset.after_action(link)
       |> compensate_after_transaction(context, key)
       |> purge_after_transaction(context)
@@ -82,11 +88,13 @@ defmodule AshStorage.Pipeline.Hooks do
 
   # Attaches to one `has_one_attached` of a record replace one another. Each
   # takes the lock on the record's row before the write, so that the next one
-  # waits, and finds the row this one links once it has committed.
-  defp lock_record(%{action_type: :update} = changeset, context, attachment_name) do
+  # waits, and finds the row this one links once it has committed. Inside a
+  # caller's transaction an attach of any type takes it, before its claims.
+  defp lock_record(%{action_type: :update} = changeset, context, attachment_name, types) do
     Ash.Changeset.before_action(changeset, fn changeset ->
-      with {:ok, %{attachment: %{type: :one}}} <-
+      with {:ok, %{attachment: %{type: type}}} <-
              Pipeline.resolve(changeset.resource, attachment_name),
+           true <- type in types,
            {:error, error} <- Lock.record(changeset.data, Scope.from_change(changeset, context)) do
         Ash.Changeset.add_error(changeset, error)
       else
@@ -95,7 +103,21 @@ defmodule AshStorage.Pipeline.Hooks do
     end)
   end
 
-  defp lock_record(changeset, _context, _attachment_name), do: changeset
+  defp lock_record(changeset, _context, _attachment_name, _types), do: changeset
+
+  # A changeset built outside the caller's transaction and run inside it
+  # takes the branch that is not nested, whose first step then runs in that
+  # transaction: it locks the record before its claims, as a nested attach
+  defp lock_in_open_transaction(%{action_type: :update} = changeset, context) do
+    with true <- Ash.DataLayer.in_transaction?(changeset.resource),
+         {:error, error} <- Lock.record(changeset.data, Scope.from_change(changeset, context)) do
+      Ash.Changeset.add_error(changeset, error)
+    else
+      _ -> changeset
+    end
+  end
+
+  defp lock_in_open_transaction(changeset, _context), do: changeset
 
   # Refuses by adding an error to the changeset: a `before_transaction` hook
   # has to return one. A blob created before the failure is kept in the

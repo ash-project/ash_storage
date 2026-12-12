@@ -38,8 +38,11 @@ defmodule AshStorage.BlobResource.Changes.RunPendingVariants do
         }
 
         new_status =
-          case AshStorage.VariantGenerator.generate(blob, variant_def, target, scope) do
+          case AshStorage.VariantGenerator.generate(blob, variant_def, target, scope, :job) do
             {:ok, _variant_blob} -> "complete"
+            # another call generates it, or it is not for this job to retry
+            {:error, :claim_lost} -> "complete"
+            {:error, :not_claimable} -> "complete"
             {:error, :not_accepted} -> "skipped"
             {:error, error} -> {:halt_error, error}
           end

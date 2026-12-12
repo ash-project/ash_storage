@@ -117,4 +117,21 @@ defmodule AshStorage.Test.Helpers do
     state = AshStorage.Pipeline.State.read(blob)
     Ash.Seed.update!(blob, %{ash_storage: Map.put(state, "analyzers", analyzers)})
   end
+
+  @doc """
+  Deletes, on `repo` and outside the sandbox, the variant rows of the blob
+  with id `blob_id` and the jobs enqueued for them, so that a test that
+  committed them can delete the blob.
+  """
+  def delete_variant_rows!(repo, blob_id) do
+    id = Ecto.UUID.dump!(blob_id)
+
+    repo.query!(
+      "DELETE FROM oban_jobs WHERE args -> 'primary_key' ->> 'id' IN " <>
+        "(SELECT id::text FROM storage_blobs WHERE variant_of_blob_id = $1)",
+      [id]
+    )
+
+    repo.query!("DELETE FROM storage_blobs WHERE variant_of_blob_id = $1", [id])
+  end
 end

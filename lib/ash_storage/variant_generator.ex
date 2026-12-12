@@ -1,44 +1,109 @@
 defmodule AshStorage.VariantGenerator do
   @moduledoc false
+  # Generates a variant of a source blob. The variant's row is the claim:
+  #
+  # 1. under the lock on the source blob's row, the call inserts the row as
+  #    `:processing`, or takes over a row that is `:pending`, claimed longer
+  #    ago than the blob resource's `variant_timeout`, or `:failed` and open
+  #    to a retry from this kind of call. The claim writes a new token under
+  #    `ash_storage["variant"]["claim"]`, and the key and service the call
+  #    will write to; a takeover gets a new key, so two calls never write
+  #    one object. Once the takeover is committed, the file a `:processing`
+  #    claimant may have written is deleted; inside a transaction the caller
+  #    opened it is left in the service, with no row naming it;
+  # 2. the download, the transform and the upload run with no lock held;
+  # 3. under the lock on the variant's row, the call writes the file's
+  #    attributes and `:ready` if the row still carries its token. A row that
+  #    was taken over or purged meanwhile is not the call's any more: its
+  #    upload is deleted and it reports `:claim_lost`.
+  #
+  # The source's lock comes first because the insert of a row that references
+  # the source takes a share lock on it: two transactions that inserted and
+  # then locked the source would deadlock. Nothing locks the source after the
+  # claim. The claim and the end are short transactions of their own, or part
+  # of the caller's; a refused claim comes back as a value and rolls nothing
+  # back.
+  #
+  # Who may take over a `:failed` row: an attach that declares the variant,
+  # and a read once `variant_timeout` has passed since the failure; never a
+  # job.
 
-  alias AshStorage.Pipeline.{BlobKey, Scope, State, Target}
+  require Ash.Query
+
+  alias AshStorage.Pipeline.{BlobKey, Lock, Rows, Scope, State, Target}
   alias AshStorage.Service.Context
   alias AshStorage.VariantDefinition
 
-  @doc """
-  Generate a variant blob from a source blob.
+  @max_error_length 500
 
-  Downloads the source, runs the transform, uploads the result, and creates a variant blob record.
-  Returns `{:ok, variant_blob}` or `{:error, reason}`.
+  @typedoc """
+  Who generates: `:attach` for the eager variants of an attach, `:read` for
+  a URL calculation, `:job` for a background job. On a failure the row of
+  `:attach` and `:read` becomes `:failed`; that of `:job` goes back to
+  `:pending`, for the job's next attempt.
   """
-  def generate(source_blob, variant_def, %Target{} = target, %Scope{} = scope) do
-    {module, opts} = VariantDefinition.normalize(variant_def)
-    digest = VariantDefinition.digest(variant_def)
+  @type mode :: :attach | :read | :job
+
+  @doc """
+  Returns the ready variant of `source_blob` that `variant_def` declares,
+  generating it if no call has.
+
+  Returns `{:ok, variant_blob}`, or `{:error, reason}` with:
+
+  - `:not_accepted` - the variant does not accept the source's content type;
+    no row is written;
+  - `:variant_source` - the source is itself a variant;
+  - `:not_claimable` - another call holds the claim, or the row is `:failed`
+    and not open to this call, or `:not_applicable`;
+  - `:claim_lost` - another call took the claim over while this one
+    generated, or the row was purged;
+  - what the download, the transform or the upload returned, after which the
+    row is `:failed` (`:pending` for a job).
+  """
+  @spec generate(struct(), VariantDefinition.t(), Target.t(), Scope.t(), mode()) ::
+          {:ok, struct()} | {:error, term()}
+  def generate(source_blob, variant_def, %Target{} = target, %Scope{} = scope, mode \\ :read) do
+    {module, _opts} = VariantDefinition.normalize(variant_def)
     content_type = source_blob.content_type || "application/octet-stream"
 
-    if module.accept?(content_type) do
-      do_generate(source_blob, module, opts, digest, variant_def.name, target, scope)
-    else
-      {:error, :not_accepted}
+    cond do
+      not is_nil(Map.get(source_blob, :variant_of_blob_id)) ->
+        {:error, :variant_source}
+
+      not module.accept?(content_type) ->
+        {:error, :not_accepted}
+
+      true ->
+        digest = VariantDefinition.digest(variant_def)
+
+        case existing(source_blob, variant_def.name, digest, scope) do
+          {:ok, %{} = variant} when variant.variant_status in [:ready, nil] ->
+            {:ok, variant}
+
+          {:ok, _none_or_unready} ->
+            claim_and_generate(source_blob, variant_def, target, scope, mode)
+
+          {:error, _} = error ->
+            error
+        end
     end
   end
 
-  defp do_generate(source_blob, module, opts, digest, variant_name, target, scope) do
-    case existing(source_blob, variant_name, digest, target, scope) do
-      {:ok, nil} -> generate_new(source_blob, module, opts, digest, variant_name, target, scope)
-      other -> other
+  defp claim_and_generate(source_blob, variant_def, target, scope, mode) do
+    with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
+         {:ok, claimed, token} <-
+           claim(source_blob, variant_def, {service_mod, ctx}, target, scope, mode) do
+      produce(source_blob, variant_def, claimed, token, {service_mod, ctx}, scope, mode)
     end
   end
 
   # The variant by the blob resource's `:unique_variant` identity, whatever
-  # the caller may read: a row that exists would refuse the insert anyway
-  defp existing(source_blob, variant_name, digest, target, scope) do
-    require Ash.Query
-
+  # its status and whatever the caller may read
+  defp existing(source_blob, variant_name, digest, scope) do
     name = to_string(variant_name)
     source_id = BlobKey.value(source_blob)
 
-    target.blob_resource
+    source_blob.__struct__
     |> Ash.Query.filter(
       variant_of_blob_id == ^source_id and variant_name == ^name and
         variant_digest == ^digest
@@ -52,22 +117,193 @@ defmodule AshStorage.VariantGenerator do
     end
   end
 
-  defp generate_new(source_blob, module, opts, digest, variant_name, target, scope) do
-    with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
-         {:ok, source_data} <- AshStorage.Operations.download(source_blob, Scope.to_opts(scope)),
-         {:ok, transform_result, variant_data} <- run_transform(module, opts, source_data) do
-      upload_and_create_variant(
-        source_blob,
-        variant_name,
-        digest,
-        transform_result,
-        variant_data,
-        target,
-        scope,
-        service_mod,
-        ctx
+  ## The claim
+
+  # `{:ok, row, token}` for a row this call now holds, `{:ok, row, nil}` for
+  # one that turned out to be ready. The locked part answers `{:claimed, row,
+  # previous}`, with the row as it was before a takeover, or `{:ready, row}`.
+  defp claim(source_blob, variant_def, service, target, scope, mode) do
+    token = new_token()
+
+    result =
+      source_blob.__struct__
+      |> Ash.transact(fn ->
+        {:done, locked_claim(source_blob, variant_def, token, service, target, scope, mode)}
+      end)
+      |> case do
+        {:ok, {:done, result}} -> result
+        {:error, _} = error -> error
+      end
+
+    case result do
+      {:ready, variant} ->
+        {:ok, variant, nil}
+
+      {:claimed, variant, previous} ->
+        discard_previous(previous, scope, target)
+        {:ok, variant, token}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp locked_claim(source_blob, variant_def, token, service, target, scope, mode) do
+    digest = VariantDefinition.digest(variant_def)
+
+    with {:ok, source} <- Lock.blob(source_blob, scope),
+         {:ok, row} <- existing(source, variant_def.name, digest, scope) do
+      case row do
+        nil -> insert_claim(source, variant_def, digest, token, service, target, scope)
+        row -> take_over(row, source, token, service, target, scope, mode)
+      end
+    end
+  end
+
+  defp insert_claim(source, variant_def, digest, token, {service_mod, ctx}, _target, scope) do
+    with {:ok, key} <- AshStorage.resolve_variant_key(source.key) do
+      attrs = %{
+        key: key,
+        filename: "#{variant_def.name}_#{source.filename}",
+        content_type: source.content_type,
+        service_name: service_mod,
+        service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
+        variant_of_blob_id: BlobKey.value(source),
+        variant_name: to_string(variant_def.name),
+        variant_digest: digest,
+        ash_storage: claim_state(%{}, token)
+      }
+
+      case Rows.create_variant(source.__struct__, attrs, :processing, Scope.to_opts(scope)) do
+        {:ok, variant} -> {:claimed, variant, nil}
+        {:error, _} = error -> inserted_first(source, variant_def, digest, scope, error)
+      end
+    end
+  end
+
+  # Another call inserted the row first, where no lock kept it out (ETS,
+  # Mnesia)
+  defp inserted_first(source, variant_def, digest, scope, error) do
+    case existing(source, variant_def.name, digest, scope) do
+      {:ok, %{}} -> {:error, :not_claimable}
+      _ -> error
+    end
+  end
+
+  defp take_over(row, source, token, {service_mod, ctx}, _target, scope, mode) do
+    with {:ok, key} <- AshStorage.resolve_variant_key(source.key) do
+      result =
+        State.update(row, scope, fn fresh ->
+          cond do
+            fresh.variant_status in [:ready, nil] ->
+              {:error, {:ready, fresh}}
+
+            claimable?(fresh, mode) ->
+              {:ok,
+               %{
+                 variant_status: :processing,
+                 state: :pending,
+                 key: key,
+                 service_name: service_mod,
+                 service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
+                 ash_storage: claim_state(fresh.ash_storage, token)
+               }}
+
+            true ->
+              {:error, :not_claimable}
+          end
+        end)
+
+      case result do
+        {:ok, variant} -> {:claimed, variant, row}
+        {:error, {:ready, variant}} -> {:ready, variant}
+        {:error, :blob_not_found} -> {:error, :not_claimable}
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defp claimable?(%{variant_status: :pending}, _mode), do: true
+  defp claimable?(%{variant_status: :processing} = row, _mode), do: expired?(row)
+  defp claimable?(%{variant_status: :failed}, :attach), do: true
+  defp claimable?(%{variant_status: :failed} = row, :read), do: expired?(row)
+  defp claimable?(_row, _mode), do: false
+
+  # Whether `variant_timeout` has passed since the row was last written: the
+  # claim, or the failure
+  defp expired?(row) do
+    timeout =
+      row.__struct__
+      |> AshStorage.BlobResource.Info.variant_timeout()
+      |> AshStorage.BlobResource.Info.seconds()
+
+    DateTime.diff(DateTime.utc_now(), as_datetime(row.updated_at), :second) >= timeout
+  end
+
+  defp as_datetime(%DateTime{} = datetime), do: datetime
+  defp as_datetime(%NaiveDateTime{} = naive), do: DateTime.from_naive!(naive, "Etc/UTC")
+
+  defp new_token, do: 16 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+
+  defp claim_state(state, token),
+    do: Map.put(State.read(state), "variant", %{"claim" => token})
+
+  defp holds?(row, token), do: get_in(State.read(row), ["variant", "claim"]) == token
+
+  # The file an earlier claimant may have written goes with its claim, once
+  # the takeover is committed. Only a `:processing` claimant may have
+  # written one: a `:pending` row never had a file, and a call that failed
+  # deleted what it uploaded. Inside a transaction the caller opened, which
+  # may still roll back to the earlier claim, the file is left in place.
+  defp discard_previous(nil, _scope, _target), do: :ok
+
+  defp discard_previous(%{variant_status: status}, _scope, _target) when status != :processing,
+    do: :ok
+
+  defp discard_previous(previous, scope, target) do
+    if not Ash.DataLayer.in_transaction?(previous.__struct__) do
+      AshStorage.Pipeline.Purge.delete_file(
+        {previous.service_name, Target.blob_context(previous, scope, target), previous.key}
       )
     end
+
+    :ok
+  end
+
+  ## Generating
+
+  defp produce(_source_blob, _variant_def, variant, nil, _service, _scope, _mode),
+    do: {:ok, variant}
+
+  defp produce(source_blob, variant_def, claimed, token, {service_mod, ctx}, scope, mode) do
+    {module, opts} = VariantDefinition.normalize(variant_def)
+
+    result =
+      with {:ok, source_data} <-
+             AshStorage.Operations.download(source_blob, Scope.to_opts(scope)),
+           {:ok, transform_result, variant_data} <- run_transform(module, opts, source_data) do
+        upload(source_blob, claimed, transform_result, variant_data, service_mod, ctx)
+      end
+
+    case result do
+      {:ok, attrs, upload_ctx} ->
+        # a row that could not be written ready is marked as any failure is;
+        # the upload is gone already
+        case finish_or_discard(claimed, token, attrs, {service_mod, upload_ctx}, scope) do
+          {:error, reason} when reason != :claim_lost ->
+            fail(claimed, token, reason, {service_mod, ctx}, scope, mode)
+
+          result ->
+            result
+        end
+
+      {:error, reason} ->
+        fail(claimed, token, reason, {service_mod, ctx}, scope, mode)
+    end
+  rescue
+    exception ->
+      fail(claimed, token, exception, {service_mod, ctx}, scope, mode)
+      reraise exception, __STACKTRACE__
   end
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -96,25 +332,13 @@ defmodule AshStorage.VariantGenerator do
   end
 
   # sobelow_skip ["Crypto.WeakHash"]
-  defp upload_and_create_variant(
-         source_blob,
-         variant_name,
-         digest,
-         transform_metadata,
-         variant_data,
-         target,
-         scope,
-         service_mod,
-         ctx
-       ) do
+  defp upload(source_blob, claimed, transform_metadata, variant_data, service_mod, ctx) do
     checksum = AshStorage.Checksum.compute(:md5, variant_data)
-    byte_size = byte_size(variant_data)
 
-    variant_content_type =
-      Map.get(transform_metadata, :content_type, source_blob.content_type)
+    content_type = Map.get(transform_metadata, :content_type, source_blob.content_type)
 
-    variant_filename =
-      Map.get(transform_metadata, :filename, "#{variant_name}_#{source_blob.filename}")
+    filename =
+      Map.get(transform_metadata, :filename, "#{claimed.variant_name}_#{source_blob.filename}")
 
     # the rest of what the transform returned
     analysis =
@@ -123,70 +347,114 @@ defmodule AshStorage.VariantGenerator do
         extra -> %{"transform" => State.stringify_keys(extra)}
       end
 
-    # Mirrors what attach.ex and handle_file_argument.ex already do for the
-    # primary upload: without this, ctx.content_type and ctx.filename are
-    # nil for every variant, so services that forward them onto the
-    # underlying object (e.g. AshStorage.Service.S3 setting the Content-Type
-    # header) silently lose them for variants specifically.
+    # Services that forward the content type and filename onto the object
+    # (AshStorage.Service.S3 sets the Content-Type header) need them here
     ctx =
       ctx
       |> Context.put_expected_md5(AshStorage.Checksum.md5(checksum))
-      |> Context.put_blob_metadata(content_type: variant_content_type, filename: variant_filename)
+      |> Context.put_blob_metadata(content_type: content_type, filename: filename)
 
-    with {:ok, key} <- AshStorage.resolve_variant_key(source_blob.key),
-         {:ok, extra_blob_attrs} <- normalize_upload(service_mod.upload(key, variant_data, ctx)) do
-      blob_attrs =
-        %{
-          key: key,
-          filename: variant_filename,
-          content_type: variant_content_type,
-          byte_size: byte_size,
-          checksum: checksum,
-          service_name: service_mod,
-          service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
-          analysis: analysis,
-          variant_of_blob_id: BlobKey.value(source_blob),
-          variant_name: to_string(variant_name),
-          variant_digest: digest
-        }
-        |> Map.merge(extra_blob_attrs)
+    with {:ok, extra} <-
+           normalize_upload(upload_file(service_mod, claimed.key, variant_data, ctx)),
+         :ok <- Rows.check_upload_attributes(extra, service_mod) do
+      attrs =
+        Map.merge(
+          %{
+            filename: filename,
+            content_type: content_type,
+            byte_size: byte_size(variant_data),
+            checksum: checksum,
+            analysis: analysis
+          },
+          extra
+        )
 
-      target.blob_resource
-      |> AshStorage.Pipeline.Rows.create_variant(blob_attrs, Scope.to_opts(scope))
-      |> keep_winner(source_blob, variant_name, digest, key, service_mod, ctx, target, scope)
+      {:ok, attrs, ctx}
+    else
+      # a failed upload may have left part of the file
+      {:error, _} = error ->
+        service_mod.delete(claimed.key, ctx)
+        error
     end
   end
 
-  # Another call generated the same variant in the meantime, and the identity
-  # refused this insert: the file just uploaded goes, and the other row is
-  # the variant. This runs only when no transaction is open, which an attach
-  # makes sure of for its eager variants; inside a transaction the caller
-  # opened, Ash rolls it back and the action fails, leaving this upload
-  # behind.
-  defp keep_winner({:ok, _} = created, _, _, _, _, _, _, _, _), do: created
-
-  defp keep_winner(
-         {:error, _} = error,
-         source_blob,
-         variant_name,
-         digest,
-         key,
-         service_mod,
-         ctx,
-         target,
-         scope
-       ) do
-    case existing(source_blob, variant_name, digest, target, scope) do
-      {:ok, %{} = winner} ->
-        service_mod.delete(key, ctx)
-        {:ok, winner}
-
-      _ ->
-        error
-    end
+  defp upload_file(service_mod, key, data, ctx) do
+    service_mod.upload(key, data, ctx)
+  rescue
+    exception ->
+      service_mod.delete(key, ctx)
+      reraise exception, __STACKTRACE__
   end
 
   defp normalize_upload(:ok), do: {:ok, %{}}
   defp normalize_upload({:ok, attrs}) when is_map(attrs), do: {:ok, attrs}
   defp normalize_upload({:error, _} = error), do: error
+
+  # An exception on the way to the row takes the upload with it, as no later
+  # claim deletes the key of a row that is not `:processing`. The row is then
+  # marked as any failure is, if it can still be written.
+  defp finish_or_discard(claimed, token, attrs, {service_mod, ctx} = service, scope) do
+    finish(claimed, token, attrs, service, scope)
+  rescue
+    exception ->
+      service_mod.delete(Map.get(attrs, :key, claimed.key), ctx)
+      reraise exception, __STACKTRACE__
+  end
+
+  # The row is ready if this call still holds it
+  defp finish(claimed, token, attrs, {service_mod, ctx}, scope) do
+    result =
+      State.update(claimed, scope, fn fresh ->
+        if fresh.variant_status == :processing and holds?(fresh, token) do
+          {:ok,
+           Map.merge(attrs, %{
+             variant_status: :ready,
+             state: :stored,
+             ash_storage: Map.delete(State.read(fresh), "variant")
+           })}
+        else
+          {:error, :claim_lost}
+        end
+      end)
+
+    case result do
+      {:ok, variant} ->
+        {:ok, variant}
+
+      {:error, reason} when reason in [:claim_lost, :blob_not_found] ->
+        service_mod.delete(Map.get(attrs, :key, claimed.key), ctx)
+        {:error, :claim_lost}
+
+      {:error, _} = error ->
+        service_mod.delete(Map.get(attrs, :key, claimed.key), ctx)
+        error
+    end
+  end
+
+  # Records the failure on a row this call still holds. What a failed upload
+  # may have left is deleted where the upload failed.
+  defp fail(claimed, token, reason, _service, scope, mode) do
+    status = if mode == :job, do: :pending, else: :failed
+
+    State.update(claimed, scope, fn fresh ->
+      if fresh.variant_status == :processing and holds?(fresh, token) do
+        {:ok,
+         %{
+           variant_status: status,
+           state: :pending,
+           ash_storage: Map.put(State.read(fresh), "variant", %{"error" => error_text(reason)})
+         }}
+      else
+        :unchanged
+      end
+    end)
+
+    {:error, reason}
+  end
+
+  defp error_text(reason), do: reason |> describe() |> String.slice(0, @max_error_length)
+
+  defp describe(exception) when is_exception(exception), do: Exception.message(exception)
+  defp describe(reason) when is_binary(reason), do: reason
+  defp describe(reason), do: inspect(reason)
 end

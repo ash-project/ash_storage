@@ -32,8 +32,8 @@ defmodule AshStorage.Pipeline.Rows do
                           :variant_of_blob_id,
                           :variant_name,
                           :variant_digest,
-                          :variant_status,
-                          :analysis
+                          :analysis,
+                          :ash_storage
                         ]
 
   # What an update of a blob may change. The rest is set when the row is
@@ -45,8 +45,19 @@ defmodule AshStorage.Pipeline.Rows do
     :pending_analyzers,
     :pending_variants,
     :state,
-    :variant_status,
     :checksum
+  ]
+
+  # What an update of a variant's row may change besides: a claim moves the
+  # row to a new key and service, and its end writes what the transform made
+  @variant_updatable [
+    :variant_status,
+    :key,
+    :service_name,
+    :service_opts,
+    :filename,
+    :content_type,
+    :byte_size
   ]
 
   @doc """
@@ -133,19 +144,34 @@ defmodule AshStorage.Pipeline.Rows do
   defp key_error?(%Ash.Error.Changes.InvalidChanges{fields: [:key]}), do: true
   defp key_error?(_error), do: false
 
-  @doc "Creates the blob row of a variant, which is stored and ready when it is created."
-  @spec create_variant(Ash.Resource.t(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
-  def create_variant(blob_resource, attrs, opts) do
+  @doc """
+  Creates the blob row of a variant with `status`: `:ready`, the default,
+  is stored when it is created, and any other is `:pending` until it is
+  ready.
+  """
+  @spec create_variant(Ash.Resource.t(), map(), atom(), keyword()) ::
+          {:ok, struct()} | {:error, term()}
+  def create_variant(blob_resource, attrs, status \\ :ready, opts) do
     with :ok <- check_new_blob(attrs, @variant_attributes, attrs[:service_name]),
          {:ok, attrs} <- normalize_checksum(attrs) do
+      state = if status == :ready, do: :stored, else: :pending
+
       create(
         blob_resource,
         :create_variant,
-        Map.merge(attrs, %{state: :stored, variant_status: :ready}),
+        Map.merge(attrs, %{state: state, variant_status: status}),
         opts
       )
     end
   end
+
+  @doc """
+  The attributes a service returned from `upload/3` for a variant's file,
+  held to what a new blob takes.
+  """
+  @spec check_upload_attributes(map(), module()) :: :ok | {:error, String.t()}
+  def check_upload_attributes(attrs, service_mod),
+    do: check_new_blob(attrs, @blob_attributes, service_mod)
 
   defp check_new_blob(attrs, allowed, service_mod) do
     case Map.keys(attrs) -- allowed do
@@ -169,11 +195,17 @@ defmodule AshStorage.Pipeline.Rows do
 
   @doc """
   Updates `blob` through `action` with `attrs`, which may only name the
-  attributes the library changes after a blob is created.
+  attributes the library changes after a blob is created, and on a variant's
+  row its status, key, service and file attributes.
   """
   @spec update_blob(struct(), atom(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
   def update_blob(blob, action, attrs, opts) do
-    case Map.keys(attrs) -- @updatable do
+    updatable =
+      if Map.get(blob, :variant_of_blob_id),
+        do: @updatable ++ @variant_updatable,
+        else: @updatable
+
+    case Map.keys(attrs) -- updatable do
       [] ->
         with {:ok, attrs} <- normalize_checksum(attrs) do
           blob
