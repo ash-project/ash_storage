@@ -41,6 +41,22 @@ end
 
 The `{Module, opts}` tuple form passes `opts` as the second argument to `analyze/2`.
 
+Every analyzer has a name, unique within its attachment. Without one, the
+analyzer is named after its module's last segment, underscored: the two above
+are `:image_dimensions` and `:file_info`. Give a name as the first argument,
+which you must do to use one module twice in an attachment:
+
+```elixir
+has_one_attached :cover_image do
+  analyzer :dimensions, MyApp.ImageDimensions
+  analyzer :exif, {MyApp.FileInfo, include_exif: true}, analyze: :oban
+  analyzer :info, MyApp.FileInfo
+end
+```
+
+A name is a lowercase atom of letters, digits and underscores. Two analyzers
+with one name in an attachment do not compile.
+
 By default, analyzers run eagerly — synchronously during the attach operation, before the response is returned. The file data is still in memory from the upload, so no download round-trip is needed.
 
 ## Reading analyzer results
@@ -351,7 +367,8 @@ attachment or the blob was detached, is marked `"stale"` and does not run; a
 later attach that declares it makes it pending again. When two attachments
 that hold one blob declare the same analyzer with different options, the
 first declaration found is used and a warning is logged; declare an
-analyzer the same way on every attachment that can hold the same blob. A job
+analyzer the same way on every attachment that can hold the same blob, and
+give different analyzers different names. A job
 that runs without a tenant, such as a scheduler run over a blob resource with
 attribute multitenancy, runs in the tenant of the blob's row.
 

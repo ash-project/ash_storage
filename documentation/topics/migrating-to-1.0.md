@@ -794,6 +794,21 @@ bypass on a host resource can go. Analyzer entries that a job wrote before
 the upgrade may still have `"write_attributes"`, `"write_target"` and
 `"write_error"` keys; nothing reads them.
 
+## Analyzers have names
+
+What changed: an analyzer has a name, unique within its attachment:
+`analyzer :dimensions, MyApp.ImageDimensions`. `analyzer MyApp.ImageDimensions`
+still works and is named after the module's last segment, underscored
+(`:image_dimensions`). Two analyzers with one name in an attachment are a
+compile error, which lists both. `AshStorage.AnalyzerDefinition` has a `name`
+field.
+
+Who this affects: attachments that declare one module twice, which before
+shared one entry on the blob, and attachments with two modules whose last
+segments are the same, such as `MyApp.Images.Info` and `MyApp.Docs.Info`.
+
+What to do: name the second analyzer, `analyzer :other_name, MyApp.Module`.
+
 ## Analyzer jobs run the analyzer as it is declared now
 
 What changed:

@@ -25,6 +25,7 @@ defmodule AshStorage.Transformers.SetupStorage do
 
     with :ok <- check_oban_triggers(dsl_state, attachments),
          :ok <- check_reserved_names(dsl_state, attachments),
+         :ok <- check_analyzer_names(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource),
          :ok <- check_blob_resource(dsl_state, attachments, attachment_resource),
@@ -124,6 +125,45 @@ defmodule AshStorage.Transformers.SetupStorage do
                end
              end
            end
+       """
+     )}
+  end
+
+  # Two analyzers of one attachment with the same name would share one
+  # entry and one result. Raised here, where an error stops the compile, as a
+  # verifier's errors are printed as warnings.
+  defp check_analyzer_names(dsl_state, attachments) do
+    Enum.find_value(attachments, :ok, fn attachment_def ->
+      attachment_def.analyzers
+      |> List.wrap()
+      |> Enum.group_by(& &1.name)
+      |> Enum.find(fn {_name, analyzers} -> length(analyzers) > 1 end)
+      |> case do
+        nil -> nil
+        {name, analyzers} -> duplicate_analyzer(dsl_state, attachment_def, name, analyzers)
+      end
+    end)
+  end
+
+  defp duplicate_analyzer(dsl_state, attachment_def, name, analyzers) do
+    module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+
+    declared =
+      Enum.map_join(analyzers, "\n", &"    analyzer #{inspect(&1.name)}, #{inspect(&1.module)}")
+
+    {:error,
+     Spark.Error.DslError.exception(
+       module: module,
+       path: [:storage, entity(attachment_def), attachment_def.name, :analyzer, name],
+       message: """
+       #{inspect(module)}'s attachment #{inspect(attachment_def.name)} declares more than \
+       one analyzer named #{inspect(name)}:
+
+       #{declared}
+
+       An analyzer's name is unique within its attachment. An analyzer without a name is \
+       named after its module's last segment; name the others differently, as in \
+       `analyzer :other_name, Module`.
        """
      )}
   end
