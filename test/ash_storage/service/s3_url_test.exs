@@ -52,6 +52,27 @@ defmodule AshStorage.Service.S3UrlTest do
     assert URI.decode_query(uri.query)["X-Amz-Signature"]
   end
 
+  # Keys that a URL would read otherwise, and the path each is written as
+  @odd_keys [
+    {"a b/#{"été"}.txt", "a%20b/%C3%A9t%C3%A9.txt"},
+    {"p/a%41b", "p/a%2541b"},
+    {"p/q?x=1", "p/q%3Fx%3D1"},
+    {"p/h#x", "p/h%23x"}
+  ]
+
+  test "every URL carries the key percent-encoded" do
+    for {key, path} <- @odd_keys do
+      assert url!(S3, key, context([])) == "https://s3.example.com/test-bucket/" <> path
+
+      assert url!(S3, key, context(public_base_url: "https://cdn.example.com")) ==
+               "https://cdn.example.com/" <> path
+
+      uri = S3 |> url!(key, presigned()) |> URI.parse()
+      assert uri.path == "/test-bucket/" <> path
+      assert query(URI.to_string(uri))["X-Amz-Signature"]
+    end
+  end
+
   defp presigned(opts \\ []) do
     context(
       [

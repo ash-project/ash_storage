@@ -74,6 +74,51 @@ defmodule AshStorage.Service.S3IntegrationTest do
     Context.new(Keyword.merge(@service_opts, extra_opts))
   end
 
+  describe "keys that a URL would read otherwise" do
+    test "a space, text outside ASCII, %XX, ? and # reach the object they name, not an alias" do
+      # each with the name a server gives a key sent as it is, which must
+      # not be the object stored
+      for {suffix, alias} <- [
+            {"a b", nil},
+            {"#{"été"}", nil},
+            {"a%41b", "aAb"},
+            {"a%2Fb", "a/b"},
+            {"q?x=1", "q"},
+            {"h#x", "h"}
+          ] do
+        prefix = unique_key()
+        key = prefix <> "/" <> suffix
+        other = unique_key()
+        data = "bytes of #{suffix}"
+
+        assert {:ok, %{}} = S3.upload(key, source(data), ctx())
+        assert {:ok, ^data} = read(S3, key, ctx())
+        assert {:ok, %{byte_size: size}} = S3.head(key, ctx())
+        assert size == byte_size(data)
+
+        if alias do
+          assert {:error, %AshStorage.Error.NotFound{}} = S3.head(prefix <> "/" <> alias, ctx())
+        end
+
+        url = url!(S3, key, ctx(presigned: true))
+        assert {:ok, %{status: 200, body: ^data}} = Req.get(url, decode_body: false, retry: false)
+
+        assert {:ok, %AshStorage.DirectUpload.Target{url: put_url}} =
+                 S3.direct_upload(
+                   other <> "/" <> suffix,
+                   ctx(),
+                   %AshStorage.DirectUpload.Request{}
+                 )
+
+        assert {:ok, %{status: 200}} = Req.put(put_url, body: "direct", retry: false)
+        assert {:ok, "direct"} = read(S3, other <> "/" <> suffix, ctx())
+
+        assert :ok = S3.delete(key, ctx())
+        assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
+      end
+    end
+  end
+
   describe "upload/3 and download/2" do
     test "round-trips binary data" do
       key = unique_key()
