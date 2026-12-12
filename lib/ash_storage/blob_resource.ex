@@ -26,7 +26,7 @@ defmodule AshStorage.BlobResource do
   The extension adds:
 
   - the attributes `filename` and `metadata`, public and writable;
-    `content_type` and `byte_size`, public; and the library's bookkeeping,
+    `content_type`, `byte_size` and `analysis`, public; and the library's bookkeeping,
     private and not writable: `key`, `checksum`, `service_name`,
     `service_opts`, `ash_storage`, `state`, `pending_analyzers`,
     `pending_variants`, `inserted_at`, `updated_at`, `variant_of_blob_id`,
@@ -88,8 +88,9 @@ defmodule AshStorage.BlobResource do
   - `analyzer` - the analyzer's name, as text, such as `"dimensions"`;
   - `status` - `"complete"`, `"error"`, `"skipped"` (the analyzer does not
     accept the blob's content type) or `"stale"`;
-  - `result` - the map the analyzer returned, merged into `metadata`; `%{}`
-    unless the status is `"complete"`;
+  - `result` - the map the analyzer returned, stored with string keys under
+    the analyzer's name in `analysis`; `%{}` unless the status is
+    `"complete"`;
   - `error` - for `"error"`, the reason as text, at most 500 characters;
     otherwise `nil`.
 

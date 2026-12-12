@@ -1,6 +1,21 @@
 defmodule AshStorage.VariantTest do
   use AshStorage.StorageCase, async: false
 
+  defmodule PagedVariant do
+    @moduledoc false
+    # Returns keys besides the content type
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def transform(source_path, dest_path, _opts) do
+      File.cp!(source_path, dest_path)
+      {:ok, %{content_type: "text/plain", pages: 3, info: %{dpi: 72}}}
+    end
+  end
+
   defp create_post_with_document(content \\ "hello world") do
     post =
       AshStorage.Test.VariantPost
@@ -14,6 +29,33 @@ defmodule AshStorage.VariantTest do
       )
 
     Ash.load!(post, document: [blob: :variants])
+  end
+
+  test "a transform's other keys are in the variant row's analysis, not its metadata" do
+    post = create_post_with_document()
+    {:ok, target} = AshStorage.Pipeline.resolve(AshStorage.Test.VariantPost, :document)
+
+    variant_def = %AshStorage.VariantDefinition{
+      name: :paged,
+      module: PagedVariant,
+      generate: :eager
+    }
+
+    assert {:ok, variant} =
+             AshStorage.VariantGenerator.generate(
+               post.document.blob,
+               variant_def,
+               target,
+               %AshStorage.Pipeline.Scope{}
+             )
+
+    assert variant.analysis == %{"transform" => %{"pages" => 3, "info" => %{"dpi" => 72}}}
+    assert variant.metadata == %{}
+    assert variant.content_type == "text/plain"
+
+    # a transform that returns nothing else leaves analysis empty
+    [eager] = Enum.filter(post.document.blob.variants, &(&1.variant_name == "eager_uppercase"))
+    assert eager.analysis == %{}
   end
 
   describe "eager variant generation" do

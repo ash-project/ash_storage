@@ -25,13 +25,16 @@ defmodule AshStorage.Pipeline.Rows do
     :metadata
   ]
 
-  # A variant's row takes the same and names its source
-  @variant_attributes @blob_attributes ++ [:variant_of_blob_id, :variant_name, :variant_digest]
+  # A variant's row takes the same, names its source, and keeps what its
+  # transform returned
+  @variant_attributes @blob_attributes ++
+                        [:variant_of_blob_id, :variant_name, :variant_digest, :analysis]
 
   # What an update of a blob may change. The rest is set when the row is
   # created and stays.
   @updatable [
     :metadata,
+    :analysis,
     :ash_storage,
     :pending_analyzers,
     :pending_variants,

@@ -778,7 +778,7 @@ What to do: remove the option, and use the result in one of the ways the
 [Analyzers](analyzers.md#using-results-on-the-host-record) guide shows:
 
 - a calculation on the host that reads the result from the blob, such as
-  `expr(type(get_path(cover_image.blob.metadata, ["width"]), :integer))`. It
+  `expr(type(get_path(cover_image.blob.analysis, ["image_dimensions", "width"]), :integer))`. It
   needs no column and filters and sorts in the database; the attribute it
   replaces can be dropped;
 - for an eager analyzer, a change declared after `attach_file/2` in the
@@ -942,6 +942,57 @@ What to do:
 3. In a notifier or change on `:complete_analysis`, read the `analyzer` and
    `result` arguments.
 4. Delete a calculation over `analyzers`.
+
+## Analyzer results are in `analysis`, by analyzer name
+
+What changed:
+
+- Blobs have a public, read-only attribute `analysis`, a map that is not
+  nullable. An analyzer's result is stored there under the analyzer's name,
+  with string keys at every depth, instead of being merged into `metadata`:
+  `blob.analysis["image_dimensions"]["width"]` where it was
+  `blob.metadata["width"]`. Two analyzers that return the same key no longer
+  overwrite each other. A result stays until the analyzer completes again on
+  the blob.
+- The library no longer writes a blob's `metadata` for analyzers: it is the
+  caller's.
+- A variant transform's keys other than `:content_type` and `:filename` are
+  stored in the variant row's `analysis` under `"transform"`, with string
+  keys, instead of its `metadata`.
+- A blob resource can no longer declare a calculation or another field named
+  `analysis`: the resource does not compile ("field/association :analysis
+  already exists on schema").
+
+Who this affects: code that reads analyzer results or transform keys from
+`metadata`, calculations over them, and blob resources with a field named
+`analysis`.
+
+What to do:
+
+1. Generate the migration; it adds the `analysis` column with `{}` for the
+   rows you have.
+2. Read results from `analysis["<analyzer name>"]`, and transform keys from
+   a variant's `analysis["transform"]`. A calculation such as
+   `expr(type(get_path(cover.blob.metadata, ["width"]), :integer))` becomes
+   `expr(type(get_path(cover.blob.analysis, ["image_dimensions", "width"]), :integer))`.
+3. Results of blobs analyzed before the upgrade stay in `metadata`, and
+   their `analysis` is empty. Either keep reading `metadata` as a fallback
+   for those blobs, or run the analyzers again, which stores their results in
+   `analysis`:
+
+   ```elixir
+   MyApp.StorageBlob
+   |> Ash.Query.filter(analysis == %{} and is_nil(variant_of_blob_id))
+   |> Ash.stream!(authorize?: false)
+   |> Enum.each(fn blob ->
+     for {name, %{"status" => "complete"}} <- blob.ash_storage["analyzers"] || %{} do
+       {:ok, _} = AshStorage.Operations.run_analyzer(blob, name, authorize?: false)
+     end
+   end)
+   ```
+
+4. Rename a field of the blob resource named `analysis`, such as a
+   calculation over `analyzers` an earlier version of this guide suggested.
 
 ## A warning for a host without multitenancy over tenant-scoped storage
 
@@ -1254,7 +1305,7 @@ accept list could change them. Now:
 
 | Resource | Public, writable | Public, not writable | Private, not writable |
 |---|---|---|---|
-| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `ash_storage`, `state`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `inserted_at`, `updated_at` |
+| Blob | `filename`, `metadata` | `content_type`, `byte_size`, `analysis` | `key`, `checksum`, `service_name`, `service_opts`, `ash_storage`, `state`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `inserted_at`, `updated_at` |
 | Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys, `inserted_at` |
 
 Relationships stay public. The generated actions accept no input; the library

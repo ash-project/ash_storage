@@ -40,7 +40,8 @@ defmodule AshStorage.Variant do
   - `:content_type` — the MIME type of the output file
   - `:filename` — override filename for the variant blob
 
-  Any other keys are stored in the variant blob's metadata.
+  Any other keys are stored, with string keys, in the variant blob's
+  `analysis` under `"transform"`.
   """
   @callback transform(
               source_path :: String.t(),

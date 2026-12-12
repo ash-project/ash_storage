@@ -44,6 +44,24 @@ defmodule AshStorage.Pipeline.State do
     Map.put(state, "analyzers", Map.put(Map.get(state, "analyzers", %{}), name, entry))
   end
 
+  @doc """
+  `value` with every map key, at any depth, as a string, so that a result
+  reads the same from every data layer.
+  """
+  @spec stringify_keys(term()) :: term()
+  def stringify_keys(%{__struct__: _} = struct), do: struct
+
+  def stringify_keys(map) when is_map(map),
+    do: Map.new(map, fn {key, value} -> {key_text(key), stringify_keys(value)} end)
+
+  def stringify_keys(list) when is_list(list), do: Enum.map(list, &stringify_keys/1)
+  def stringify_keys(other), do: other
+
+  defp key_text(key) when is_binary(key), do: key
+  defp key_text(key) when is_atom(key), do: Atom.to_string(key)
+  defp key_text(key) when is_number(key), do: to_string(key)
+  defp key_text(key), do: inspect(key)
+
   @doc "Whether an analyzer entry is `\"pending\"`."
   @spec pending_analyzers?(struct() | map()) :: boolean()
   def pending_analyzers?(blob_or_state) do

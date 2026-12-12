@@ -21,6 +21,7 @@ any name and type; everything that refers to a blob takes its type.
 | `service_name` | `text` | no | | private |
 | `service_opts` | `jsonb` | yes | `{}` | private |
 | `metadata` | `jsonb` | yes | `{}` | public, writable |
+| `analysis` | `jsonb` | no | `{}` | public |
 | `ash_storage` | `jsonb` | no | `{}` | private |
 | `state` | `text` | no | `stored` | private |
 | `pending_analyzers` | `boolean` | no | `false` | private |
@@ -42,7 +43,12 @@ value without a tag, written before the tag, is an MD5. See
 
 What the other columns hold:
 
-- `metadata`: the caller's metadata and what analyzers found;
+- `metadata`: the caller's metadata, which analyzers do not change; while
+  `generate: :oban` variants wait for their job, it also holds their
+  definitions under `"__pending_variants__"` (see [Variants](variants.md));
+- `analysis`: what each analyzer found, by analyzer name, and on a variant's
+  row what its transform returned besides the content type and filename,
+  under `"transform"`;
 - `service_opts`: the service options the blob was stored with, for the jobs
   that later read or delete its file;
 - `ash_storage`: the library's bookkeeping on the blob, a map with a

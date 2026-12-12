@@ -1,6 +1,6 @@
 # Analyzers
 
-Analyzers extract metadata from uploaded files — image dimensions, line counts, file hashes, etc. Results are stored on the blob.
+Analyzers extract metadata from uploaded files — image dimensions, line counts, file hashes, etc. Results are stored on the blob's `analysis`, under each analyzer's name.
 
 ## Defining an analyzer
 
@@ -24,7 +24,7 @@ end
 ```
 
 - `accept?/1` receives the blob's content type. Return `false` to skip analysis for that file.
-- `analyze/2` receives the file path and any opts from the DSL. Return `{:ok, metadata_map}` or `{:error, reason}`.
+- `analyze/2` receives the file path and any opts from the DSL. Return `{:ok, result_map}` or `{:error, reason}`.
 
 ## Adding analyzers to attachments
 
@@ -63,12 +63,14 @@ By default, analyzers run eagerly — synchronously during the attach operation,
 
 Analyzer results are stored across two blob fields:
 
+- `blob.analysis` holds what each analyzer returned, under the analyzer's name
 - `blob.ash_storage["analyzers"]` tracks the status of each analyzer, by name
-- `blob.metadata` holds the merged result data from all analyzers
 
-`metadata` is public. `ash_storage` is private: it is the library's
-bookkeeping on the blob, on the blob records your code loads, as below, but an
-API layer over the blob resource does not show it and no action accepts it.
+`analysis` is public and read-only: no action accepts it. `ash_storage` is
+private: it is the library's bookkeeping on the blob, on the blob records your
+code loads, as below, but an API layer over the blob resource does not show it
+and no action accepts it. The blob's `metadata` is yours: analyzers do not
+write to it.
 
 ```elixir
 post = Ash.load!(post, cover_image: :blob)
@@ -78,11 +80,14 @@ post.cover_image.blob.ash_storage["analyzers"]
 #   "image_dimensions" => %{"status" => "complete"}
 # }
 
-post.cover_image.blob.metadata
-#=> %{"width" => 1920, "height" => 1080}
+post.cover_image.blob.analysis
+#=> %{"image_dimensions" => %{"width" => 1920, "height" => 1080}}
 ```
 
-If multiple analyzers return overlapping keys, later results overwrite earlier ones in the metadata map.
+A result is stored with string keys, at every depth, on every data layer. Each
+analyzer's result is under its name, so two analyzers that return the same
+key do not overwrite each other. A result stays until the analyzer completes
+on the blob again; a later failure keeps the earlier result.
 
 An entry holds the analyzer's status, and for a failure its reason; its
 statuses are `"pending"`, `"complete"`, `"error"`, `"skipped"` (the analyzer
@@ -123,7 +128,7 @@ then retries.
 
 ## Using results on the host record
 
-An analyzer's result is on the blob, in its `metadata`. AshStorage does not
+An analyzer's result is on the blob, in its `analysis`. AshStorage does not
 copy it to the host record. Three ways to use it there, which the resources
 below show together: a calculation over the blob's result, a column set in
 the action that attaches the file, and a column set when a background
@@ -161,11 +166,11 @@ defmodule MyApp.Post do
     attachment_resource MyApp.StorageAttachment
 
     has_one_attached :report do
-      analyzer MyApp.LineCount
+      analyzer :lines, MyApp.LineCount
     end
 
     has_one_attached :transcript do
-      analyzer MyApp.LineCount, analyze: :oban
+      analyzer :lines, MyApp.LineCount, analyze: :oban
     end
   end
 
@@ -179,7 +184,7 @@ defmodule MyApp.Post do
     # the report's line count, read from its blob
     calculate :report_lines,
               :integer,
-              expr(type(get_path(report.blob.metadata, ["line_count"]), :integer))
+              expr(type(get_path(report.blob.analysis, ["lines", "line_count"]), :integer))
   end
 
   actions do
@@ -196,7 +201,9 @@ defmodule MyApp.Post do
                blob = post.__metadata__[:report_blob]
 
                post
-               |> Ash.Changeset.for_update(:update, %{line_count: blob.metadata["line_count"]})
+               |> Ash.Changeset.for_update(:update, %{
+                 line_count: blob.analysis["lines"]["line_count"]
+               })
                |> Ash.update()
              end)
     end
@@ -232,7 +239,8 @@ defmodule MyApp.LineCountNotifier do
   def notify(%Ash.Notifier.Notification{action: %{name: :complete_analysis}} = notification) do
     changeset = notification.changeset
 
-    if Ash.Changeset.get_argument(changeset, :status) == "complete" do
+    if Ash.Changeset.get_argument(changeset, :analyzer) == "lines" and
+         Ash.Changeset.get_argument(changeset, :status) == "complete" do
       lines = Ash.Changeset.get_argument(changeset, :result)["line_count"]
       blob_id = notification.data.id
 

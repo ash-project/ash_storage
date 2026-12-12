@@ -5,7 +5,8 @@ defmodule AshStorage.BlobResource.Changes.CompleteAnalysis do
 
   It reads the blob's row again under the lock on it, inside the action's
   transaction, sets the analyzer's entry to the `status` argument with the
-  `error` argument, if any, merges the `result` argument into `metadata`, and
+  `error` argument, if any, puts the `result` argument of a `"complete"`
+  outcome, with string keys, under the analyzer's name in `analysis`, and
   clears `pending_analyzers` once no entry is pending. Two completions that start from
   one stale copy of the blob therefore both land. On a data layer without row
   locks (ETS, Mnesia) the read and the write are not guarded.
@@ -38,15 +39,20 @@ defmodule AshStorage.BlobResource.Changes.CompleteAnalysis do
             |> put_or_delete("error", Ash.Changeset.get_argument(changeset, :error))
           )
 
-        metadata =
-          Map.merge(fresh.metadata || %{}, Ash.Changeset.get_argument(changeset, :result) || %{})
+        analysis =
+          if status == "complete" do
+            result = Ash.Changeset.get_argument(changeset, :result) || %{}
+            Map.put(fresh.analysis || %{}, name, State.stringify_keys(result))
+          else
+            fresh.analysis || %{}
+          end
 
         # The write compares with the row as read here, not with the copy the
         # caller had
         %{changeset | data: fresh}
         |> Ash.Changeset.force_change_attributes(%{
           ash_storage: state,
-          metadata: metadata,
+          analysis: analysis,
           pending_analyzers: fresh.pending_analyzers and State.pending_analyzers?(state)
         })
       else

@@ -316,7 +316,7 @@ defmodule AshStorage.DirectUploadTest do
       key = blob.key
       assert_received {:download, ^key}
       refute_received {:download, _}
-      assert post.__metadata__[:analyzed_blob].metadata["line_count"] == 2
+      assert post.__metadata__[:analyzed_blob].analysis["test_analyzer"]["line_count"] == 2
     end
 
     test "the blob already attached, sent again, asks the service nothing" do

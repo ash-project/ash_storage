@@ -568,11 +568,13 @@ defmodule AshStorage.Operations do
   `name` is the analyzer's name, as an atom or a string, such as
   `:dimensions`. It runs the analyzer whatever the status of its entry: it
   downloads the blob's file, runs the analyzer with the options its
-  declaration has now, and updates the blob's metadata and analyzer status.
-  An analyzer that no attachment holding the blob declares any more is
-  marked `"stale"` instead. Whether the blob has an entry for the analyzer is
-  read from its stored row, not from the copy given; without one the result
-  is `{:error, :analyzer_not_configured}`.
+  declaration has now, and records the outcome through the blob's
+  `:complete_analysis` action: the result under the analyzer's name in
+  `analysis`, and the analyzer's status. An analyzer that no attachment
+  holding the blob declares any more is marked `"stale"` instead. Whether
+  the blob has an entry for the analyzer is read from its stored row, not
+  from the copy given; without one the result is
+  `{:error, :analyzer_not_configured}`.
 
   ## Options
 
