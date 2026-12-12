@@ -17,7 +17,7 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
       data_layer: :postgres,
       host: AshStorage.FallbackReadTriggersPgTest.Storage.Post,
       oban: [
-        triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers],
+        triggers: [:purge_blob, :generate_variant, :run_pending_analyzers],
         read_action: nil
       ]
 
@@ -32,12 +32,12 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
 
   alias __MODULE__.Storage.{Blob, Post}
 
-  @analyzer to_string(AshStorage.Test.TestAnalyzer)
+  @analyzer "test_analyzer"
 
   test "the triggers read through the fallback read" do
     assert Enum.map(AshOban.Info.oban_triggers(Blob), &{&1.name, &1.read_action}) == [
              purge_blob: :read,
-             run_pending_variants: :read,
+             generate_variant: :read,
              run_pending_analyzers: :read
            ]
   end
@@ -50,10 +50,10 @@ defmodule AshStorage.FallbackReadTriggersPgTest do
 
     assert_enqueued(worker: worker(Blob, :run_pending_analyzers))
     assert %{failure: 0, success: 1} = drain(Blob, :run_pending_analyzers)
-    assert Ash.get!(Blob, blob.id).analyzers[@analyzer]["status"] == "complete"
+    assert Ash.get!(Blob, blob.id).ash_storage["analyzers"][@analyzer]["status"] == "complete"
 
-    assert_enqueued(worker: worker(Blob, :run_pending_variants))
-    assert %{failure: 0, success: 1} = drain(Blob, :run_pending_variants)
+    assert_enqueued(worker: worker(Blob, :generate_variant))
+    assert %{failure: 0, success: 1} = drain(Blob, :generate_variant)
 
     variants = Ash.load!(blob, :variants).variants
     assert "oban_upper" in Enum.map(variants, & &1.variant_name)

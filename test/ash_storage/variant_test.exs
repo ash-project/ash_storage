@@ -1,6 +1,23 @@
 defmodule AshStorage.VariantTest do
   use AshStorage.StorageCase, async: false
 
+  require Ash.Query
+
+  defmodule PagedVariant do
+    @moduledoc false
+    # Returns keys besides the content type
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def transform(source_path, dest_path, _opts) do
+      File.cp!(source_path, dest_path)
+      {:ok, %{content_type: "text/plain", pages: 3, info: %{dpi: 72}}}
+    end
+  end
+
   defp create_post_with_document(content \\ "hello world") do
     post =
       AshStorage.Test.VariantPost
@@ -14,6 +31,33 @@ defmodule AshStorage.VariantTest do
       )
 
     Ash.load!(post, document: [blob: :variants])
+  end
+
+  test "a transform's other keys are in the variant row's analysis, not its metadata" do
+    post = create_post_with_document()
+    {:ok, target} = AshStorage.Pipeline.resolve(AshStorage.Test.VariantPost, :document)
+
+    variant_def = %AshStorage.VariantDefinition{
+      name: :paged,
+      module: PagedVariant,
+      generate: :eager
+    }
+
+    assert {:ok, variant} =
+             AshStorage.VariantGenerator.generate(
+               post.document.blob,
+               variant_def,
+               target,
+               %AshStorage.Pipeline.Scope{}
+             )
+
+    assert variant.analysis == %{"transform" => %{"pages" => 3, "info" => %{"dpi" => 72}}}
+    assert variant.metadata == %{}
+    assert variant.content_type == "text/plain"
+
+    # a transform that returns nothing else leaves analysis empty
+    [eager] = Enum.filter(post.document.blob.variants, &(&1.variant_name == "eager_uppercase"))
+    assert eager.analysis == %{}
   end
 
   describe "eager variant generation" do
@@ -68,8 +112,8 @@ defmodule AshStorage.VariantTest do
 
       eager = Enum.find(blob.variants, &(&1.variant_name == "eager_uppercase"))
       assert eager.variant_digest != nil
-      assert is_binary(eager.variant_digest)
-      assert String.length(eager.variant_digest) == 16
+      assert "v1:" <> hex = eager.variant_digest
+      assert String.length(hex) == 16
     end
   end
 
@@ -119,7 +163,7 @@ defmodule AshStorage.VariantTest do
   end
 
   describe "failing variants" do
-    test "failing transform does not create a variant blob" do
+    test "a failing transform stores no file and lists no variant; its row is :failed" do
       post =
         AshStorage.Test.VariantPost
         |> Ash.Changeset.for_create(:create, %{title: "test"})
@@ -156,6 +200,63 @@ defmodule AshStorage.VariantTest do
 
       assert Enum.sort(AshStorage.Service.Test.list_keys()) == keys
       assert Enum.map(Ash.load!(blob, :variants).variants, & &1.id) == variants
+
+      assert %{variant_status: :failed} =
+               blob.__struct__
+               |> Ash.Query.filter(variant_of_blob_id == ^blob.id and variant_name == "fail")
+               |> Ash.read_one!(action: :read_blobs, authorize?: false)
+    end
+  end
+
+  describe "variant status" do
+    # A variant row that is not ready, as a claim or a failure leaves it
+    defp unready!(variant, status) do
+      {:ok, variant} =
+        AshStorage.Pipeline.Rows.update_blob(
+          variant,
+          :update_blob,
+          %{variant_status: status, state: :pending},
+          []
+        )
+
+      variant
+    end
+
+    test "a generated variant is ready and stored" do
+      post = create_post_with_document()
+
+      for variant <- post.document.blob.variants do
+        assert {variant.variant_status, variant.state} == {:ready, :stored}
+      end
+    end
+
+    test "variants holds the ready rows only; all_variants holds every row" do
+      post = create_post_with_document()
+      [custom] = Enum.filter(post.document.blob.variants, &(&1.variant_name == "custom"))
+
+      for status <- [:pending, :processing, :failed, :not_applicable] do
+        unready!(custom, status)
+        blob = Ash.load!(post.document.blob, [:variants, :all_variants])
+
+        refute custom.id in Enum.map(blob.variants, & &1.id)
+        assert custom.id in Enum.map(blob.all_variants, & &1.id)
+        assert length(blob.all_variants) == length(blob.variants) + 1
+      end
+    end
+
+    test "a purge removes the variant rows that are not ready, with their files" do
+      post = create_post_with_document()
+      [custom] = Enum.filter(post.document.blob.variants, &(&1.variant_name == "custom"))
+      unready!(custom, :failed)
+      assert AshStorage.Service.Test.exists?(custom.key)
+
+      {:ok, _} = AshStorage.Operations.purge(post, :document)
+
+      assert AshStorage.Test.Blob
+             |> Ash.Query.filter(id == ^custom.id)
+             |> Ash.read!(action: :read_blobs) == []
+
+      refute AshStorage.Service.Test.exists?(custom.key)
     end
   end
 
@@ -190,6 +291,93 @@ defmodule AshStorage.VariantTest do
         })
 
       assert d1 == d2
+    end
+
+    defp digest(name, module, version \\ nil),
+      do:
+        AshStorage.VariantDefinition.digest(%AshStorage.VariantDefinition{
+          name: name,
+          module: module,
+          version: version
+        })
+
+    test "is a fixed encoding of the name, the options and the version" do
+      opts = [
+        width: 200,
+        height: 100,
+        ops: [resize: 1, crop: {1, 2}],
+        meta: %{"b" => 1.5, a: "x"}
+      ]
+
+      # the same on every OTP release and machine
+      assert digest(:thumb, {Foo, opts}) == "v1:4e16eaf7e967d305"
+      assert digest(:thumb, Foo) == "v1:03e05266343d99ee"
+      assert digest("thumb", Bar, 2) == "v1:188e7a3e4d37fd35"
+    end
+
+    test "sorts a map's entries by key, also past 32 keys" do
+      # a map of more than 32 keys is not iterated in key order
+      large = Map.new(1..40, fn i -> {"k#{i}", i} end)
+      refute Map.keys(large) == Enum.sort(Map.keys(large))
+
+      assert digest(:thumb, {Foo, meta: large}) == "v1:29ab61b82dc781f5"
+    end
+
+    test "does not depend on the module, the order of the top-level options or the name's type" do
+      assert digest(:thumb, {Foo, width: 1, height: 2}) ==
+               digest("thumb", {Bar, height: 2, width: 1})
+
+      assert digest(:thumb, {Foo, meta: %{a: 1, b: 2}}) ==
+               digest(:thumb, {Foo, meta: %{b: 2, a: 1}})
+    end
+
+    test "tells apart what the options say" do
+      # nested lists keep their order
+      refute digest(:thumb, {Foo, ops: [resize: 1, crop: 2]}) ==
+               digest(:thumb, {Foo, ops: [crop: 2, resize: 1]})
+
+      refute digest(:thumb, {Foo, format: :png}) == digest(:thumb, {Foo, format: "png"})
+      refute digest(:thumb, {Foo, width: 1}) == digest(:thumb, {Foo, width: 1.0})
+      refute digest(:thumb, Foo) == digest(:hero, Foo)
+      refute digest(:thumb, Foo) == digest(:thumb, Foo, 2)
+      refute digest(:thumb, Foo, 2) == digest(:thumb, Foo, "2")
+    end
+
+    test "a variant whose options are not data does not compile" do
+      for {value, shown} <- [
+            {"fn -> 1 end", "&AshStorage.VariantTest.NotData"},
+            {"%URI{host: \"x\"}", "%URI{"},
+            {"[make_ref()]", "#Reference"}
+          ] do
+        error =
+          assert_raise Spark.Error.DslError, fn ->
+            Code.compile_string("""
+            defmodule AshStorage.VariantTest.NotData#{System.unique_integer([:positive])} do
+              use Ash.Resource,
+                domain: AshStorage.Test.OpenDomain,
+                data_layer: Ash.DataLayer.Ets,
+                extensions: [AshStorage]
+
+              storage do
+                service({AshStorage.Service.Test, []})
+                blob_resource(AshStorage.Test.Blob)
+                attachment_resource(AshStorage.Test.Attachment)
+
+                has_one_attached :document do
+                  variant(:thumb, {AshStorage.Test.UppercaseVariant, opt: #{value}})
+                end
+              end
+
+              attributes do
+                uuid_primary_key :id
+              end
+            end
+            """)
+          end
+
+        assert error.message =~ "The variant :thumb"
+        assert error.message =~ shown
+      end
     end
   end
 end

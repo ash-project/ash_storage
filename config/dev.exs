@@ -14,5 +14,5 @@ config :ash_storage, :oban,
   queues: [
     blob_purge_blob: 10,
     blob_run_pending_analyzers: 10,
-    blob_run_pending_variants: 10
+    blob_generate_variant: 10
   ]

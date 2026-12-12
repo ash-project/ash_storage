@@ -25,6 +25,8 @@ defmodule AshStorage.Transformers.SetupStorage do
 
     with :ok <- check_oban_triggers(dsl_state, attachments),
          :ok <- check_reserved_names(dsl_state, attachments),
+         :ok <- check_analyzer_names(dsl_state, attachments),
+         :ok <- check_variant_data(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource),
          :ok <- check_blob_resource(dsl_state, attachments, attachment_resource),
@@ -35,7 +37,6 @@ defmodule AshStorage.Transformers.SetupStorage do
       |> add_relationships(attachments, attachment_resource, key, owner)
       |> add_url_calculations(attachments)
       |> add_attachment_actions(attachments, blob_key)
-      |> add_write_back_action(attachments)
     end
   end
 
@@ -46,8 +47,8 @@ defmodule AshStorage.Transformers.SetupStorage do
   # error stops the compile, rather than in a verifier, whose errors are
   # printed as warnings.
   @jobs [
-    analyzers: {:run_pending_analyzers, :pending_analyzers, "RunPendingAnalyzers"},
-    variants: {:run_pending_variants, :pending_variants, "RunPendingVariants"}
+    analyzers: {:run_pending_analyzers, "pending_analyzers == true", "RunPendingAnalyzers"},
+    variants: {:generate_variant, "variant_due", "GenerateVariant"}
   ]
 
   defp check_oban_triggers(dsl_state, attachments) do
@@ -82,7 +83,7 @@ defmodule AshStorage.Transformers.SetupStorage do
 
   defp missing_trigger(dsl_state, blob_resource, attachment_def, kind, item) do
     module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
-    {action, flag, camelized} = Keyword.fetch!(@jobs, kind)
+    {action, where, camelized} = Keyword.fetch!(@jobs, kind)
 
     asked =
       case kind do
@@ -119,12 +120,81 @@ defmodule AshStorage.Transformers.SetupStorage do
                trigger #{inspect(action)} do
                  action #{inspect(action)}
                  read_action :read_blobs
-                 where expr(#{flag} == true)
+                 where expr(#{where})
                  scheduler_module_name #{inspect(blob_resource)}.#{camelized}Scheduler
                  worker_module_name #{inspect(blob_resource)}.#{camelized}Worker
                end
              end
            end
+       """
+     )}
+  end
+
+  # Two analyzers of one attachment with the same name would share one
+  # entry and one result. Raised here, where an error stops the compile, as a
+  # verifier's errors are printed as warnings.
+  defp check_analyzer_names(dsl_state, attachments) do
+    Enum.find_value(attachments, :ok, fn attachment_def ->
+      attachment_def.analyzers
+      |> List.wrap()
+      |> Enum.group_by(& &1.name)
+      |> Enum.find(fn {_name, analyzers} -> length(analyzers) > 1 end)
+      |> case do
+        nil -> nil
+        {name, analyzers} -> duplicate_analyzer(dsl_state, attachment_def, name, analyzers)
+      end
+    end)
+  end
+
+  defp duplicate_analyzer(dsl_state, attachment_def, name, analyzers) do
+    module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+
+    declared =
+      Enum.map_join(analyzers, "\n", &"    analyzer #{inspect(&1.name)}, #{inspect(&1.module)}")
+
+    {:error,
+     Spark.Error.DslError.exception(
+       module: module,
+       path: [:storage, entity(attachment_def), attachment_def.name, :analyzer, name],
+       message: """
+       #{inspect(module)}'s attachment #{inspect(attachment_def.name)} declares more than \
+       one analyzer named #{inspect(name)}:
+
+       #{declared}
+
+       An analyzer's name is unique within its attachment. An analyzer without a name is \
+       named after its module's last segment; name the others differently, as in \
+       `analyzer :other_name, Module`.
+       """
+     )}
+  end
+
+  # A variant's options and `version` are part of its digest, which encodes
+  # data only, the same on every OTP release
+  defp check_variant_data(dsl_state, attachments) do
+    Enum.find_value(attachments, :ok, fn attachment_def ->
+      Enum.find_value(attachment_def.variants || [], fn variant ->
+        case AshStorage.VariantDefinition.check_data(variant) do
+          :ok -> nil
+          {:error, value} -> variant_data_error(dsl_state, attachment_def, variant, value)
+        end
+      end)
+    end)
+  end
+
+  defp variant_data_error(dsl_state, attachment_def, variant, value) do
+    module = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
+
+    {:error,
+     Spark.Error.DslError.exception(
+       module: module,
+       path: [:storage, entity(attachment_def), attachment_def.name, :variant, variant.name],
+       message: """
+       The variant #{inspect(variant.name)} of #{inspect(module)}'s attachment \
+       #{inspect(attachment_def.name)} has #{inspect(value)} in its options or `version`. A \
+       variant's options and `version` make its digest, and may hold only atoms, strings, \
+       numbers, and tuples, lists and maps of them: no functions, pids, references, ports or \
+       structs.
        """
      )}
   end
@@ -171,14 +241,8 @@ defmodule AshStorage.Transformers.SetupStorage do
       end)
       |> Map.new()
 
-    write_back =
-      if Enum.any?(attachments, &write_back?/1),
-        do: [{:action, :write_analyzer_attributes, nil}],
-        else: []
-
     attachments
     |> Enum.flat_map(&reserved_names/1)
-    |> Kernel.++(write_back)
     |> Enum.find_value(:ok, fn {type, name, attachment} ->
       declared = if type == :action, do: actions, else: fields
 
@@ -187,26 +251,6 @@ defmodule AshStorage.Transformers.SetupStorage do
         :error -> nil
       end
     end)
-  end
-
-  defp write_back?(attachment_def) do
-    attachment_def.analyzers
-    |> List.wrap()
-    |> AshStorage.AttachmentDefinition.normalize_analyzers()
-    |> Enum.any?(fn {_module, _analyze, _opts, write_attributes} -> write_attributes != [] end)
-  end
-
-  defp clash(module, section, kind, name, nil) do
-    {:error,
-     Spark.Error.DslError.exception(
-       module: module,
-       path: [section, name],
-       message: """
-       #{inspect(module)} declares the #{kind} `#{inspect(name)}`. AshStorage adds an action of \
-       that name for the analyzers that write to the resource (`write_attributes`). Rename \
-       the #{kind}.
-       """
-     )}
   end
 
   defp clash(module, section, kind, name, attachment) do
@@ -603,44 +647,6 @@ defmodule AshStorage.Transformers.SetupStorage do
   end
 
   defp add_attachment_actions({:error, error}, _, _), do: {:error, error}
-
-  # The action a background analyzer writes its `write_attributes` through. It
-  # is not public, since only the job calls it. It accepts nothing, and its one
-  # change sets only the attributes the analyzers name, so the host's `:update`
-  # action is not involved; the resource's global
-  # changes and validations, and its policies, still apply. An action of the
-  # same name already on the resource is refused by `check_reserved_names/2`.
-  defp add_write_back_action({:ok, dsl_state}, attachments) do
-    attributes =
-      attachments
-      |> Enum.flat_map(fn attachment_def ->
-        attachment_def.analyzers
-        |> List.wrap()
-        |> AshStorage.AttachmentDefinition.normalize_analyzers()
-        |> Enum.flat_map(fn {_module, _analyze, _opts, write_attributes} ->
-          Keyword.values(write_attributes)
-        end)
-      end)
-      |> Enum.uniq()
-
-    if attributes == [] do
-      {:ok, dsl_state}
-    else
-      {:ok, change} =
-        Ash.Resource.Builder.build_action_change(
-          {AshStorage.Changes.WriteAnalyzerAttributes, attributes: attributes}
-        )
-
-      Ash.Resource.Builder.add_action(dsl_state, :update, :write_analyzer_attributes,
-        public?: false,
-        accept: [],
-        require_atomic?: false,
-        changes: [change]
-      )
-    end
-  end
-
-  defp add_write_back_action({:error, error}, _), do: {:error, error}
 
   # sobelow_skip ["DOS.BinToAtom"]
   defp add_attach_action(dsl_state, name) do

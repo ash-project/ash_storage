@@ -26,16 +26,21 @@ defmodule AshStorage.BlobResource do
   The extension adds:
 
   - the attributes `filename` and `metadata`, public and writable;
-    `content_type` and `byte_size`, public; and the library's bookkeeping,
+    `content_type`, `byte_size` and `analysis`, public; and the library's bookkeeping,
     private and not writable: `key`, `checksum`, `service_name`,
-    `service_opts`, `analyzers`, `state`, `pending_analyzers`,
-    `pending_variants`, `inserted_at`, `updated_at`, `variant_of_blob_id`,
-    `variant_name` and `variant_digest`;
+    `service_opts`, `ash_storage`, `state`, `pending_analyzers`,
+    `inserted_at`, `updated_at`, `variant_of_blob_id`,
+    `variant_name`, `variant_digest` and `variant_status`;
   - the identities `:unique_key` and `:unique_variant`;
-  - the relationships `source_blob` and `variants`;
+  - the public relationships `source_blob` and `variants`, which holds the
+    variants whose `variant_status` is `:ready`, and the private
+    `all_variants`, which holds every variant row;
   - the private calculation `sweepable`, true for a source blob that is not
     `:purging`, whose `updated_at` is older than the `grace_period`, and that
     no attachment row references;
+  - the private calculation `variant_due`, true for a variant row that is
+    `:pending`, or `:processing` with an `updated_at` older than the
+    `variant_timeout`: a variant no call is generating;
   - the actions below, and a primary `:read` when the resource declares none.
 
   [Database](database.md) describes each attribute and identity, the primary
@@ -54,15 +59,14 @@ defmodule AshStorage.BlobResource do
   - `:destroy_blob` (destroy)
   - `:update_blob` (update)
   - `:mark_for_purge` (update) - moves the blob to `:purging`
-  - `:complete_analysis` (update) - records one analyzer's outcome:
-    its `status`, the metadata it found (`metadata_to_merge`), when it failed,
-    the reason as text (`error`), and when writing its `write_attributes` to the
-    host record failed, that reason as text (`write_error`)
+  - `:complete_analysis` (update) - records one analyzer's outcome; see
+    below
   - `:create_variant` (create)
   - `:run_pending_analyzers` (update) - runs the `analyze: :oban`
     analyzers
-  - `:run_pending_variants` (update) - generates the
-    `generate: :oban` variants
+  - `:generate_variant` (update) - generates the variant of the variant row
+    it runs on, a `generate: :oban` variant's, with the module and options
+    its declaration has when it runs. It runs without a transaction
   - `:purge_blob` (destroy) - destroys the blob's variants and then the
     record, and deletes their files from storage. It refuses a blob that an
     attachment row still references, and puts such a blob back to `:stored`
@@ -73,6 +77,43 @@ defmodule AshStorage.BlobResource do
 
   None of them is primary. Declare create, update and destroy actions as you
   need them.
+
+  ## `:complete_analysis`
+
+  The library runs `:complete_analysis` once for each analyzer each time the
+  analyzer runs on a blob, whatever its outcome: eagerly in the attach that
+  records the analyzer, in the `:run_pending_analyzers` job for
+  `analyze: :oban`, and in `AshStorage.Operations.run_analyzer/3` for any
+  analyzer. It also runs for an analyzer the blob's attachments no longer
+  declare, to mark it `"stale"`. A notifier on the blob resource sees each
+  outcome there; match on the action's name. A change in the blob
+  resource's `changes` block applies to the generated actions too, and the
+  atomic ones among them, such as `:update_blob` and `:mark_for_purge`, then
+  fail unless the change implements `atomic/3`. The action's arguments:
+
+  - `analyzer` - the analyzer's name, as text, such as `"dimensions"`;
+  - `status` - `"complete"`, `"error"`, `"skipped"` (the analyzer does not
+    accept the blob's content type) or `"stale"`;
+  - `result` - the map the analyzer returned, stored with string keys under
+    the analyzer's name in `analysis`; `%{}` unless the status is
+    `"complete"`;
+  - `error` - for `"error"`, the reason as text, at most 500 characters;
+    otherwise `nil`.
+
+  The action reads the blob's row again under the lock on it, in its
+  transaction, and writes the analyzer's entry from that row, so outcomes
+  recorded at the same time do not undo each other. It is not atomic. An
+  `analyzer` the blob has no entry for is an `Ash.Error.Changes.InvalidArgument`
+  and writes nothing. Each outcome is a write of its own: the
+  `:run_pending_analyzers` action has no transaction, so an outcome recorded
+  before a later analyzer fails stays.
+
+  Its notification is Ash's, as for any action. The job sends it once the
+  outcome is written. When the attach or `run_analyzer/3` runs inside a
+  transaction, an action's of yours or one opened with `Ash.transact/3`,
+  Ash holds it until that transaction commits and drops it if it rolls
+  back; inside `Repo.transaction/1`, or another transaction not opened
+  through Ash, it is not sent and Ash logs it as missed.
 
   A blob resource can have any number of attachment resources. It finds them
   through a module each of them defines (see `AshStorage.AttachmentResource`),
@@ -102,19 +143,21 @@ defmodule AshStorage.BlobResource do
       end
 
   AshStorage enqueues its jobs on the triggers named `:purge_blob`,
-  `:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and
+  `:run_pending_analyzers`, `:generate_variant` and `:sweep_blob`, and
   each must run the action of its name: a trigger with one of these names
-  that runs another action does not compile. A trigger's `where` picks the
-  blobs its job is for: `state == :purging` for `:purge_blob`,
-  `pending_analyzers == true` for `:run_pending_analyzers`,
-  `pending_variants == true` for `:run_pending_variants` and `sweepable` for
-  `:sweep_blob`. The `:purge_blob` action purges any blob it is given that no
-  attachment row references, so the `where` of the `:purge_blob` trigger is
-  required: without it the trigger's scheduler would purge every unattached
-  blob, and the resource does not compile. The `where` of the `:sweep_blob`
-  trigger is required too, or its scheduler would enqueue a job for every
-  blob. Other triggers on these actions, under other names, are the
-  application's: AshStorage does not enqueue on them.
+  that runs another action does not compile, and neither does one named
+  `:run_pending_variants` or running it, which `:generate_variant` replaced.
+  A trigger's `where` picks the blobs its job is for: `state == :purging`
+  for `:purge_blob`, `pending_analyzers == true` for
+  `:run_pending_analyzers`, `variant_due` for `:generate_variant` and
+  `sweepable` for `:sweep_blob`. The `:purge_blob` action purges any blob it
+  is given that no attachment row references, so the `where` of the
+  `:purge_blob` trigger is required: without it the trigger's scheduler
+  would purge every unattached blob, and the resource does not compile. The
+  `where` of the `:sweep_blob` and `:generate_variant` triggers is required
+  too, or their schedulers would enqueue a job for every blob. Other
+  triggers on these actions, under other names, are the application's:
+  AshStorage does not enqueue on them.
 
   To sweep unattached blobs on a schedule rather than through
   `AshStorage.Operations.sweep/2`, add a trigger named `:sweep_blob`. Its job
@@ -178,6 +221,18 @@ defmodule AshStorage.BlobResource do
         `:sweep_blob` action purge it. It has to outlast the upload URLs a
         direct upload hands out and the attach that follows them. It is also
         the longest a signed blob id can be valid.
+        """
+      ],
+      variant_timeout: [
+        type: {:tuple, [:pos_integer, {:one_of, [:second, :minute, :hour, :day, :week]}]},
+        default: {15, :minute},
+        doc: """
+        How long a variant's generation may take. A call that generates a
+        variant claims its row for this long; once it has passed without the
+        variant being ready, another call may take the row over and generate
+        it again, and the first call's file is discarded. It is also how long
+        a failed variant waits before a read of its URL tries it again. Make
+        it longer than the slowest transform.
         """
       ],
       signing_secret: [

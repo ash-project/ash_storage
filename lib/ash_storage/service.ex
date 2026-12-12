@@ -100,6 +100,10 @@ defmodule AshStorage.Service do
 
   @doc """
   Delete a file from the storage service.
+
+  Return `:ok` for a key that holds no file, as the built-in services do:
+  the library deletes a key whose upload may have failed part way, and
+  purges variant rows that were never generated.
   """
   @callback delete(key(), Context.t()) :: :ok | {:error, term()}
 

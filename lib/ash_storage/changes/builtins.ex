@@ -25,9 +25,8 @@ defmodule AshStorage.Changes.Builtins do
 
   For a `has_one_attached`, an existing file is replaced; for a
   `has_many_attached`, the file is added. The attachment's analyzers and
-  eager variants run before the record is written, so the analyzers'
-  `write_attributes` are part of the same write; its background jobs start
-  after it.
+  eager variants run before the record is written; its background jobs
+  start after it.
 
   The upload, the confirmation of a direct upload, the analyzers and the
   eager variants run before the action's transaction, so that no transaction

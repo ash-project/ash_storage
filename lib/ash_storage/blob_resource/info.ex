@@ -15,12 +15,17 @@ defmodule AshStorage.BlobResource.Info do
   def grace_period(blob_resource),
     do: Spark.Dsl.Extension.get_opt(blob_resource, [:blob], :grace_period, {48, :hour})
 
+  @doc "The blob resource's `variant_timeout`, as `{amount, unit}`."
+  @spec variant_timeout(Ash.Resource.t()) :: {pos_integer(), atom()}
+  def variant_timeout(blob_resource),
+    do: Spark.Dsl.Extension.get_opt(blob_resource, [:blob], :variant_timeout, {15, :minute})
+
   @doc "The blob resource's `signing_secret`, or `nil`."
   @spec signing_secret(Ash.Resource.t()) :: AshStorage.Token.secret() | nil
   def signing_secret(blob_resource),
     do: Spark.Dsl.Extension.get_opt(blob_resource, [:blob], :signing_secret, nil)
 
-  @doc "`grace_period` in seconds."
+  @doc "A `grace_period` or `variant_timeout` in seconds."
   @spec seconds({pos_integer(), atom()}) :: pos_integer()
   def seconds({amount, unit}) do
     amount *

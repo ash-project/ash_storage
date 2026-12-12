@@ -26,14 +26,14 @@ defmodule Demo.Blob do
         worker_module_name(Demo.Blob.PurgeBlobWorker)
       end
 
-      trigger :run_pending_variants do
-        action :run_pending_variants
+      trigger :generate_variant do
+        action :generate_variant
         read_action :read_blobs
-        where expr(pending_variants == true)
+        where expr(variant_due)
         scheduler_cron("* * * * *")
         max_attempts(3)
-        scheduler_module_name(Demo.Blob.RunPendingVariantsScheduler)
-        worker_module_name(Demo.Blob.RunPendingVariantsWorker)
+        scheduler_module_name(Demo.Blob.GenerateVariantScheduler)
+        worker_module_name(Demo.Blob.GenerateVariantWorker)
       end
 
       trigger :run_pending_analyzers do

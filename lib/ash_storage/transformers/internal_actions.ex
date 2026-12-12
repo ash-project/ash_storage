@@ -102,7 +102,9 @@ defmodule AshStorage.Transformers.InternalActions do
   @doc """
   Refuses an AshOban trigger named after one of `names` that runs another
   action. AshStorage enqueues its jobs on the triggers of these names, and
-  each must run the action of its name.
+  each must run the action of its name. A trigger named after, or running,
+  `:run_pending_variants`, which `:generate_variant` replaced, is refused
+  with the trigger to write instead.
   """
   def check_trigger_names(dsl_state, names) do
     module = Transformer.get_persisted(dsl_state, :module)
@@ -110,26 +112,55 @@ defmodule AshStorage.Transformers.InternalActions do
     dsl_state
     |> Transformer.get_entities([:oban, :triggers])
     |> Enum.find_value(:ok, fn trigger ->
-      if trigger.name in names and trigger.action != trigger.name do
-        listed = names |> Enum.sort() |> Enum.map(&"`#{inspect(&1)}`")
+      cond do
+        :run_pending_variants in [trigger.name, trigger.action] ->
+          replaced_trigger(module, trigger)
 
-        error(module, [:oban, :triggers, trigger.name], """
-        The AshOban trigger `#{inspect(trigger.name)}` on #{inspect(module)} runs \
-        `#{inspect(trigger.action)}`. AshStorage enqueues its jobs on the triggers named \
-        #{Enum.join(Enum.drop(listed, -1), ", ")} and #{List.last(listed)}, and each must run \
-        the action of its name. Set `action #{inspect(trigger.name)}` on this trigger, or give \
-        the trigger another name.
-        """)
+        trigger.name in names and trigger.action != trigger.name ->
+          wrong_action(module, trigger, names)
+
+        true ->
+          nil
       end
     end)
   end
 
+  # The per-blob variant job is gone; its trigger would fail later on the
+  # missing action with a message that does not say what replaced it
+  defp replaced_trigger(module, trigger) do
+    error(module, [:oban, :triggers, trigger.name], """
+    The AshOban trigger `#{inspect(trigger.name)}` on #{inspect(module)} names \
+    `:run_pending_variants`, which AshStorage no longer has. Variants are generated one job \
+    per variant row, on a trigger named `:generate_variant`. Replace the trigger with:
+
+        trigger :generate_variant do
+          action :generate_variant
+          read_action :read_blobs
+          where expr(variant_due)
+          max_attempts 3
+        end
+    """)
+  end
+
+  defp wrong_action(module, trigger, names) do
+    listed = names |> Enum.sort() |> Enum.map(&"`#{inspect(&1)}`")
+
+    error(module, [:oban, :triggers, trigger.name], """
+    The AshOban trigger `#{inspect(trigger.name)}` on #{inspect(module)} runs \
+    `#{inspect(trigger.action)}`. AshStorage enqueues its jobs on the triggers named \
+    #{Enum.join(Enum.drop(listed, -1), ", ")} and #{List.last(listed)}, and each must run \
+    the action of its name. Set `action #{inspect(trigger.name)}` on this trigger, or give \
+    the trigger another name.
+    """)
+  end
+
   @doc """
-  Refuses an AshOban trigger named `:purge_blob` or `:sweep_blob` without a
-  `where`. The `:purge_blob` action purges any blob it is given that no
-  attachment row references, so that trigger's `where` is all that keeps its
-  scheduler from purging every unattached blob; without its `where`, the
-  scheduler of `:sweep_blob` would enqueue a job for every blob.
+  Refuses an AshOban trigger named `:purge_blob`, `:sweep_blob` or
+  `:generate_variant` without a `where`. The `:purge_blob` action purges any
+  blob it is given that no attachment row references, so that trigger's
+  `where` is all that keeps its scheduler from purging every unattached
+  blob; without their `where`, the schedulers of the other two would
+  enqueue a job for every blob.
   """
   def check_where(dsl_state) do
     module = Transformer.get_persisted(dsl_state, :module)
@@ -137,7 +168,7 @@ defmodule AshStorage.Transformers.InternalActions do
     dsl_state
     |> Transformer.get_entities([:oban, :triggers])
     |> Enum.find_value(:ok, fn trigger ->
-      if trigger.name in [:purge_blob, :sweep_blob] and is_nil(trigger.where) do
+      if trigger.name in [:purge_blob, :sweep_blob, :generate_variant] and is_nil(trigger.where) do
         error(module, [:oban, :triggers, trigger.name], where_message(trigger.name, module))
       end
     end)
@@ -151,6 +182,17 @@ defmodule AshStorage.Transformers.InternalActions do
     only those awaiting a purge. Add this line to the trigger:
 
         where expr(state == :purging)
+    """
+  end
+
+  defp where_message(:generate_variant, module) do
+    """
+    The AshOban trigger `:generate_variant` on #{inspect(module)} has no `where`. The \
+    `:generate_variant` action leaves a blob alone that is no variant due, but without a \
+    `where` the trigger's scheduler would enqueue a job for every blob, not only the variant \
+    rows no call is generating. Add this line to the trigger:
+
+        where expr(variant_due)
     """
   end
 

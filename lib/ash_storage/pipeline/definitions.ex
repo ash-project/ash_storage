@@ -1,0 +1,85 @@
+defmodule AshStorage.Pipeline.Definitions do
+  @moduledoc false
+  # Which attachment declarations apply to a blob now: those of the
+  # attachments whose rows reference it. A job resolves the analyzers it runs
+  # here, from the code that is loaded, rather than from what the attach
+  # recorded, so that a definition that changed or went away since is seen
+  # as it is. No stored text becomes an atom: attachment names are compared
+  # as text against the declared ones.
+
+  require Ash.Query
+
+  alias AshStorage.Pipeline.{BlobKey, Scope}
+
+  @type declaration :: {Ash.Resource.t(), AshStorage.AttachmentDefinition.t()}
+
+  @doc """
+  The `{host, attachment}` declarations whose attachment rows reference
+  `blob`, read as one of the library's calls in the scope's tenant.
+  """
+  @spec for_blob(struct(), Scope.t()) :: {:ok, [declaration()]} | {:error, term()}
+  def for_blob(blob, %Scope{} = scope) do
+    blob.__struct__
+    |> AshStorage.BlobResource.Info.attachment_resources()
+    |> Enum.reduce_while({:ok, []}, fn attachment_resource, {:ok, found} ->
+      case declared_in(attachment_resource, blob, scope) do
+        {:ok, more} -> {:cont, {:ok, found ++ more}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  # Asks, for each attachment that a host of `attachment_resource` declares,
+  # whether a row of that host and name references the blob: one read per
+  # declaration, by `blob_id`, limited to one row. It never reads every row
+  # of a blob that many records share; its cost is bounded by the number of
+  # declarations, not by the number of rows.
+  defp declared_in(attachment_resource, blob, scope) do
+    blob_id = BlobKey.value(blob)
+
+    attachment_resource
+    |> candidates()
+    |> Enum.reduce_while({:ok, []}, fn {host, attachment, owner}, {:ok, found} ->
+      attachment_resource
+      |> Ash.Query.filter(blob_id == ^blob_id and name == ^to_string(attachment.name))
+      |> owned_by(owner)
+      |> Ash.Query.limit(1)
+      |> Ash.read(Scope.to_opts(scope, action: :read_attachments, authorize?: false))
+      |> case do
+        {:ok, []} -> {:cont, {:ok, found}}
+        {:ok, [_]} -> {:cont, {:ok, found ++ [{host, attachment}]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp owned_by(query, {:record_type, record_type}),
+    do: Ash.Query.filter(query, record_type == ^record_type)
+
+  defp owned_by(query, {:foreign_key, foreign_key}),
+    do: Ash.Query.filter(query, not is_nil(^Ash.Expr.ref(foreign_key)))
+
+  # The attachments that use the attachment resource, of each host it lists
+  # with `host` or `belongs_to_resource`, and how a row points at that host
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp candidates(attachment_resource) do
+    owners =
+      Enum.map(AshStorage.AttachmentResource.Info.hosts(attachment_resource), fn host ->
+        {host.resource, {:record_type, host.record_type}}
+      end) ++
+        Enum.map(AshStorage.AttachmentResource.Info.parents(attachment_resource), fn parent ->
+          {parent.resource, {:foreign_key, :"#{parent.name}_id"}}
+        end)
+
+    for {host, owner} <- owners,
+        storage_host?(host, attachment_resource),
+        attachment <- AshStorage.Info.attachments(host) do
+      {host, attachment, owner}
+    end
+  end
+
+  defp storage_host?(host, attachment_resource) do
+    Code.ensure_loaded?(host) and AshStorage in Spark.extensions(host) and
+      AshStorage.Info.storage_attachment_resource(host) == {:ok, attachment_resource}
+  end
+end

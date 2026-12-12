@@ -208,7 +208,9 @@ a host's action runs itself, without the trigger, also has the host's.
 - A service of your own: list every option `delete/2` needs in
   `service_opts_fields/0`, or read it when the service is called. A
   `delete/2` that does not fail without an option deletes in the wrong place
-  and reports success.
+  and reports success. `delete/2` must return `:ok` for a key that holds no
+  file, as the bundled services do: the library deletes the key of an upload
+  that failed part way, and purges variant rows that were never generated.
 
 ## A rollback inside your own transaction
 

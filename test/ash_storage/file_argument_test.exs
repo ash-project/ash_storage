@@ -46,14 +46,13 @@ defmodule AshStorage.FileArgumentTest do
       attachment_resource(AshStorage.FileArgumentTest.Storage.Attachment)
 
       has_one_attached :cover_image do
-        analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :lines])
+        analyzer(AshStorage.Test.TestAnalyzer)
       end
     end
 
     attributes do
       uuid_primary_key :id
       attribute :title, :string, public?: true
-      attribute :lines, :integer, public?: true
       create_timestamp :inserted_at
       update_timestamp :updated_at
     end
@@ -209,8 +208,6 @@ defmodule AshStorage.FileArgumentTest do
       assert log == ""
       assert Ash.load!(post, cover_image: :blob).cover_image.blob.filename == "nested.txt"
       assert_received {:notified, :attach_cover_image}
-      assert DateTime.compare(post.updated_at, post.inserted_at) == :gt
-      assert post.lines == 2
     end
   end
 

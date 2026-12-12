@@ -157,12 +157,15 @@ defmodule AshStorage.BlobLockPgTest do
       end
 
       for blob <- blobs do
+        AshStorage.Test.Helpers.delete_variant_rows!(TestRepo, blob.id)
         TestRepo.query!("DELETE FROM storage_blobs WHERE id = $1", [Ecto.UUID.dump!(blob.id)])
 
         TestRepo.query!("DELETE FROM oban_jobs WHERE args -> 'primary_key' ->> 'id' = $1", [
           blob.id
         ])
       end
+
+      AshStorage.Test.Helpers.delete_jobs_of_missing_blobs!(TestRepo)
     end)
 
     Store.reset!()

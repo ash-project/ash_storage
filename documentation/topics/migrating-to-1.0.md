@@ -438,7 +438,9 @@ replace attachments, or destroy records, inside your own transactions.
 - A service of your own: list every option `delete/2` needs in
   `service_opts_fields/0`, or read it when the service is called. A
   `delete/2` that does not fail without an option deletes in the wrong place
-  and reports success.
+  and reports success. `delete/2` must return `:ok` for a key that holds no
+  file, as the bundled services do: the library deletes the key of an upload
+  that failed part way, and purges variant rows that were never generated.
 
 ## File arguments run the whole attachment declaration
 
@@ -465,9 +467,8 @@ run the analyzers yourself.
 
 What changed: attaching a directly uploaded blob through
 `AshStorage.Changes.AttachBlob` runs the attachment's analyzers and variants,
-as the other ways of attaching a file do. Eager analyzers run in the action
-and write their `write_attributes` with the record, eager variants are
-generated, and `analyze: :oban` analyzers and `generate: :oban` variants are
+as the other ways of attaching a file do. Eager analyzers run in the action,
+eager variants are generated, and `analyze: :oban` analyzers and `generate: :oban` variants are
 recorded and enqueued. Before, a directly uploaded file got none of them.
 
 The eager steps need the file's bytes, which the server never had, so the
@@ -597,9 +598,8 @@ Also:
 
 - the result now carries `<name>_blob` and `<name>_attachment` metadata;
 - an update action with `attach_file/2` needs `require_atomic? false`;
-- eager analyzers run before the record is written, and their
-  `write_attributes` are part of that write, so a failing upload fails the
-  action before anything is saved.
+- eager analyzers run before the record is written, so a failing upload fails
+  the action before anything is saved.
 
 Who this affects: every resource that uses either module.
 
@@ -649,8 +649,7 @@ create :create do
 end
 ```
 
-The hook returns the record from the attach result, so the analyzers'
-`write_attributes` are on what the caller gets back. The attach runs inside
+The hook returns the record from the attach result. The attach runs inside
 the outer action's transaction, so a file it replaces is deleted before that
 transaction commits.
 
@@ -683,12 +682,9 @@ What changed: the calls AshStorage makes for itself still carry the caller's
 actor, tenant and `authorize?`, and now also the private context
 `%{ash_storage?: true}`. They are its calls to blob and attachment rows:
 storing, analyzing, linking, replacing and purging a file, generating
-variants, and the background jobs. Two more carry it:
-
-- an analyzer job that writes its `write_attributes` reads and updates the
-  host record as a marked call;
-- a read that generates a variant on demand, for its URL, creates that
-  variant's blob as a marked call, for whoever reads the host record.
+variants, and the background jobs. One more carries it: a read that
+generates a variant on demand, for its URL, creates that variant's blob as a
+marked call, for whoever reads the host record.
 
 The marker is never on the caller's call to a host action, such as
 `attach_<name>`. The new policy check `AshStorage.Checks.AshStorageInteraction`
@@ -767,51 +763,511 @@ tenant on `:purge_blob`, such as `use_tenant_from_record?` on the trigger,
 keeps working. See [Authorization and multitenancy](authorization.md#background-jobs)
 for the actor a job runs as.
 
-## Background analyzers write to the host through `:write_analyzer_attributes`
+## `write_attributes` is removed
 
-What changed: an analyzer with `analyze: :oban` and `write_attributes` writes
-its values to the host record through a generated update action,
-`:write_analyzer_attributes`, instead of the host's `:update` action. The
-action exists on a host resource when one of its analyzers declares
-`write_attributes`. It accepts no input, sets only the attributes those
-analyzers name, and is not public: it is not meant to be called by the
-application.
+What changed: the analyzer option `write_attributes` is gone, and with it the
+update action `:write_analyzer_attributes` that AshStorage generated on a host
+for a background analyzer, and the `write_error` argument of the blob
+resource's `:complete_analysis` action. An analyzer's result stays on the
+blob; AshStorage no longer copies it to the host record, eagerly or in the
+background.
 
-- The `:update` action no longer runs for the write, so its changes,
-  validations and per-action policies do not apply. A host without an action
-  named `:update` now works; before, the job raised.
-- Changes and validations in the resource's `changes` and `validations`
-  blocks that apply to updates still run, and they now see the analyzer's
-  values.
-- A write that fails before the host's update opens its transaction, because
-  a policy refuses it, the changeset is invalid, or the entry is stale (it
-  names a resource that no longer exists, a resource without the action, or an
-  attribute no analyzer declares), or a write that raises,
-  is recorded as text in the analyzer entry's `"write_error"` and logged as a
-  warning, and the analysis completes. Before, a refused or invalid write was
-  dropped and the entry only said `"complete"`, and an entry whose host
-  resource was renamed or removed made the job raise. A later write that
-  succeeds removes the error. A host record that is not found, or that the job
-  cannot read, is logged and skipped.
-- A write that fails inside the host update's transaction, on a data layer
-  with transactions, is not recorded: for example a hook that returns an
-  error, a validation declared with `before_action?: true`, or a database
-  constraint. It rolls back the job's transaction, the analyzer's outcome
-  included, so the job fails as it did before and is retried as far as the
-  trigger's `max_attempts` allows, and the entry stays `"pending"`.
+Who this affects: every application with an analyzer that declares
+`write_attributes`. Its host resource no longer compiles: Spark refuses the
+unknown option.
 
-Who this affects: applications that relied on their `:update` action's changes
-or validations running when a background analyzer wrote its attributes, hosts
-with policies, and hosts with an application action named
-`:write_analyzer_attributes`.
+What to do: remove the option, and use the result in one of the ways the
+[Analyzers](analyzers.md#using-results-on-the-host-record) guide shows:
 
-What to do: move logic that has to run on the write into the resource's global
-`changes` or `validations`. A host with policies must allow the job's
-read of the record and the `:write_analyzer_attributes` update, with the
-`AshStorage.Checks.AshStorageInteraction` bypass or with policies for that
-action and the read. Rename an application action with that name: Ash refuses
-two actions with one name when the resource compiles. See
-[Authorization and multitenancy](authorization.md#background-jobs).
+- a calculation on the host that reads the result from the blob, such as
+  `expr(type(get_path(cover_image.blob.analysis, ["image_dimensions", "width"]), :integer))`. It
+  needs no column and filters and sorts in the database; the attribute it
+  replaces can be dropped;
+- for an eager analyzer, a change declared after `attach_file/2` in the
+  attaching action, which reads the blob from the record's metadata,
+  `:<name>_blob`, and sets the column in the same transaction;
+- for a background analyzer, a notifier on the blob resource for its
+  `:complete_analysis` action, which finds the host records through the
+  attachment rows of the blob and sets the column.
+
+A host no longer needs a policy for the library's read and update of the host
+record, since there are none: the `AshStorage.Checks.AshStorageInteraction`
+bypass on a host resource can go. Analyzer entries that a job wrote before
+the upgrade may still have `"write_attributes"`, `"write_target"` and
+`"write_error"` keys; nothing reads them.
+
+## Analyzers have names
+
+What changed: an analyzer has a name, unique within its attachment:
+`analyzer :dimensions, MyApp.ImageDimensions`. `analyzer MyApp.ImageDimensions`
+still works and is named after the module's last segment, underscored
+(`:image_dimensions`). Two analyzers with one name in an attachment are a
+compile error, which lists both. `AshStorage.AnalyzerDefinition` has a `name`
+field.
+
+Who this affects: attachments that declare one module twice, which before
+shared one entry on the blob, and attachments with two modules whose last
+segments are the same, such as `MyApp.Images.Info` and `MyApp.Docs.Info`.
+
+What to do: name the second analyzer, `analyzer :other_name, MyApp.Module`.
+
+## Analyzer jobs run the analyzer as it is declared now
+
+What changed:
+
+- The analyzer job, and `AshStorage.Operations.run_analyzer/3`, run an
+  analyzer with the module and options of its declaration when they run,
+  found through the attachment rows that hold the blob. Before, they used
+  the options stored on the analyzer's entry at attach time, as JSON, so an
+  option whose value was an atom or a tuple reached the analyzer changed.
+- An analyzer entry holds its status and, for a failure, its reason. It no
+  longer stores `"opts"` or `"tenant"`.
+- A pending entry that no attachment holding the blob declares any more is
+  marked `"stale"` and not run. Before, the job ran the module the entry
+  named, whatever the attachment declared.
+- A job, or a `run_analyzer/3` call, without a tenant runs in the tenant of
+  the blob's row on a blob resource with attribute multitenancy. Before, it
+  used the tenant stored on the entry.
+- Attaching a blob that already has analyzer entries adds entries for the
+  analyzers it has none for, or a `"stale"` one, and keeps the others. An
+  analyzer that completed, failed or was skipped does not run again, eager
+  or in the background, and the job is enqueued only when the blob has
+  pending analyzers. Before, every attach replaced the entries and ran every
+  analyzer again.
+- An attach records the pending entries of `analyze: :oban` analyzers, and
+  sets `pending_analyzers`, when it writes the attachment row, in the same
+  transaction, so that a job never starts before the row it resolves the
+  analyzer through is there. Before, both were written before the action's
+  transaction, with the eager analyzers' entries.
+
+Who this affects: applications whose analyzers take options that are not
+plain JSON values, that read `"opts"` or `"tenant"` from an entry, that rely
+on a second attach of a blob running its analyzers again, or that keep
+blob and attachment resources in different repos.
+
+What to do: nothing for stored data: entries written before keep their
+`"opts"` and `"tenant"` keys, which nothing reads. To run an analyzer on a
+blob again, call `AshStorage.Operations.run_analyzer/3`. Keep blob and
+attachment resources in one repo: a job finds an analyzer through the
+attachment rows, and the attach's write of the row and its mark on the blob
+commit together only when both are in one transaction.
+
+## `analyzers` becomes `ash_storage`, with entries by name
+
+What changed:
+
+- The blob attribute `analyzers` is replaced by `ash_storage`, a private map
+  that is not writable and not nullable, with the library's bookkeeping on the
+  blob. The analyzers' entries are under `"analyzers"`, keyed by the
+  analyzer's name instead of its module:
+  `%{"v" => 1, "analyzers" => %{"image_dimensions" => %{"status" => "complete"}}}`.
+  A service's `upload/3` can no longer return analyzer entries.
+- `AshStorage.Operations.run_analyzer/3` takes the analyzer's name,
+  `run_analyzer(blob, :image_dimensions)`, instead of its module.
+- The blob resource's `:complete_analysis` action takes the arguments
+  `analyzer` (the name), `status`, `result` and `error`, instead of
+  `analyzer_key`, `status`, `metadata_to_merge` and `error`. It is no longer
+  atomic: it reads the blob's row again under the lock on it and writes the
+  entry from that row, on every data layer. An `analyzer` the blob has no
+  entry for is an `Ash.Error.Changes.InvalidArgument` and writes nothing;
+  before, it raised on ETS and was not refused on Postgres.
+  A `status` other than `"complete"`, `"error"`, `"skipped"` or `"stale"` is
+  refused the same way. `AshStorage.BlobResource` documents when the action
+  runs.
+- `:run_pending_analyzers` runs without a transaction. The download and the
+  analyzers no longer hold the blob's row, and each analyzer's outcome is
+  written on its own: an outcome recorded before a later analyzer raises
+  stays, and the job retries only what is still pending. A change or hook of
+  yours on that action no longer runs in a transaction with the analyzers'
+  writes.
+
+Who this affects: every application with a blob table; code that reads
+`blob.analyzers`, calls `run_analyzer/3`, or calls or hooks into
+`:complete_analysis`; and blob resources with a calculation over `analyzers`,
+such as `calculate :analysis, :map, expr(analyzers)`, which this guide
+suggested before and which no longer compiles.
+
+What to do:
+
+1. Generate the migration, answering no when the generator asks whether
+   `analyzers` is renamed to `ash_storage`. It adds `ash_storage` and drops
+   `analyzers`. Between the two, copy the entries over, naming each analyzer
+   module as your DSL names it. Entries of modules you do not list are
+   dropped. The migration then reads:
+
+   ```elixir
+   def up do
+     alter table(:storage_blobs) do
+       add :ash_storage, :map, null: false, default: %{}
+     end
+
+     # Each analyzer module, with the name it has in your DSL
+     execute """
+     WITH names (module, name) AS (
+       VALUES ('Elixir.MyApp.ImageDimensions', 'image_dimensions'),
+              ('Elixir.MyApp.FileInfo', 'file_info')
+     )
+     UPDATE storage_blobs AS b
+     SET ash_storage = jsonb_build_object(
+           'v', 1,
+           'analyzers', coalesce((
+             SELECT jsonb_object_agg(
+                      names.name,
+                      jsonb_strip_nulls(jsonb_build_object(
+                        'status', entry.value ->> 'status',
+                        'error', entry.value ->> 'error')))
+             FROM jsonb_each(b.analyzers) AS entry
+             JOIN names ON names.module = entry.key
+           ), '{}'::jsonb))
+     WHERE b.analyzers IS NOT NULL AND b.analyzers <> '{}'::jsonb
+     """
+
+     execute """
+     UPDATE storage_blobs AS b
+     SET pending_analyzers = EXISTS (
+       SELECT 1
+       FROM jsonb_each(coalesce(b.ash_storage -> 'analyzers', '{}'::jsonb)) AS entry
+       WHERE entry.value ->> 'status' = 'pending')
+     WHERE b.pending_analyzers
+     """
+
+     alter table(:storage_blobs) do
+       remove :analyzers
+     end
+   end
+   ```
+
+   Old code cannot run against the new column, so stop it before you
+   migrate, or keep the `remove` for a later migration.
+2. Read `blob.ash_storage["analyzers"]["<name>"]` where you read
+   `blob.analyzers["<module>"]`, and pass names to `run_analyzer/3`.
+3. In a notifier or change on `:complete_analysis`, read the `analyzer` and
+   `result` arguments.
+4. Delete a calculation over `analyzers`.
+
+## Analyzer results are in `analysis`, by analyzer name
+
+What changed:
+
+- Blobs have a public, read-only attribute `analysis`, a map that is not
+  nullable. An analyzer's result is stored there under the analyzer's name,
+  with string keys at every depth, instead of being merged into `metadata`:
+  `blob.analysis["image_dimensions"]["width"]` where it was
+  `blob.metadata["width"]`. Two analyzers that return the same key no longer
+  overwrite each other. A result stays until the analyzer completes again on
+  the blob.
+- The library no longer writes a blob's `metadata` for analyzers: it is the
+  caller's.
+- A variant transform's keys other than `:content_type` and `:filename` are
+  stored in the variant row's `analysis` under `"transform"`, with string
+  keys, instead of its `metadata`.
+- A blob resource can no longer declare a calculation or another field named
+  `analysis`: the resource does not compile ("field/association :analysis
+  already exists on schema").
+
+Who this affects: code that reads analyzer results or transform keys from
+`metadata`, calculations over them, and blob resources with a field named
+`analysis`.
+
+What to do:
+
+1. Generate the migration; it adds the `analysis` column with `{}` for the
+   rows you have.
+2. Read results from `analysis["<analyzer name>"]`, and transform keys from
+   a variant's `analysis["transform"]`. A calculation such as
+   `expr(type(get_path(cover.blob.metadata, ["width"]), :integer))` becomes
+   `expr(type(get_path(cover.blob.analysis, ["image_dimensions", "width"]), :integer))`.
+3. Results of blobs analyzed before the upgrade stay in `metadata`, and
+   their `analysis` is empty. Either keep reading `metadata` as a fallback
+   for those blobs, or run the analyzers again, which stores their results in
+   `analysis`:
+
+   ```elixir
+   MyApp.StorageBlob
+   |> Ash.Query.filter(analysis == %{} and is_nil(variant_of_blob_id))
+   |> Ash.stream!(authorize?: false)
+   |> Enum.each(fn blob ->
+     for {name, %{"status" => "complete"}} <- blob.ash_storage["analyzers"] || %{} do
+       {:ok, _} = AshStorage.Operations.run_analyzer(blob, name, authorize?: false)
+     end
+   end)
+   ```
+
+4. Rename a field of the blob resource named `analysis`, such as a
+   calculation over `analyzers` an earlier version of this guide suggested.
+
+## Variant digests are computed differently
+
+What changed:
+
+- A variant's digest, stored in `variant_digest`, is `"v1:"` and 16 hex
+  digits computed from the variant's name, its options and a new `version`
+  option. Before, it was 16 hex digits over the module and the options as
+  `:erlang.term_to_binary/1` encoded them, which differed between modules
+  and between OTP releases.
+- `variant` takes `version`, an integer or a string, to change the digest
+  when the module changes what it makes from the same options.
+- A variant's options and `version` may hold only atoms, strings, numbers,
+  and tuples, lists and maps of them. A function, pid, reference, port or
+  struct in them is a compile error naming the variant.
+- Two attachments that hold one blob and declare a variant with the same
+  name, options and `version` share one variant row, whatever their modules.
+
+Who this affects: every application with variant rows, and variants whose
+options hold structs or functions.
+
+What to do:
+
+1. Replace a struct or function in a variant's options with plain data the
+   module turns into what it needs.
+2. Rewrite the digests of the variant rows you have, once, with the new code
+   loaded and after the database migrations of the sections below: the
+   module reads the rows through the blob resource's `:read_blobs` action,
+   which selects the columns those sections add. It computes each declared
+   variant's old digest and its new one, and updates the rows with that name
+   and old digest. Where two rows of one source blob get the same new digest
+   (the same name and options under different modules, or a variant
+   generated again between the deploy and this run), it keeps the row with
+   the new digest and purges the other with its file. Pass your blob
+   resource and every resource that declares variants with it, and the
+   tenant on a multitenant blob resource:
+
+   ```elixir
+   defmodule MyApp.Release.VariantDigests do
+     require Ash.Query
+
+     def run(blob_resource, hosts, opts \\ []) do
+       opts = Keyword.put_new(opts, :authorize?, false)
+
+       for host <- hosts,
+           attachment <- AshStorage.Info.attachments(host),
+           variant <- attachment.variants || [] do
+         new = AshStorage.VariantDefinition.digest(variant)
+         rewrite(blob_resource, to_string(variant.name), old_digest(variant), new, opts)
+       end
+
+       AshStorage.Operations.purge_marked(blob_resource, opts)
+     end
+
+     # The digest before 1.0
+     defp old_digest(variant) do
+       {module, options} = AshStorage.VariantDefinition.normalize(variant)
+
+       :crypto.hash(:sha256, :erlang.term_to_binary({module, options}))
+       |> Base.encode16(case: :lower)
+       |> binary_part(0, 16)
+     end
+
+     defp rewrite(blob_resource, name, old, new, opts) do
+       blob_resource
+       |> Ash.Query.filter(variant_name == ^name and variant_digest == ^old)
+       |> Ash.read!(Keyword.put(opts, :action, :read_blobs))
+       |> Enum.each(fn row ->
+         source = row.variant_of_blob_id
+
+         taken? =
+           blob_resource
+           |> Ash.Query.filter(
+             variant_of_blob_id == ^source and variant_name == ^name and
+               variant_digest == ^new
+           )
+           |> Ash.exists?(Keyword.put(opts, :action, :read_blobs))
+
+         {action, attribute, value} =
+           if taken?,
+             do: {:mark_for_purge, :state, :purging},
+             else: {:update_blob, :variant_digest, new}
+
+         row
+         |> Ash.Changeset.for_update(action, %{}, opts)
+         |> Ash.Changeset.force_change_attribute(attribute, value)
+         |> Ash.update!(opts)
+       end)
+     end
+   end
+   ```
+
+   ```elixir
+   MyApp.Release.VariantDigests.run(MyApp.StorageBlob, [MyApp.Post, MyApp.User])
+   ```
+
+   Skipping this step costs only work: a variant whose row keeps its old
+   digest is not found, and is generated again the first time its URL is
+   read. The old row stays until you remove it. The same happens to rows the
+   module does not match: those of variants you no longer declare, and rows
+   written on an OTP release before 26, whose `term_to_binary/1` encoded
+   atoms differently.
+
+## Variant rows have a status
+
+What changed:
+
+- Blobs have a private column `variant_status`: on a variant's row,
+  `:ready` once its file is stored, and `:pending`, `:processing`,
+  `:failed` or `:not_applicable` before or instead; `nil` on a source blob.
+  Until a variant row is marked for purge, its `state` is `:stored` when
+  it is `:ready` and `:pending` otherwise.
+- The public `variants` relationship holds the ready variants only, and the
+  URL calculations serve only those. A purge of the source removes every
+  variant row, ready or not, with its file, through the new private
+  relationship `all_variants`.
+
+Who this affects: every application with a blob table. A blob resource that
+declares a relationship named `all_variants` must rename it.
+
+What to do: generate the migration, which adds the column, and mark the
+variant rows you have as ready in it, or `variants` will no longer return
+them:
+
+```elixir
+def up do
+  alter table(:storage_blobs) do
+    add :variant_status, :text
+  end
+
+  execute """
+  UPDATE storage_blobs SET variant_status = 'ready' WHERE variant_of_blob_id IS NOT NULL
+  """
+end
+```
+
+Old code writes variant rows without a status, which `variants` then hides:
+stop it before you migrate, or run the `UPDATE` again once it has stopped.
+
+## A variant's row is the claim of the call that generates it
+
+What changed:
+
+- A call that generates a variant first inserts its row as `:processing`,
+  under the lock on the source blob's row, or takes over a row that is
+  `:pending` or whose claim is older than the blob resource's new
+  `variant_timeout` (15 minutes by default). It generates with no lock
+  held, and marks the row `:ready` if it still holds the claim. Before, each
+  call generated and uploaded, and the second insert lost and deleted its
+  file.
+- A URL calculation that finds the variant being generated by another call
+  returns `nil` for it, instead of generating it a second time. So does one
+  for a variant that failed, until `variant_timeout` has passed since the
+  failure; the next read then tries again.
+- A variant that fails leaves its row `:failed`, with the reason, instead of
+  no row, whether the transformation, the upload or the write of the
+  finished row failed. Only a call that stops, or whose row cannot be
+  written at all, leaves it `:processing` until `variant_timeout` has
+  passed. An attach of the blob through an attachment that declares the
+  variant tries it again at once; attaching a blob that the record already
+  holds there starts nothing, and does not.
+- An eager variant that another call is generating does not hold up or fail
+  the attach; the attach goes on without it.
+- Inside a transaction of yours, an attach with eager variants or a read
+  that generates one keeps the source blob's row locked until the
+  transaction ends. An attach there takes the lock on the record's row
+  before its variants, so that it waits for another attach to the same
+  record instead of deadlocking with it. What can still deadlock (Postgres
+  reports `40P01`) is a read that generates a variant in your transaction,
+  followed in that transaction by a write to a record that another call is
+  attaching the same blob to. Lock the record's row, or write it, before
+  the read, or read the URL outside the transaction; the error can also be
+  retried.
+- The blob resource has a private calculation `variant_due`, and a blob
+  resource can no longer declare a field of that name.
+
+Who this affects: applications that read variant URLs while the variant is
+generated, show a placeholder for a `nil` URL, or have transforms that run
+longer than 15 minutes.
+
+What to do: set `variant_timeout` in the `blob` section above the time your
+slowest transform takes, and treat a `nil` variant URL as "not ready yet".
+
+## One job per variant, on the trigger `:generate_variant`
+
+What changed:
+
+- `generate: :oban` variants are generated one job per variant row, by the
+  blob resource's new action `:generate_variant`, on an AshOban trigger of
+  that name whose `where` is `variant_due`. An attach writes a `:pending`
+  row for each such variant, and enqueues its job, in the transaction that
+  writes the attachment row. The job runs the variant with the module and
+  options its declaration has when the job runs, found through the
+  attachment rows that hold the source blob, so options that are atoms or
+  tuples reach the transform as they are declared.
+- One variant's failure no longer stops the others. A failed attempt puts
+  the row back to `:pending` for AshOban to retry; after the trigger's last
+  attempt the row stays `:failed`, and the scheduler does not take it up
+  again. Without `max_attempts` on the trigger AshOban makes one attempt,
+  so a variant's first failure is its last. A row whose variant is no longer declared becomes `:failed`; one
+  whose definition no longer accepts the source becomes `:not_applicable`.
+- The action `:run_pending_variants`, its trigger, the blob column
+  `pending_variants` and the entry `"__pending_variants__"` the library kept
+  in a blob's `metadata` are removed. A trigger named `:run_pending_variants`,
+  or one that runs that action, does not compile, and the error shows the
+  trigger to write instead. A trigger named `:generate_variant` without a
+  `where` does not compile either.
+- The library no longer writes a blob's `metadata`, except with what a
+  service's `upload/3` returns for a new file.
+
+Who this affects: every application with `generate: :oban` variants, and
+every application with a blob table.
+
+What to do:
+
+1. Before you deploy, let the queue of the `:run_pending_variants` trigger
+   drain on the old version. Its worker module goes with the trigger, so
+   Oban cannot run a job of it after the upgrade.
+2. Replace the trigger, and the queue in your Oban configuration:
+
+   ```elixir
+   trigger :generate_variant do
+     action :generate_variant
+     read_action :read_blobs
+     where expr(variant_due)
+     scheduler_cron "* * * * *"
+     max_attempts 3
+   end
+   ```
+
+   ```elixir
+   config :my_app, Oban,
+     queues: [storage_blob_generate_variant: 10]  # was storage_blob_run_pending_variants
+   ```
+
+3. Replace the partial index for the variant job's scheduler, if you have
+   the one the [Database](database.md#indexes) guide suggested:
+
+   ```elixir
+   index [:id],
+     name: "storage_blobs_variant_due_index",
+     where: "variant_status IN ('pending', 'processing')"
+   ```
+
+4. Generate the migration, which drops `pending_variants`, and remove the
+   library's entry from `metadata` and the jobs the queue did not run, with
+   your worker module's name:
+
+   ```elixir
+   def up do
+     execute """
+     UPDATE storage_blobs SET metadata = metadata - '__pending_variants__'
+     WHERE metadata ? '__pending_variants__'
+     """
+
+     execute """
+     DELETE FROM oban_jobs
+     WHERE worker = 'MyApp.StorageBlob.RunPendingVariantsWorker'
+       AND state IN ('available', 'scheduled', 'retryable')
+     """
+
+     alter table(:storage_blobs) do
+       remove :pending_variants
+     end
+   end
+   ```
+
+   Blobs with `pending_variants` still true when the column is dropped lose
+   the note of what was pending. Their variants are generated by the first
+   read of the variant's URL, as for any variant that has no row.
+
+   Old code cannot run against the table without `pending_variants`, so
+   stop it before you migrate, or keep the `remove` for a later migration.
 
 ## A warning for a host without multitenancy over tenant-scoped storage
 
@@ -971,8 +1427,10 @@ calls only the actions it generates, and none of them is primary:
 | Attachment | `:destroy` (primary) | `:destroy_attachment` |
 
 The other blob actions keep their names: `:mark_for_purge`,
-`:complete_analysis`, `:create_variant`, `:run_pending_analyzers`,
-`:run_pending_variants` and `:purge_blob`.
+`:complete_analysis`, `:create_variant`, `:run_pending_analyzers` and
+`:purge_blob`. `:run_pending_variants` is replaced by `:generate_variant`
+(see
+[One job per variant, on the trigger `:generate_variant`](#one-job-per-variant-on-the-trigger-generate_variant)).
 
 - When a blob or attachment resource declares no primary read, AshStorage adds
   a primary `:read` with the pagination of `defaults [:read]`.
@@ -1010,8 +1468,10 @@ This affects blob resources with AshOban, and hosts with `analyze: :oban`
 analyzers or `generate: :oban` variants.
 
 What changed: AshStorage enqueues its jobs on the triggers named
-`:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, as
-before, and on the new `:sweep_blob` (see
+`:purge_blob` and `:run_pending_analyzers`, as before, on
+`:generate_variant`, which replaces `:run_pending_variants` (see
+[One job per variant, on the trigger `:generate_variant`](#one-job-per-variant-on-the-trigger-generate_variant)),
+and on the new `:sweep_blob` (see
 [Unattached blobs are swept after a grace period](#unattached-blobs-are-swept-after-a-grace-period)).
 The names are now documented, and each of these triggers must run the
 action of its name. Other triggers on these actions, under other names, are
@@ -1021,7 +1481,7 @@ yours: AshStorage does not enqueue on them.
   compile:
 
   ```text
-  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:purge_blob`, `:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:generate_variant`, `:purge_blob`, `:run_pending_analyzers` and `:sweep_blob`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
   ```
 
 - The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
@@ -1092,8 +1552,7 @@ What changed:
 
 - The names AshStorage generates on a host for an attachment
   (`attach_<name>`, `detach_<name>`, `purge_<name>`, the relationship
-  `<name>`, the URL calculations) and `:write_analyzer_attributes` are
-  reserved. A host that declares one of them gets an error that names the
+  `<name>`, the URL calculations) are reserved. A host that declares one of them gets an error that names the
   attachment, instead of Ash's error about duplicate names:
 
   ```text
@@ -1125,14 +1584,13 @@ accept list could change them. Now:
 
 | Resource | Public, writable | Public, not writable | Private, not writable |
 |---|---|---|---|
-| Blob | `filename`, `metadata` | `content_type`, `byte_size` | `key`, `checksum`, `service_name`, `service_opts`, `analyzers`, `state`, `pending_analyzers`, `pending_variants`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `inserted_at`, `updated_at` |
+| Blob | `filename`, `metadata` | `content_type`, `byte_size`, `analysis` | `key`, `checksum`, `service_name`, `service_opts`, `ash_storage`, `state`, `pending_analyzers`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `variant_status`, `inserted_at`, `updated_at` |
 | Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys, `inserted_at` |
 
 Relationships stay public. The generated actions accept no input; the library
-sets the attributes itself. `metadata` is public and writable, and still holds
-the library's `"__pending_variants__"` entry while `generate: :oban` variants
-wait for their job, so an action of yours that accepts `metadata` should merge
-into it, not replace it.
+sets the attributes itself. `metadata` is public and writable. It holds what
+your code writes to it and what a service's `upload/3` returned for the file;
+the library does not change it afterwards.
 
 - A JSON:API or GraphQL layer over a blob resource shows only `id`,
   `filename`, `metadata`, `content_type`, `byte_size`, the relationships and
@@ -1140,8 +1598,7 @@ into it, not replace it.
   only those. Over an attachment resource it shows `id`, `name` and the
   relationships.
 - Private attributes are still on the records your code loads, and your code
-  can still filter on them with `Ash.Query.filter/2`. `blob.analyzers` holds
-  each analyzer's status as before.
+  can still filter on them with `Ash.Query.filter/2`.
 - An action of yours that accepts a now non-writable attribute, such as
   `accept [:key]`, is reported when the resource compiles:
 
@@ -1160,11 +1617,11 @@ resource, and applications whose actions accept or change those attributes.
 
 What to do: remove the internal attributes from your actions' `accept`
 lists. To show a private value through an API on purpose, add a calculation,
-for example the analyzers' status:
+for example the blob's checksum:
 
 ```elixir
 calculations do
-  calculate :analysis, :map, expr(analyzers), public?: true
+  calculate :stored_checksum, :string, expr(checksum), public?: true
 end
 ```
 
@@ -1507,10 +1964,11 @@ transaction.
   variant still fails the attach; an uploaded file is then removed with the
   variants made so far, and a direct upload keeps them, to be attached
   again.
-- A variant that another call generates at the same moment is found, and the
-  attach goes on with it, instead of failing.
+- A variant that another call generates at the same moment is left to that
+  call, and the attach goes on without it, instead of failing; see the
+  section on variant claims above.
 - Inside a transaction you opened, the variants are generated in it, as
-  before.
+  before, after the attach locked the record's row.
 
 Who this affects: code that reads blob rows while an attach runs and does
 not expect variant rows before the record exists.

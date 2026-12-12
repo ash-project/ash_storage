@@ -12,8 +12,6 @@ defmodule AshStorage.Checks.AshStorageInteraction do
   - its calls to blob and attachment rows: storing, analyzing, linking,
     replacing and purging a file, generating variants, and the background
     jobs;
-  - an analyzer job's write of its `write_attributes` to the host record, the
-    host read and the update;
   - on a read that generates a variant on demand for its URL, the create of
     that variant's blob, for whoever reads the host record.
 
@@ -37,14 +35,15 @@ defmodule AshStorage.Checks.AshStorageInteraction do
   marked call too, since there is no host action in front of it: authorize
   the caller before you call it. The same goes for
   `AshStorage.Operations.sign_blob_id/4`, which can stamp the blob's
-  `updated_at`.
+  `updated_at`, and for `AshStorage.BlobState.update_ext/4`, which reads and
+  writes the blob as a marked call.
 
   An action with `attach_blob/2` reads the blob a signed blob id names as a
   marked call: with this bypass it finds the blob whatever the caller may
   read, and the id is what entitles the caller to it.
 
   See [Authorization and multitenancy](authorization.md) for the policies to
-  put on blob, attachment and host resources.
+  put on blob and attachment resources.
   """
   use Ash.Policy.SimpleCheck
 

@@ -50,7 +50,7 @@ defmodule AshStorage.AttachMatrixPgTest do
       data_layer: :postgres,
       policies: :deny,
       host: AshStorage.AttachMatrixPgTest.Deny.Post,
-      oban: [triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers]]
+      oban: [triggers: [:purge_blob, :generate_variant, :run_pending_analyzers]]
 
     defmodule Post do
       @moduledoc false
@@ -69,7 +69,7 @@ defmodule AshStorage.AttachMatrixPgTest do
       data_layer: :postgres,
       primary_read: :nothing,
       host: AshStorage.AttachMatrixPgTest.EmptyRead.Post,
-      oban: [triggers: [:purge_blob, :run_pending_variants, :run_pending_analyzers]]
+      oban: [triggers: [:purge_blob, :generate_variant, :run_pending_analyzers]]
 
     defmodule Post do
       @moduledoc false
@@ -85,7 +85,7 @@ defmodule AshStorage.AttachMatrixPgTest do
   @gaps %{}
 
   @entries [:action, :file_argument, :direct_upload]
-  @analyzer to_string(AshStorage.Test.TestAnalyzer)
+  @analyzer "test_analyzer"
 
   setup %{config: config} do
     %{m: configuration(config)}
@@ -153,14 +153,14 @@ defmodule AshStorage.AttachMatrixPgTest do
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
           assert blob.pending_analyzers
-          assert blob.analyzers[@analyzer]["status"] == "pending"
+          assert blob.ash_storage["analyzers"][@analyzer]["status"] == "pending"
           assert_enqueued(worker: worker(m.blob, :run_pending_analyzers))
 
           assert %{failure: 0} = drain(m.blob, :run_pending_analyzers)
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
-          assert blob.analyzers[@analyzer]["status"] == "complete"
-          assert blob.metadata["line_count"] == 2
+          assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
+          assert blob.analysis["test_analyzer"]["line_count"] == 2
           refute blob.pending_analyzers
         end)
       end
@@ -170,25 +170,20 @@ defmodule AshStorage.AttachMatrixPgTest do
           {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :report, "shout")
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
-          assert blob.pending_variants
-          pending = blob.metadata["__pending_variants__"]["oban_upper"]
-          assert pending["status"] == "pending"
-          assert pending["module"] == to_string(AshStorage.Test.UppercaseVariant)
-          assert_enqueued(worker: worker(m.blob, :run_pending_variants))
+          [pending] = Enum.filter(all_variants(blob, m), &(&1.variant_name == "oban_upper"))
+          assert {pending.variant_status, pending.state} == {:pending, :pending}
+          assert_enqueued(worker: worker(m.blob, :generate_variant))
 
           # before the job: the eager variant only
           assert [eager] = Ash.load!(blob, :variants, m.rows).variants
           assert eager.variant_name == "eager_upper"
           assert {:ok, "SHOUT"} = Store.download(eager.key, [])
 
-          assert %{failure: 0} = drain(m.blob, :run_pending_variants)
-
-          blob = Ash.get!(m.blob, blob.id, m.rows)
-          refute blob.pending_variants
-          assert blob.metadata["__pending_variants__"]["oban_upper"]["status"] == "complete"
+          assert %{failure: 0} = drain(m.blob, :generate_variant)
 
           variants = Ash.load!(blob, :variants, m.rows).variants
           assert variant = Enum.find(variants, &(&1.variant_name == "oban_upper"))
+          assert variant.id == pending.id
           assert {:ok, "SHOUT"} = Store.download(variant.key, [])
         end)
       end
@@ -298,9 +293,16 @@ defmodule AshStorage.AttachMatrixPgTest do
           blobs = Ash.read!(m.blob, m.rows)
 
           if @entry == :direct_upload do
-            # a direct upload stays, to be attached again
+            # a direct upload stays, to be attached again, with the variant
+            # made before the failure and the failed one, which the next
+            # attach tries again
             assert [source] = Enum.filter(blobs, &is_nil(&1.variant_of_blob_id))
-            assert [%{variant_name: "upper"}] = blobs -- [source]
+
+            assert blobs
+                   |> Kernel.--([source])
+                   |> Enum.map(&{&1.variant_name, &1.variant_status})
+                   |> Enum.sort() == [{"checked", :failed}, {"upper", :ready}]
+
             assert source.state == :stored
             assert Store.exists?(source.key)
           else
@@ -529,6 +531,13 @@ defmodule AshStorage.AttachMatrixPgTest do
   end
 
   defp attachment_rows(m), do: Ash.read!(m.attachment, m.attachment_rows)
+
+  # Every variant row of `blob`, ready or not
+  defp all_variants(blob, m) do
+    m.blob
+    |> Ash.Query.filter(variant_of_blob_id == ^blob.id)
+    |> Ash.read!(m.rows)
+  end
 
   defp assert_old_intact(m, post, name, old) do
     assert [%{blob_id: blob_id}] =

@@ -23,10 +23,11 @@ defmodule AshStorage.AttributeVisibilityTest do
              }
     end
 
-    test "content_type and byte_size are public, not writable" do
-      assert visibility(Blob, [:content_type, :byte_size]) == %{
+    test "content_type, byte_size and analysis are public, not writable" do
+      assert visibility(Blob, [:content_type, :byte_size, :analysis]) == %{
                content_type: {true, false},
-               byte_size: {true, false}
+               byte_size: {true, false},
+               analysis: {true, false}
              }
     end
 
@@ -36,27 +37,32 @@ defmodule AshStorage.AttributeVisibilityTest do
         :checksum,
         :service_name,
         :service_opts,
-        :analyzers,
+        :ash_storage,
         :state,
         :inserted_at,
         :updated_at,
         :pending_analyzers,
-        :pending_variants,
         :variant_of_blob_id,
         :variant_name,
-        :variant_digest
+        :variant_digest,
+        :variant_status
       ]
 
       assert visibility(Blob, names) == Map.new(names, &{&1, {false, false}})
 
       assert Ash.Resource.Info.attribute(Blob, :state).constraints[:one_of] ==
                [:pending, :stored, :purging]
+
+      assert Ash.Resource.Info.attribute(Blob, :variant_status).constraints[:one_of] ==
+               [:pending, :processing, :ready, :failed, :not_applicable]
     end
 
-    test "the relationships stay public" do
+    test "the relationships stay public, but for the one purge reads" do
       for name <- [:source_blob, :variants] do
         assert Ash.Resource.Info.relationship(Blob, name).public?
       end
+
+      refute Ash.Resource.Info.relationship(Blob, :all_variants).public?
     end
   end
 
@@ -105,6 +111,28 @@ defmodule AshStorage.AttributeVisibilityTest do
     assert :create_attachment in checked
   end
 
+  test "no action takes ash_storage or analysis as input" do
+    {:ok, %{blob: blob}} =
+      AshStorage.Operations.attach(
+        Ash.create!(AshStorage.Test.Post, %{title: "state"}),
+        :cover_image,
+        "x",
+        filename: "x.txt"
+      )
+
+    for attribute <- [:ash_storage, :analysis] do
+      for action <- [:update_blob, :complete_analysis] do
+        assert {:error, %Ash.Error.Invalid{} = error} =
+                 Ash.update(blob, %{attribute => %{"v" => 1}}, action: action)
+
+        assert Exception.message(error) =~ to_string(attribute)
+      end
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               Ash.create(Blob, %{attribute => %{"v" => 1}}, action: :create_blob)
+    end
+  end
+
   describe "an action of the user's" do
     test "with `default_accept :*` takes only filename and metadata on a blob" do
       {module, _output} =
@@ -149,7 +177,14 @@ defmodule AshStorage.AttributeVisibilityTest do
     @impl true
     def upload(key, data, ctx) do
       :ok = AshStorage.Service.Test.upload(key, data, ctx)
-      {:ok, %{pending_variants: true, state: :purging, metadata: %{"from" => "service"}}}
+
+      {:ok,
+       %{
+         pending_variants: true,
+         state: :purging,
+         ash_storage: %{"v" => 1},
+         metadata: %{"from" => "service"}
+       }}
     end
   end
 
@@ -200,7 +235,9 @@ defmodule AshStorage.AttributeVisibilityTest do
                "upload/3 that a new blob does not take: "
 
     assert [_, refused] = Regex.run(~r/does not take: (.*?)\. /, message)
-    assert refused |> String.split(", ") |> Enum.sort() == [":pending_variants", ":state"]
+
+    assert refused |> String.split(", ") |> Enum.sort() ==
+             [":ash_storage", ":pending_variants", ":state"]
 
     assert Ash.read!(Blob) == []
   end
@@ -215,14 +252,19 @@ defmodule AshStorage.AttributeVisibilityTest do
           filename: "x.txt"
         )
 
-      for attrs <- [%{service_name: AshStorage.Service.Disk}, %{key: "elsewhere"}] do
+      # the caller's metadata is not the library's to change
+      for attrs <- [
+            %{service_name: AshStorage.Service.Disk},
+            %{key: "elsewhere"},
+            %{metadata: %{"a" => 1}}
+          ] do
         assert_raise ArgumentError, ~r/is set when it is created and not updated/, fn ->
           Rows.update_blob(blob, :update_blob, attrs, [])
         end
       end
 
-      assert {:ok, %{metadata: %{"a" => 1}}} =
-               Rows.update_blob(blob, :update_blob, %{metadata: %{"a" => 1}}, [])
+      assert {:ok, %{analysis: %{"a" => 1}}} =
+               Rows.update_blob(blob, :update_blob, %{analysis: %{"a" => 1}}, [])
     end
   end
 

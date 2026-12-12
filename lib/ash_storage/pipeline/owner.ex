@@ -44,11 +44,5 @@ defmodule AshStorage.Pipeline.Owner do
     end
   end
 
-  @doc "Where an analyzer writes its `write_attributes` back to: the host record."
-  @spec write_target(Target.t(), struct()) :: map()
-  def write_target(%Target{resource: resource, owner: owner}, record) do
-    %{"resource" => to_string(resource), "id" => id(owner, record)}
-  end
-
   defp id(%__MODULE__{key: key}, record), do: record |> Map.fetch!(key) |> to_string()
 end

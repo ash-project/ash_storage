@@ -29,8 +29,8 @@ defmodule AshStorage.AttachMatrixTest do
   @gaps %{}
 
   @entries [:action, :file_argument, :direct_upload]
-  @analyzer to_string(AshStorage.Test.TestAnalyzer)
-  @failing_analyzer to_string(AshStorage.Test.FailingAnalyzer)
+  @analyzer "test_analyzer"
+  @failing_analyzer "failing_analyzer"
 
   setup %{config: config} do
     %{m: MatrixConfig.build(config)}
@@ -64,18 +64,8 @@ defmodule AshStorage.AttachMatrixTest do
           {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :doc, "one\ntwo")
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
-          assert blob.analyzers[@analyzer]["status"] == "complete"
-          assert blob.metadata["line_count"] == 2
-        end)
-      end
-
-      test "4. write_attributes are on the host record after the same write", %{m: m} do
-        KnownGap.check(gaps(m), {@entry, :write_attributes}, fn ->
-          post = post!(m)
-          {:ok, %{record: record}} = attach(m, @entry, post, :doc, "one\ntwo\nthree")
-
-          assert record.lines == 3
-          assert Ash.get!(m.post, post.id, m.inspect).lines == 3
+          assert blob.ash_storage["analyzers"][@analyzer]["status"] == "complete"
+          assert blob.analysis["test_analyzer"]["line_count"] == 2
         end)
       end
 
@@ -84,7 +74,7 @@ defmodule AshStorage.AttachMatrixTest do
           assert {:ok, %{blob: blob}} = attach(m, @entry, post!(m), :doc, "data")
 
           blob = Ash.get!(m.blob, blob.id, m.rows)
-          assert blob.analyzers[@failing_analyzer]["status"] == "error"
+          assert blob.ash_storage["analyzers"][@failing_analyzer]["status"] == "error"
         end)
       end
 
@@ -100,8 +90,8 @@ defmodule AshStorage.AttachMatrixTest do
 
           assert_received {:blob, blob}
           blob = Ash.get!(m.blob, blob.id, m.rows)
-          assert blob.analyzers[@failing_analyzer]["error"] == ":analysis_failed"
-          assert log =~ "FailingAnalyzer"
+          assert blob.ash_storage["analyzers"][@failing_analyzer]["error"] == ":analysis_failed"
+          assert log =~ "failing_analyzer"
         end)
       end
 
@@ -446,7 +436,7 @@ defmodule AshStorage.AttachMatrixTest do
                    [filename: upload.filename, content_type: upload.content_type] ++ m.caller
                  )
 
-        assert blob.metadata["line_count"] == 2
+        assert blob.analysis["test_analyzer"]["line_count"] == 2
       end)
     end
   end

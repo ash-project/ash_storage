@@ -59,7 +59,9 @@ defmodule AshStorage.Calculations.VariantUrl do
   end
 
   defp generate_variant(source_blob, variant_def, target, scope) do
-    case AshStorage.VariantGenerator.generate(source_blob, variant_def, target, scope) do
+    # a read that loses the claim to another call, or finds the variant
+    # failed, gets no URL
+    case AshStorage.VariantGenerator.generate(source_blob, variant_def, target, scope, :read) do
       {:ok, variant_blob} -> variant_blob
       {:error, _} -> nil
     end

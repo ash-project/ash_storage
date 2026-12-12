@@ -3,6 +3,7 @@ spark_locals_without_parens = [
   analyze: 1,
   analyzer: 1,
   analyzer: 2,
+  analyzer: 3,
   attachment_resource: 1,
   attribute_type: 1,
   belongs_to_resource: 2,
@@ -17,13 +18,15 @@ spark_locals_without_parens = [
   has_one_attached: 2,
   host: 2,
   host: 3,
+  module: 1,
   path: 1,
   service: 1,
   signing_secret: 1,
   sort: 1,
   variant: 2,
   variant: 3,
-  write_attributes: 1
+  variant_timeout: 1,
+  version: 1
 ]
 
 [

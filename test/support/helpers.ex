@@ -83,20 +83,67 @@ defmodule AshStorage.Test.Helpers do
 
   @doc """
   Analyzer entries in the pending state, as an attach records them for
-  `analyze: :oban` analyzers: one per module, or per `{module, extra}`,
+  `analyze: :oban` analyzers: one per name, or per `{name, extra}`,
   whose `extra` is merged into the entry.
   """
   def pending_analyzers(analyzers) do
     Map.new(analyzers, fn
-      {module, extra} -> {to_string(module), Map.merge(pending_entry(), extra)}
-      module -> {to_string(module), pending_entry()}
+      {name, extra} -> {to_string(name), Map.merge(pending_entry(), extra)}
+      name -> {to_string(name), pending_entry()}
     end)
   end
 
-  defp pending_entry, do: %{"status" => "pending", "opts" => %{}}
+  defp pending_entry, do: %{"status" => "pending"}
 
-  @doc "Replaces `blob`'s analyzer entries."
+  @doc """
+  Seeds an attachment row that ties `blob` to `record` under the attachment
+  `name`, without running anything an attach runs. A background analyzer
+  finds its declaration through such a row.
+  """
+  def link!(blob, %resource{} = record, name, opts \\ []) do
+    {:ok, target} = AshStorage.Pipeline.resolve(resource, name)
+
+    params =
+      target
+      |> AshStorage.Pipeline.Owner.keys(record)
+      |> Map.new()
+      |> Map.put(:blob_id, AshStorage.Pipeline.BlobKey.value(blob))
+
+    Ash.Seed.seed!(target.attachment_resource, params, opts)
+  end
+
+  @doc "Replaces `blob`'s analyzer entries, keyed by name."
   def put_analyzers!(blob, analyzers) do
-    Ash.Seed.update!(blob, %{analyzers: analyzers})
+    state = AshStorage.Pipeline.State.read(blob)
+    Ash.Seed.update!(blob, %{ash_storage: Map.put(state, "analyzers", analyzers)})
+  end
+
+  @doc """
+  Deletes, on `repo` and outside the sandbox, the variant rows of the blob
+  with id `blob_id` and the jobs enqueued for them, so that a test that
+  committed them can delete the blob.
+  """
+  def delete_variant_rows!(repo, blob_id) do
+    id = Ecto.UUID.dump!(blob_id)
+
+    repo.query!(
+      "DELETE FROM oban_jobs WHERE args -> 'primary_key' ->> 'id' IN " <>
+        "(SELECT id::text FROM storage_blobs WHERE variant_of_blob_id = $1)",
+      [id]
+    )
+
+    repo.query!("DELETE FROM storage_blobs WHERE variant_of_blob_id = $1", [id])
+  end
+
+  @doc """
+  Deletes, on `repo` and outside the sandbox, the committed jobs of blob
+  rows that no longer exist, such as those of the variant rows that a purge
+  removed with their source while a test ran.
+  """
+  def delete_jobs_of_missing_blobs!(repo) do
+    repo.query!(
+      "DELETE FROM oban_jobs WHERE worker LIKE 'AshStorage.%Blob.%' AND NOT EXISTS " <>
+        "(SELECT 1 FROM storage_blobs WHERE id::text = oban_jobs.args -> 'primary_key' ->> 'id')"
+    )
   end
 end

@@ -196,7 +196,7 @@ defmodule AshStorage.AuthorizationTest do
     end
 
     field_policies do
-      field_policy :metadata do
+      field_policy :analysis do
         authorize_if actor_present()
       end
 
@@ -614,7 +614,7 @@ defmodule AshStorage.AuthorizationTest do
     end
   end
 
-  test "a field policy that admits the caller lets an eager analyzer write metadata" do
+  test "a field policy that admits the caller lets an eager analyzer write its result" do
     post = Ash.create!(FieldPost, %{})
 
     {:ok, %{blob: blob}} =
@@ -624,6 +624,7 @@ defmodule AshStorage.AuthorizationTest do
         actor: @actor
       )
 
-    assert Ash.get!(FieldBlob, blob.id, authorize?: false).metadata["line_count"] == 2
+    assert Ash.get!(FieldBlob, blob.id, authorize?: false).analysis["test_analyzer"]["line_count"] ==
+             2
   end
 end

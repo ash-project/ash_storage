@@ -68,7 +68,7 @@ When the argument is `nil`, the change is skipped and no file is attached.
 
 `attach_file/2` runs in two phases:
 
-**Before the action's transaction:** Creates the blob record, `:pending`, uploads the file to storage and makes the record `:stored`, runs eager analyzers, generates the eager variants, and applies any `write_attributes` to the changeset via `force_change_attributes`. This means analyzer-derived attributes are set in the same database write as the parent record — no extra update query.
+**Before the action's transaction:** Creates the blob record, `:pending`, uploads the file to storage and makes the record `:stored`, runs eager analyzers and generates the eager variants.
 
 **After action:** Creates the attachment record linking the blob to the now-persisted parent record. For `has_one_attached`, replaces any existing attachment, on create actions as well as on updates, so an upsert keeps one attachment row; the old file is deleted once the transaction has committed. Records the attachment's `generate: :oban` variants, and enqueues the jobs for those variants and for `analyze: :oban` analyzers.
 

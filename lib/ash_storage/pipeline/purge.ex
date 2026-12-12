@@ -77,10 +77,10 @@ defmodule AshStorage.Pipeline.Purge do
     with {:ok, blob} <-
            Ash.load(
              blob,
-             [variants: Scope.related(scope, blob.__struct__)],
+             [all_variants: Scope.related(scope, blob.__struct__)],
              Scope.to_opts(scope, action: :read_blobs)
            ) do
-      Enum.reduce_while(blob.variants, {:ok, []}, fn variant, {:ok, acc} ->
+      Enum.reduce_while(blob.all_variants, {:ok, []}, fn variant, {:ok, acc} ->
         case destroy_variant(variant, scope, target) do
           {:ok, deletions} -> {:cont, {:ok, acc ++ deletions}}
           {:error, _} = error -> {:halt, error}
@@ -319,10 +319,10 @@ defmodule AshStorage.Pipeline.Purge do
   defp variants(blob, scope) do
     case Ash.load(
            blob,
-           [variants: Scope.related(scope, blob.__struct__)],
+           [all_variants: Scope.related(scope, blob.__struct__)],
            Scope.to_opts(scope, action: :read_blobs, authorize?: false)
          ) do
-      {:ok, %{variants: variants}} -> variants
+      {:ok, %{all_variants: variants}} -> variants
       _ -> []
     end
   end

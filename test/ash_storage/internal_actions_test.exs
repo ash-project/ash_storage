@@ -133,11 +133,11 @@ defmodule AshStorage.InternalActionsTest do
                {:create_blob, :create, false},
                {:create_variant, :create, false},
                {:destroy_blob, :destroy, false},
+               {:generate_variant, :update, false},
                {:mark_for_purge, :update, false},
                {:purge_blob, :destroy, false},
                {:read_blobs, :read, false},
                {:run_pending_analyzers, :update, false},
-               {:run_pending_variants, :update, false},
                {:sweep_blob, :update, false},
                {:update_blob, :update, false}
              ]
@@ -255,10 +255,10 @@ defmodule AshStorage.InternalActionsTest do
                "AshStorage.InternalActionsTest.VariantPost's attachment :docs runs the variant " <>
                  ":upper with `generate: :oban`, which needs a background job, but its blob " <>
                  "resource #{inspect(blob)} has no AshOban trigger named " <>
-                 "`:run_pending_variants`. Add one to #{inspect(blob)}:"
+                 "`:generate_variant`. Add one to #{inspect(blob)}:"
 
-      assert error.message =~ "trigger :run_pending_variants do"
-      assert error.message =~ "where expr(pending_variants == true)"
+      assert error.message =~ "trigger :generate_variant do"
+      assert error.message =~ "where expr(variant_due)"
     end
 
     test "a host with an :oban analyzer whose trigger has another name does not compile" do
@@ -295,7 +295,7 @@ defmodule AshStorage.InternalActionsTest do
   end
 
   describe "an AshOban trigger named after a generated action" do
-    for name <- [:purge_blob, :run_pending_analyzers, :run_pending_variants, :sweep_blob] do
+    for name <- [:generate_variant, :purge_blob, :run_pending_analyzers, :sweep_blob] do
       test "#{inspect(name)}, on another action, does not compile" do
         name = unquote(name)
         module = Module.concat(__MODULE__, Macro.camelize("misnamed_#{name}_blob"))
@@ -311,8 +311,8 @@ defmodule AshStorage.InternalActionsTest do
 
         assert error.message ==
                  "The AshOban trigger `#{inspect(name)}` on #{inspect(module)} runs `:touch`. " <>
-                   "AshStorage enqueues its jobs on the triggers named `:purge_blob`, " <>
-                   "`:run_pending_analyzers`, `:run_pending_variants` and `:sweep_blob`, and " <>
+                   "AshStorage enqueues its jobs on the triggers named `:generate_variant`, " <>
+                   "`:purge_blob`, `:run_pending_analyzers` and `:sweep_blob`, and " <>
                    "each must run " <>
                    "the action of its name. Set `action #{inspect(name)}` on this trigger, or " <>
                    "give the trigger another name.\n"
@@ -355,6 +355,57 @@ defmodule AshStorage.InternalActionsTest do
 
                  where expr(sweepable)
              """
+    end
+
+    test ":generate_variant without a where does not compile" do
+      module = Module.concat(__MODULE__, UnboundGenerateVariant)
+
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_string(
+            trigger_blob(
+              module,
+              "read_action :read_blobs",
+              "",
+              {:generate_variant, :generate_variant, ""}
+            )
+          )
+        end
+
+      assert error.path == [:oban, :triggers, :generate_variant]
+
+      assert error.message == """
+             The AshOban trigger `:generate_variant` on #{inspect(module)} has no `where`. The `:generate_variant` action leaves a blob alone that is no variant due, but without a `where` the trigger's scheduler would enqueue a job for every blob, not only the variant rows no call is generating. Add this line to the trigger:
+
+                 where expr(variant_due)
+             """
+    end
+
+    for {name, action} <- [
+          run_pending_variants: :run_pending_variants,
+          variants: :run_pending_variants
+        ] do
+      test "#{inspect(name)} on #{inspect(action)} does not compile, and names the replacement" do
+        {name, action} = {unquote(name), unquote(action)}
+        module = Module.concat(__MODULE__, Macro.camelize("old_#{name}_blob"))
+
+        error =
+          assert_raise Spark.Error.DslError, fn ->
+            compile_string(
+              trigger_blob(module, "read_action :read_blobs", "", {name, action, ""})
+            )
+          end
+
+        assert error.path == [:oban, :triggers, name]
+
+        assert error.message =~
+                 "The AshOban trigger `#{inspect(name)}` on #{inspect(module)} names " <>
+                   "`:run_pending_variants`, which AshStorage no longer has. Variants are " <>
+                   "generated one job per variant row, on a trigger named `:generate_variant`."
+
+        assert error.message =~ "trigger :generate_variant do"
+        assert error.message =~ "where expr(variant_due)"
+      end
     end
 
     test "under another name, on :purge_blob without a where, compiles" do

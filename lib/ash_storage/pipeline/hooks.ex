@@ -20,13 +20,13 @@ defmodule AshStorage.Pipeline.Hooks do
 
   `input` is `{:upload, io, source_opts}`, bytes to upload, or
   `{:blob, signed_id}`, a blob uploaded directly to the service, named by a
-  signed blob id. Either is stored or confirmed, analyzed, and its eager
-  variants generated, before the action's transaction, so that the
-  analyzers' `write_attributes` are part of the record's write and a signed
+  signed blob id. Either is stored or confirmed, run through its eager
+  analyzers, and its eager variants generated, before the action's transaction, so that a signed
   id that cannot be used or a failing variant fails before anything is
   written. Such an id is an `InvalidArgument` error on `:argument`. An upload creates its blob row `:pending`
   first and makes it `:stored` once the file is in the service. The blob is
-  linked to the record, and its background jobs started, after the write. A
+  linked to the record, its background analyzers recorded, and its
+  background jobs started, after the write, in the action's transaction. A
   blob the record already has under this attachment is only linked again.
 
   When the action fails, a blob this attach created is purged after the
@@ -59,11 +59,15 @@ defmodule AshStorage.Pipeline.Hooks do
     link = &link(&1, &2, context, key, {blob_key, attachment_key}, nested?)
 
     if nested? do
+      # The record's lock comes before the eager variants' claims, for any
+      # attachment: a claim keeps the source blob's row locked until the
+      # caller's transaction ends, and an attach of that blob to this record,
+      # which holds the record's row, takes the blob's in its link step
       changeset
+      |> lock_record(context, attachment_name, [:one, :many])
       |> Ash.Changeset.before_action(fn changeset ->
         changeset |> prepare.() |> discard_files_unless_valid(context)
       end)
-      |> lock_record(context, attachment_name)
       |> Ash.Changeset.after_action(fn changeset, record ->
         with {:error, _} = error <- link.(changeset, record) do
           discard_files(changeset, context)
@@ -72,8 +76,10 @@ defmodule AshStorage.Pipeline.Hooks do
       end)
     else
       changeset
-      |> Ash.Changeset.before_transaction(prepare)
-      |> lock_record(context, attachment_name)
+      |> Ash.Changeset.before_transaction(fn changeset ->
+        changeset |> lock_in_open_transaction(context) |> prepare.()
+      end)
+      |> lock_record(context, attachment_name, [:one])
       |> Ash.Changeset.after_action(link)
       |> compensate_after_transaction(context, key)
       |> purge_after_transaction(context)
@@ -82,11 +88,13 @@ defmodule AshStorage.Pipeline.Hooks do
 
   # Attaches to one `has_one_attached` of a record replace one another. Each
   # takes the lock on the record's row before the write, so that the next one
-  # waits, and finds the row this one links once it has committed.
-  defp lock_record(%{action_type: :update} = changeset, context, attachment_name) do
+  # waits, and finds the row this one links once it has committed. Inside a
+  # caller's transaction an attach of any type takes it, before its claims.
+  defp lock_record(%{action_type: :update} = changeset, context, attachment_name, types) do
     Ash.Changeset.before_action(changeset, fn changeset ->
-      with {:ok, %{attachment: %{type: :one}}} <-
+      with {:ok, %{attachment: %{type: type}}} <-
              Pipeline.resolve(changeset.resource, attachment_name),
+           true <- type in types,
            {:error, error} <- Lock.record(changeset.data, Scope.from_change(changeset, context)) do
         Ash.Changeset.add_error(changeset, error)
       else
@@ -95,7 +103,21 @@ defmodule AshStorage.Pipeline.Hooks do
     end)
   end
 
-  defp lock_record(changeset, _context, _attachment_name), do: changeset
+  defp lock_record(changeset, _context, _attachment_name, _types), do: changeset
+
+  # A changeset built outside the caller's transaction and run inside it
+  # takes the branch that is not nested, whose first step then runs in that
+  # transaction: it locks the record before its claims, as a nested attach
+  defp lock_in_open_transaction(%{action_type: :update} = changeset, context) do
+    with true <- Ash.DataLayer.in_transaction?(changeset.resource),
+         {:error, error} <- Lock.record(changeset.data, Scope.from_change(changeset, context)) do
+      Ash.Changeset.add_error(changeset, error)
+    else
+      _ -> changeset
+    end
+  end
+
+  defp lock_in_open_transaction(changeset, _context), do: changeset
 
   # Refuses by adding an error to the changeset: a `before_transaction` hook
   # has to return one. A blob created before the failure is kept in the
@@ -106,10 +128,8 @@ defmodule AshStorage.Pipeline.Hooks do
     with true <- changeset.valid?,
          {:ok, target} <- Pipeline.resolve(changeset.resource, attachment_name) do
       case prepare_input(input, target, scope, changeset) do
-        {:ok, blob, origin, attributes} ->
-          changeset
-          |> Ash.Changeset.force_change_attributes(attributes)
-          |> put_state(key, %{blob: blob, target: target, origin: origin})
+        {:ok, blob, origin} ->
+          put_state(changeset, key, %{blob: blob, target: target, origin: origin})
 
         {:error, reason, blob} ->
           changeset
@@ -145,6 +165,7 @@ defmodule AshStorage.Pipeline.Hooks do
         scope = Scope.from_change(changeset, context)
 
         with {:ok, linked} <- link_blob(record, blob, target, scope, origin, key),
+             {:ok, linked} <- analyze_later(origin, linked, target, scope),
              {:ok, blob} <- start_background(origin, linked, target, scope) do
           {:ok,
            record
@@ -189,10 +210,9 @@ defmodule AshStorage.Pipeline.Hooks do
     source = Source.new(io, source_opts)
 
     with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
-      with {:ok, blob, attributes} <-
-             Pipeline.analyze(blob, source, target, scope, changeset.data),
+      with {:ok, blob} <- Pipeline.analyze(blob, source, target, scope),
            :ok <- Pipeline.generate_eager(blob, target, scope) do
-        {:ok, blob, :stored, attributes}
+        {:ok, blob, :stored}
       else
         {:error, reason} -> {:error, reason, blob}
       end
@@ -204,13 +224,12 @@ defmodule AshStorage.Pipeline.Hooks do
 
     case Pipeline.adopt(signed_id, target, scope, record) do
       {:ok, blob, :linked} ->
-        {:ok, blob, :linked, %{}}
+        {:ok, blob, :linked}
 
       {:ok, blob, :adopted} ->
-        with {:ok, blob, attributes} <-
-               Pipeline.analyze(blob, :remote, target, scope, changeset.data),
+        with {:ok, blob} <- Pipeline.analyze(blob, :remote, target, scope),
              :ok <- Pipeline.generate_eager(blob, target, scope) do
-          {:ok, blob, :adopted, attributes}
+          {:ok, blob, :adopted}
         end
 
       {:error, _} = error ->
@@ -255,6 +274,16 @@ defmodule AshStorage.Pipeline.Hooks do
 
     for {_key, %{blob: blob, target: target, origin: :stored}} <- changeset.context[@state] || %{} do
       Purge.discard_files(blob, scope, target)
+    end
+  end
+
+  # The background analyzers are recorded with the attachment row, in its
+  # transaction. A blob this record already had recorded them when it came.
+  defp analyze_later(:linked, linked, _target, _scope), do: {:ok, linked}
+
+  defp analyze_later(_origin, %{blob: blob} = linked, target, scope) do
+    with {:ok, blob} <- Pipeline.analyze_later(blob, target, scope) do
+      {:ok, %{linked | blob: blob}}
     end
   end
 

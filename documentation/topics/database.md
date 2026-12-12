@@ -21,13 +21,14 @@ any name and type; everything that refers to a blob takes its type.
 | `service_name` | `text` | no | | private |
 | `service_opts` | `jsonb` | yes | `{}` | private |
 | `metadata` | `jsonb` | yes | `{}` | public, writable |
-| `analyzers` | `jsonb` | yes | `{}` | private |
+| `analysis` | `jsonb` | no | `{}` | public |
+| `ash_storage` | `jsonb` | no | `{}` | private |
 | `state` | `text` | no | `stored` | private |
 | `pending_analyzers` | `boolean` | no | `false` | private |
-| `pending_variants` | `boolean` | no | `false` | private |
 | `variant_of_blob_id` | the key's type | yes | | private |
 | `variant_name` | `text` | yes | | private |
 | `variant_digest` | `text` | yes | | private |
+| `variant_status` | `text` | yes | | private |
 | `inserted_at` | `timestamp` | no | now | private |
 | `updated_at` | `timestamp` | no | now | private |
 
@@ -35,19 +36,31 @@ any name and type; everything that refers to a blob takes its type.
 be accepted by actions you declare. Private attributes are on the records your
 code loads but nowhere else: not in API layers, filters from outside, or the
 input of any action. Expose one with a calculation if you need to, such as
-`calculate :analysis, :map, expr(analyzers), public?: true`. `byte_size` is
+`calculate :stored_checksum, :string, expr(checksum), public?: true`. `byte_size` is
 `NULL` until a direct upload is confirmed. `checksum` is `"md5:<base64>"`; a
 value without a tag, written before the tag, is an MD5. See
 [Checksum verification](checksum-verification.md).
 
 What the other columns hold:
 
-- `metadata`: the caller's metadata and what analyzers found;
+- `metadata`: the caller's metadata, which the library does not change
+  after it wrote what a service's `upload/3` returned for the file;
+- `analysis`: what each analyzer found, by analyzer name, and on a variant's
+  row what its transform returned besides the content type and filename,
+  under `"transform"`;
 - `service_opts`: the service options the blob was stored with, for the jobs
   that later read or delete its file;
-- `analyzers`: each analyzer's status on the blob;
+- `ash_storage`: the library's bookkeeping on the blob, a map with a
+  version, `"v"`, each analyzer's status under `"analyzers"`, by name, and
+  the state extensions keep through `AshStorage.BlobState` under `"ext"`;
+  on a variant's row, the token of the call that generates it, or the
+  reason it failed, under `"variant"`;
 - `variant_of_blob_id`, `variant_name`, `variant_digest`: on a variant's row,
   its source blob, the variant's name, and a digest of its definition;
+- `variant_status`: on a variant's row, `ready` once its file is stored,
+  and `pending`, `processing`, `failed` or `not_applicable` before or
+  instead; `NULL` on a source blob. Until a variant row is marked for
+  purge, its `state` is `stored` when it is `ready` and `pending` otherwise;
 - `inserted_at`, `updated_at`: added unless the resource declares attributes
   of those names, which it then keeps.
 
@@ -59,18 +72,19 @@ What the other columns hold:
   `variant_digest`: a source has one variant per name and definition.
 
 **Relationships:** `source_blob` (a variant to its source) and `variants`,
-both public.
+both public; `variants` holds the ready variants only. The private
+`all_variants` holds every variant row, for the purge of the source.
 
 **Actions:** `:create_blob`, `:read_blobs`, `:destroy_blob`, `:update_blob`,
 `:mark_for_purge`, `:complete_analysis`, `:create_variant`,
-`:run_pending_analyzers`, `:run_pending_variants` and `:purge_blob`. None is
+`:run_pending_analyzers`, `:generate_variant` and `:purge_blob`. None is
 primary, and a resource that declares an action under one of these names does
 not compile. A resource that declares no primary read gets a primary `:read`
 with the pagination of `defaults [:read]`, so that `Ash.read/2`, `Ash.get/3`
 and loads work; a primary read you declare, or `defaults [:read]`, replaces
 it. A read named `:read` that is not primary, on a resource without a primary
 read, does not compile. The background jobs run on the AshOban triggers named
-`:purge_blob`, `:run_pending_analyzers` and `:run_pending_variants`, each on
+`:purge_blob`, `:run_pending_analyzers` and `:generate_variant`, each on
 the action of its name; see `AshStorage.BlobResource`.
 
 ### Lifecycle
@@ -90,8 +104,9 @@ upload and makes it `stored`; a `purging` blob cannot be attached. The one
 way back from `purging` is a purge that finds an attachment row still
 referencing the blob: it refuses the blob, puts it back to `stored` and logs
 a warning. `AshStorage.Operations.purge_marked/2` purges the `purging` blobs
-no job took care of. `pending_analyzers` and `pending_variants` say that a
-background job still has work on the blob.
+no job took care of. `pending_analyzers` says that an analyzer job still has
+work on the blob; a variant row that is `pending`, or `processing` past the
+`variant_timeout`, is one a variant job still has to generate.
 
 A `pending` or `stored` blob that no attachment row references, such as a
 detached blob or a direct upload that was never attached, stays until
@@ -198,7 +213,9 @@ defmodule MyApp.StorageBlob do
       # the analyzer job's scheduler
       index [:id], name: "storage_blobs_pending_analyzers_index", where: "pending_analyzers"
       # the variant job's scheduler
-      index [:id], name: "storage_blobs_pending_variants_index", where: "pending_variants"
+      index [:id],
+        name: "storage_blobs_variant_due_index",
+        where: "variant_status IN ('pending', 'processing')"
     end
   end
 
@@ -269,3 +286,10 @@ the identities in a `before_action` hook of every create and update, through
 the resource's primary read, so a primary read that hides rows hides them
 from the check, and an update action you declare on a blob or attachment
 resource needs `require_atomic? false`.
+
+On ETS rows are not locked either: the lock AshStorage takes on a blob's
+row is a plain read. A variant's claim is therefore not exclusive there:
+two calls that generate one variant at the same moment can both generate
+it, and, where both pass the identity check before either writes, both
+insert a row for it. On Mnesia the claim runs in a transaction that locks
+the blob resource's table, so one call generates the variant.

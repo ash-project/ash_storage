@@ -80,14 +80,13 @@ defmodule AshStorage.Test.AnalyzablePost do
     end
 
     has_one_attached :analyzed_doc do
-      analyzer(AshStorage.Test.TestAnalyzer, write_attributes: [line_count: :cached_line_count])
+      analyzer(AshStorage.Test.TestAnalyzer)
     end
   end
 
   attributes do
     uuid_primary_key :id
     attribute :title, :string, allow_nil?: false
-    attribute :cached_line_count, :integer, public?: true
   end
 
   actions do

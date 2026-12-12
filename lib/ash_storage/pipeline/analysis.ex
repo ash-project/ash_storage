@@ -1,62 +1,119 @@
 defmodule AshStorage.Pipeline.Analysis do
   @moduledoc false
-  # Analyzers: the entries a blob's `analyzers` map holds for them, running
-  # one analyzer on a local file, recording its outcome, and writing its
-  # `write_attributes` back to the host record. The attach paths and the
-  # background job all go through here.
+  # Analyzers: their entries on the blob, under `ash_storage["analyzers"]`
+  # by name, running one analyzer on a local file, and recording its outcome.
+  # The attach paths and the background job all go through here.
+  #
+  # An entry holds a status and, for a failure, its reason; nothing else. The
+  # module and options an analyzer runs with come from its declaration, which
+  # a job resolves through the blob's attachment rows (`Definitions`), so an
+  # entry whose declaration is gone becomes `"stale"` instead of running code
+  # that the application no longer declares.
 
+  require Ash.Query
   require Logger
 
-  alias AshStorage.Pipeline.{BlobKey, Owner, Rows, Scope, Source, Target}
+  alias AshStorage.Pipeline.{BlobKey, Definitions, Scope, Source, State, Target}
 
   @max_error_length 500
 
+  # Statuses an attach leaves as they are: the analyzer has run, or will
+  @kept ["pending", "complete", "error", "skipped"]
+
   @doc """
-  Writes a `"pending"` entry for each analyzer of the target's attachment, and
-  sets `pending_analyzers` when one of them runs in the background. A no-op
-  for an attachment without analyzers.
+  Adds a `"pending"` entry for each analyzer of the target's attachment that
+  the blob has no entry for, or only a `"stale"` one: the eager analyzers
+  with `:eager`, those that run in the background with `:background`, which
+  also sets `pending_analyzers`. Entries the blob already has are left as
+  they are, so a second attach of a blob does not run its analyzers again. A
+  no-op when nothing changes.
+
+  The background entries are written by the step that writes the attachment
+  row, in the same transaction: a job that the flag starts must find the row
+  through which it resolves the analyzer's declaration.
   """
-  @spec init(struct(), Target.t(), Scope.t(), struct()) :: {:ok, struct()} | {:error, term()}
-  def init(blob, %Target{} = target, %Scope{} = scope, record) do
-    case analyzers(target) do
+  @spec init(struct(), Target.t(), :eager | :background, Scope.t()) ::
+          {:ok, struct()} | {:error, term()}
+  def init(blob, %Target{} = target, kind, %Scope{} = scope) when kind in [:eager, :background] do
+    case Enum.filter(analyzers(target), fn {_, _, analyze, _} -> kind?(analyze, kind) end) do
+      [] -> {:ok, blob}
+      declared -> State.update(blob, scope, &add_pending(&1, declared, kind))
+    end
+  end
+
+  defp kind?(analyze, :background), do: analyze == :oban
+  defp kind?(analyze, :eager), do: analyze != :oban
+
+  defp add_pending(blob, declared, kind) do
+    state = State.read(blob)
+
+    case Enum.reject(declared, fn {name, _, _, _} ->
+           get_in(State.analyzer(state, name) || %{}, ["status"]) in @kept
+         end) do
       [] ->
-        {:ok, blob}
+        :unchanged
 
-      analyzers ->
-        entries = Map.new(analyzers, &entry(&1, target, scope, record))
+      added ->
+        state =
+          Enum.reduce(added, state, fn {name, _, _, _}, state ->
+            State.put_analyzer(state, name, %{"status" => "pending"})
+          end)
 
-        params =
-          if Enum.any?(analyzers, fn {_, analyze, _, _} -> analyze == :oban end),
-            do: %{analyzers: entries, pending_analyzers: true},
-            else: %{analyzers: entries}
-
-        Rows.update_blob(blob, :update_blob, params, Scope.to_opts(scope))
+        if kind == :background,
+          do: {:ok, %{ash_storage: state, pending_analyzers: true}},
+          else: {:ok, %{ash_storage: state}}
     end
   end
 
   @doc """
-  Runs the eager analyzers that accept the blob's content type on `source`,
-  and returns the blob with their outcomes and the host attributes their
-  `write_attributes` map to. With `:remote` the bytes are downloaded from the
-  blob's service first, once, and only when such an analyzer exists.
+  Runs the eager analyzers whose entry on the blob is `"pending"` on
+  `source`, and returns the blob with their outcomes. One that does not
+  accept the blob's content type is recorded as `"skipped"` without running;
+  when the content type cannot be read, none runs.
+  With `:remote` the bytes are downloaded from the blob's service first,
+  once, and only when an analyzer accepts them.
   """
   @spec run_eager(struct(), Source.t() | :remote, Target.t(), Scope.t()) ::
-          {:ok, struct(), map()} | {:error, term()}
+          {:ok, struct()} | {:error, term()}
   def run_eager(blob, source, %Target{} = target, %Scope{} = scope) do
     content_type = blob.content_type || "application/octet-stream"
 
-    case Enum.filter(analyzers(target), fn {module, analyze, _, _} ->
-           analyze != :oban && module.accept?(content_type)
-         end) do
-      [] ->
-        {:ok, blob, %{}}
+    {accepted, refused} =
+      target
+      |> analyzers()
+      |> Enum.filter(fn {name, _, analyze, _} -> analyze != :oban && pending?(blob, name) end)
+      |> split_by_acceptance(content_type)
 
-      eager ->
-        with {:ok, source} <- fetch(source, blob, target, scope) do
-          run_each(eager, blob, source, scope)
-        end
+    with {:ok, blob} <- skip_each(refused, blob, scope) do
+      case accepted do
+        [] ->
+          {:ok, blob}
+
+        eager ->
+          with {:ok, source} <- fetch(source, blob, target, scope) do
+            run_each(eager, blob, source, scope)
+          end
+      end
     end
   end
+
+  # A content type the caller may not read (a field policy) says nothing
+  # about the file: those analyzers stay pending
+  defp split_by_acceptance(pending, content_type) when is_binary(content_type),
+    do: Enum.split_with(pending, fn {_, module, _, _} -> module.accept?(content_type) end)
+
+  defp split_by_acceptance(_pending, _content_type), do: {[], []}
+
+  defp skip_each(refused, blob, scope) do
+    Enum.reduce_while(refused, {:ok, blob}, fn {name, _, _, _}, {:ok, blob} ->
+      case complete(blob, name, :skipped, scope) do
+        {:ok, blob} -> {:cont, {:ok, blob}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp pending?(blob, name), do: (State.analyzer(blob, name) || %{})["status"] == "pending"
 
   defp fetch(%Source{} = source, _blob, _target, _scope), do: {:ok, source}
 
@@ -69,16 +126,10 @@ defmodule AshStorage.Pipeline.Analysis do
 
   defp run_each(eager, blob, source, scope) do
     Source.with_local_path(source, fn path ->
-      Enum.reduce_while(eager, {:ok, blob, %{}}, fn {module, _, opts, write_attributes},
-                                                    {:ok, blob, writes} ->
-        outcome = execute(module, path, opts)
-
-        case complete(blob, to_string(module), outcome, scope) do
-          {:ok, blob} ->
-            {:cont, {:ok, blob, Map.merge(writes, host_writes(outcome, write_attributes))}}
-
-          {:error, _} = error ->
-            {:halt, error}
+      Enum.reduce_while(eager, {:ok, blob}, fn {name, module, _, opts}, {:ok, blob} ->
+        case complete(blob, name, execute(module, path, opts), scope) do
+          {:ok, blob} -> {:cont, {:ok, blob}}
+          {:error, _} = error -> {:halt, error}
         end
       end)
     end)
@@ -95,40 +146,40 @@ defmodule AshStorage.Pipeline.Analysis do
 
   @doc """
   Records an analyzer's outcome on the blob through its `:complete_analysis`
-  action: `{:ok, metadata}`, `{:error, reason}`, or `:skipped` for an
-  analyzer that does not accept the blob's content type. A failure keeps its
-  reason on the entry as text and logs a warning; it does not fail the
-  attach or the job. `write_error` is the reason writing the result to the
-  host record failed, kept as the entry's `"write_error"`; `nil` removes one
-  an earlier run left.
+  action: `{:ok, metadata}`, `{:error, reason}`, `:skipped` for an analyzer
+  that does not accept the blob's content type, or `:stale` for an entry no
+  declaration applies to any more. A failure keeps its reason on the entry as
+  text and logs a warning; it does not fail the attach or the job.
   """
   @spec complete(
           struct(),
           String.t(),
-          {:ok, map()} | {:error, term()} | :skipped,
-          Scope.t(),
-          String.t() | nil
+          {:ok, map()} | {:error, term()} | :skipped | :stale,
+          Scope.t()
         ) :: {:ok, struct()} | {:error, term()}
-  def complete(blob, analyzer_key, outcome, %Scope{} = scope, write_error \\ nil) do
+  def complete(blob, name, outcome, %Scope{} = scope) do
     params =
       case outcome do
         {:ok, result} ->
-          %{status: "complete", metadata_to_merge: result, write_error: write_error}
+          %{status: "complete", result: result}
 
         {:error, reason} ->
           Logger.warning(
-            "AshStorage analyzer #{analyzer_key} failed on blob #{inspect(BlobKey.value(blob))}"
+            "AshStorage analyzer #{name} failed on blob #{inspect(BlobKey.value(blob))}"
           )
 
-          %{status: "error", metadata_to_merge: %{}, error: error_text(reason)}
+          %{status: "error", error: error_text(reason)}
 
         :skipped ->
-          %{status: "skipped", metadata_to_merge: %{}}
+          %{status: "skipped"}
+
+        :stale ->
+          %{status: "stale"}
       end
 
     Ash.update(
       blob,
-      Map.put(params, :analyzer_key, analyzer_key),
+      Map.put(params, :analyzer, name),
       Scope.to_opts(scope, action: :complete_analysis)
     )
   end
@@ -137,247 +188,145 @@ defmodule AshStorage.Pipeline.Analysis do
   defp error_text(reason), do: reason |> inspect() |> String.slice(0, @max_error_length)
 
   @doc """
-  Runs one pending analyzer on a stored blob: downloads the file, records the
-  outcome and writes the analyzer's `write_attributes` to the host record.
-  This is what the background job does for each pending analyzer.
+  Runs every pending analyzer of a stored blob, as the background job does:
+  each with the module and options its declaration has now. An entry that no
+  declaration reachable from the blob's attachment rows has becomes
+  `"stale"`. A blob marked with `pending_analyzers` that has no pending
+  entry loses the mark, so that the scheduler does not pick it up again.
   """
-  @spec run_pending(struct(), module(), keyword()) :: {:ok, struct()} | {:error, term()}
-  def run_pending(blob, analyzer_module, opts) do
-    analyzer_key = to_string(analyzer_module)
+  @spec run_all_pending(struct(), keyword()) :: {:ok, struct()} | {:error, term()}
+  def run_all_pending(blob, opts) do
+    scope = job_scope(blob, opts)
 
-    case Map.fetch(blob.analyzers || %{}, analyzer_key) do
-      {:ok, entry} ->
-        scope = opts |> Scope.from_opts() |> Scope.put_new_tenant(entry["tenant"])
+    case Enum.filter(State.analyzers(blob), fn {_name, entry} -> entry["status"] == "pending" end) do
+      [] ->
+        State.update(blob, scope, &clear_mark/1)
 
-        if analyzer_module.accept?(blob.content_type || "application/octet-stream") do
-          with {:ok, data} <- AshStorage.Operations.download(blob, opts) do
-            outcome =
-              Source.with_local_path(Source.new(data), fn path ->
-                execute(analyzer_module, path, keyword_opts(entry["opts"] || %{}))
-              end)
-
-            write_error =
-              with {:ok, result} <- outcome,
-                   {:error, text} <- write_back(blob, analyzer_key, entry, result, scope) do
-                text
-              else
-                _ -> nil
-              end
-
-            complete(blob, analyzer_key, outcome, scope, write_error)
-          end
-        else
-          complete(blob, analyzer_key, :skipped, scope)
+      pending ->
+        with {:ok, declared} <- declared(blob, scope) do
+          Enum.reduce_while(pending, {:ok, blob}, fn {name, _entry}, {:ok, blob} ->
+            case run_declared(blob, name, Map.get(declared, name), scope) do
+              {:ok, blob} -> {:cont, {:ok, blob}}
+              {:error, _} = error -> {:halt, error}
+            end
+          end)
         end
-
-      :error ->
-        {:error, :analyzer_not_configured}
     end
+  end
+
+  # An attach that added a pending entry since the job read the blob keeps
+  # its mark
+  defp clear_mark(blob) do
+    if blob.pending_analyzers and not State.pending_analyzers?(blob),
+      do: {:ok, %{pending_analyzers: false}},
+      else: :unchanged
   end
 
   @doc """
-  Gives every entry that has `write_attributes` but no record to write them
-  to the host record's write target. A create does not know the record's key
-  before the action has run. A no-op when no entry is missing one.
+  Runs one analyzer of a stored blob, whatever its status: downloads the
+  file and records the outcome. The module and options come from the
+  analyzer's declaration; without one, the entry becomes `"stale"`.
   """
-  @spec bind_write_target(struct(), Target.t(), struct(), Scope.t()) ::
+  @spec run_pending(struct(), atom() | String.t(), keyword()) ::
           {:ok, struct()} | {:error, term()}
-  def bind_write_target(blob, %Target{} = target, record, %Scope{} = scope) do
-    analyzers = blob.analyzers || %{}
+  def run_pending(blob, name, opts) do
+    name = to_string(name)
+    scope = job_scope(blob, opts)
 
-    unbound? = fn entry ->
-      Map.has_key?(entry, "write_attributes") and
-        get_in(entry, ["write_target", "id"]) in [nil, ""]
-    end
-
-    if Enum.any?(analyzers, fn {_key, entry} -> unbound?.(entry) end) do
-      write_target = write_target(target, record, scope)
-
-      analyzers =
-        Map.new(analyzers, fn {key, entry} ->
-          if unbound?.(entry),
-            do: {key, Map.put(entry, "write_target", write_target)},
-            else: {key, entry}
-        end)
-
-      Rows.update_blob(blob, :update_blob, %{analyzers: analyzers}, Scope.to_opts(scope))
-    else
-      {:ok, blob}
-    end
-  end
-
-  defp analyzers(%Target{attachment: attachment}) do
-    AshStorage.AttachmentDefinition.normalize_analyzers(attachment.analyzers || [])
-  end
-
-  defp entry({module, _analyze, opts, write_attributes}, target, scope, record) do
-    entry =
-      %{"status" => "pending", "opts" => Map.new(opts, fn {k, v} -> {to_string(k), v} end)}
-      |> put_tenant(Scope.to_tenant(scope.tenant, target.blob_resource))
-
-    entry =
-      if write_attributes == [] do
-        entry
-      else
-        entry
-        |> Map.put(
-          "write_attributes",
-          Map.new(write_attributes, fn {k, v} -> {to_string(k), to_string(v)} end)
-        )
-        |> Map.put("write_target", write_target(target, record, scope))
-      end
-
-    {to_string(module), entry}
-  end
-
-  defp write_target(target, record, scope) do
-    target
-    |> Owner.write_target(record)
-    |> put_tenant(Scope.to_tenant(scope.tenant, target.resource))
-  end
-
-  defp put_tenant(map, nil), do: map
-  defp put_tenant(map, tenant), do: Map.put(map, "tenant", tenant)
-
-  defp host_writes({:ok, result}, write_attributes) do
-    Enum.reduce(write_attributes, %{}, fn {result_key, attribute}, acc ->
-      case Map.fetch(result, to_string(result_key)) do
-        {:ok, value} -> Map.put(acc, attribute, value)
-        :error -> acc
-      end
-    end)
-  end
-
-  defp host_writes(_outcome, _write_attributes), do: %{}
-
-  # sobelow_skip ["DOS.BinToAtom"]
-  defp keyword_opts(opts), do: Enum.map(opts, fn {k, v} -> {String.to_existing_atom(k), v} end)
-
-  # Writes the result to the host record through its generated
-  # `:write_analyzer_attributes` action: `:ok`, `:skipped` when the record is
-  # not found or the scope cannot read it, `{:error, text}` when the write
-  # fails, its target cannot be resolved, or it raises. The last two log a
-  # warning. It never raises, so the analysis is always recorded.
-  defp write_back(blob, analyzer_key, entry, result, scope) do
-    write_attributes = entry["write_attributes"] || %{}
-    write_target = entry["write_target"]
-
-    # Keyed by attribute name as stored; the action's change matches the names
-    # against the attributes the analyzers declare
-    attrs =
-      Enum.reduce(write_attributes, %{}, fn {result_key, attr_name}, acc ->
-        case Map.fetch(result, result_key) do
-          {:ok, value} -> Map.put(acc, attr_name, value)
-          :error -> acc
+    # Whether the blob has the entry is the stored row's answer: the copy
+    # given may predate the attach that added it
+    with {:ok, blob} <- stored(blob, scope) do
+      if State.analyzer(blob, name) do
+        with {:ok, declared} <- declared(blob, scope) do
+          run_declared(blob, name, Map.get(declared, name), scope)
         end
-      end)
+      else
+        {:error, :analyzer_not_configured}
+      end
+    end
+  end
 
-    if write_target && map_size(attrs) > 0 do
-      host = "#{log_text(write_target["resource"])} #{log_text(write_target["id"])}"
+  defp stored(%resource{} = blob, scope) do
+    filter = [{BlobKey.name(resource), BlobKey.value(blob)}]
 
-      case write_host(write_target, attrs, scope) do
-        :ok ->
-          :ok
+    resource
+    |> Ash.Query.filter(^filter)
+    |> Ash.read_one(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
+    |> case do
+      {:ok, nil} -> {:error, :blob_not_found}
+      other -> other
+    end
+  end
 
-        :not_found ->
-          Logger.warning(
-            "AshStorage analyzer #{analyzer_key} on blob #{inspect(BlobKey.value(blob))} did not write its " <>
-              "result: host record #{host} not found or not readable"
-          )
+  defp run_declared(blob, name, nil, scope), do: complete(blob, name, :stale, scope)
 
-          :skipped
+  defp run_declared(blob, name, {module, analyzer_opts}, scope) do
+    if module.accept?(blob.content_type || "application/octet-stream") do
+      with {:ok, data} <- AshStorage.Operations.download(blob, Scope.to_opts(scope)) do
+        outcome =
+          Source.with_local_path(Source.new(data), fn path ->
+            execute(module, path, analyzer_opts)
+          end)
 
-        {:error, error} ->
-          Logger.warning(
-            "AshStorage analyzer #{analyzer_key} on blob #{inspect(BlobKey.value(blob))} could not write its " <>
-              "result to host record #{host}: " <> log_text(error)
-          )
-
-          {:error, error |> describe() |> error_text()}
+        complete(blob, name, outcome, scope)
       end
     else
-      :ok
+      complete(blob, name, :skipped, scope)
     end
   end
 
-  defp write_host(write_target, attrs, scope) do
-    # The host's tenant can differ from the blob's, so the one recorded for
-    # the host wins over the job's
-    opts = %{scope | tenant: write_target["tenant"] || scope.tenant} |> Scope.to_opts()
+  # A job without a tenant, such as a scheduler's run over a blob resource
+  # with `global? true` attribute multitenancy, runs in the tenant of the
+  # blob's row, as AshOban's `use_tenant_from_record?` does
+  defp job_scope(blob, opts) do
+    opts |> Scope.from_opts() |> Scope.put_new_tenant(row_tenant(blob))
+  end
 
-    with {:ok, resource} <- host_resource(write_target["resource"]),
-         :ok <- write_action(resource),
-         {:ok, record} <- get_host(resource, write_target["id"], opts),
-         {:ok, _record} <-
-           record
-           |> Ash.Changeset.new()
-           |> Ash.Changeset.set_context(%{
-             private: %{AshStorage.Changes.WriteAnalyzerAttributes.context_key() => attrs}
-           })
-           |> Ash.Changeset.for_update(:write_analyzer_attributes, %{}, opts)
-           |> Ash.update(opts) do
-      :ok
+  defp row_tenant(%resource{} = blob) do
+    if Ash.Resource.Info.multitenancy_strategy(resource) == :attribute,
+      do: Map.get(blob, Ash.Resource.Info.multitenancy_attribute(resource))
+  end
+
+  # The analyzers that the declarations reachable from the blob's attachment
+  # rows have now, by name. When two declarations give one name a different
+  # module or options, the first one counts, and a warning says so.
+  defp declared(blob, scope) do
+    with {:ok, declarations} <- Definitions.for_blob(blob, scope) do
+      analyzers =
+        for {host, attachment} <- declarations,
+            {name, module, _analyze, opts} <- analyzers(attachment) do
+          {name, {module, opts}, {host, attachment.name}}
+        end
+
+      {:ok,
+       Enum.reduce(analyzers, %{}, fn {name, definition, where}, acc ->
+         case Map.fetch(acc, name) do
+           :error ->
+             Map.put(acc, name, definition)
+
+           {:ok, ^definition} ->
+             acc
+
+           {:ok, _other} ->
+             Logger.warning(
+               "AshStorage analyzer #{name} on blob #{inspect(BlobKey.value(blob))} is declared " <>
+                 "differently by #{inspect(where)}; the first declaration is used"
+             )
+
+             acc
+         end
+       end)}
     end
-  rescue
-    error -> {:error, error}
   end
 
-  # The resource an entry names, which may have been renamed or removed since
-  # sobelow_skip ["DOS.BinToAtom"]
-  defp host_resource(name) when is_binary(name) do
-    resource = String.to_existing_atom(name)
+  defp analyzers(%Target{attachment: attachment}), do: analyzers(attachment)
 
-    if Code.ensure_loaded?(resource) and Ash.Resource.Info.resource?(resource),
-      do: {:ok, resource},
-      else: {:error, "#{name} is not an Ash resource"}
-  rescue
-    ArgumentError -> {:error, "#{name} is not an Ash resource"}
-  end
-
-  defp host_resource(name), do: {:error, "#{inspect(name)} is not an Ash resource"}
-
-  # The messages of an error, without the stack traces and bread crumbs Ash
-  # adds to them; the log line keeps those
-  defp describe(error) when is_binary(error), do: error
-
-  defp describe(%{errors: [_ | _] = errors}) do
-    errors |> Enum.map(&describe/1) |> Enum.uniq() |> Enum.join("; ")
-  end
-
-  defp describe(error) when is_exception(error) do
-    error
-    |> Map.replace(:stacktrace, nil)
-    |> Map.replace(:bread_crumbs, [])
-    |> Exception.message()
-    |> String.trim()
-  end
-
-  defp describe(error), do: inspect(error)
-
-  defp log_text(error) when is_binary(error), do: error
-  defp log_text(error) when is_exception(error), do: Exception.message(error)
-  defp log_text(error), do: inspect(error)
-
-  # An entry left from before the resource's analyzers stopped declaring
-  # `write_attributes` names a host that no longer has the action
-  defp write_action(resource) do
-    if Ash.Resource.Info.action(resource, :write_analyzer_attributes, :update),
-      do: :ok,
-      else: {:error, "#{inspect(resource)} has no :write_analyzer_attributes action"}
-  end
-
-  defp get_host(resource, id, opts) do
-    case Ash.get(resource, id, opts) do
-      {:ok, record} ->
-        {:ok, record}
-
-      {:error, error} ->
-        if Enum.any?(
-             List.wrap(Map.get(error, :errors, error)),
-             &match?(%Ash.Error.Query.NotFound{}, &1)
-           ),
-           do: :not_found,
-           else: {:error, error}
-    end
+  # `{name, module, analyze, opts}` of each analyzer of the attachment, the
+  # name as text, as the entries hold it
+  defp analyzers(%AshStorage.AttachmentDefinition{} = attachment) do
+    Enum.map(attachment.analyzers || [], fn defn ->
+      {module, analyze, opts} = AshStorage.AnalyzerDefinition.normalize(defn)
+      {to_string(defn.name), module, analyze, opts}
+    end)
   end
 end

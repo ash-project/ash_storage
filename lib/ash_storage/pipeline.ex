@@ -133,19 +133,29 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
-  Records the target's analyzers on `blob` and runs the eager ones on
-  `source`. Returns the host attributes their `write_attributes` map to, for
-  the host action to write. `record` is the host record as the action sees
-  it before its write, so on a create its key is not known yet. With
-  `:remote` the bytes come from the blob's service, for a direct upload.
+  Records the target's eager analyzers on `blob` and runs them on `source`.
+  With `:remote` the bytes come from the blob's service, for a direct
+  upload. The analyzers that run in the background are recorded by
+  `analyze_later/3`, once the blob is linked.
   """
-  @spec analyze(struct(), Source.t() | :remote, Target.t(), Scope.t(), struct()) ::
-          {:ok, struct(), map()} | {:error, term()}
-  def analyze(blob, source, %Target{} = target, %Scope{} = scope, record) do
-    with {:ok, blob} <- Analysis.init(blob, target, scope, record) do
+  @spec analyze(struct(), Source.t() | :remote, Target.t(), Scope.t()) ::
+          {:ok, struct()} | {:error, term()}
+  def analyze(blob, source, %Target{} = target, %Scope{} = scope) do
+    with {:ok, blob} <- Analysis.init(blob, target, :eager, scope) do
       Analysis.run_eager(blob, source, target, scope)
     end
   end
+
+  @doc """
+  Records the target's `analyze: :oban` analyzers on `blob` as pending, and
+  marks the blob for the analyzer job. Called after `link/4`, in the
+  transaction that writes the attachment row, so that the mark and the row
+  commit together: a job that ran between them would find no declaration
+  for the analyzer.
+  """
+  @spec analyze_later(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
+  def analyze_later(blob, %Target{} = target, %Scope{} = scope),
+    do: Analysis.init(blob, target, :background, scope)
 
   @doc """
   Takes a blob that was uploaded directly to the service, named by a signed
@@ -283,8 +293,7 @@ defmodule AshStorage.Pipeline do
          blob_id = BlobKey.value(blob),
          {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
          {:ok, marked} <- replace(others, target, scope),
-         {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope),
-         {:ok, blob} <- Analysis.bind_write_target(blob, target, record, scope) do
+         {:ok, attachment} <- keep_or_insert(linked, record, blob, target, scope) do
       {:ok, %{attachment: attachment, blob: blob, marked: marked, kept?: linked != []}}
     end
   end
@@ -322,83 +331,55 @@ defmodule AshStorage.Pipeline do
   @doc """
   Generates the attachment's eager variants of `blob`, in the order they are
   declared, and stops at the first that fails. A variant that does not accept
-  the blob's content type is skipped. Runs before the action's transaction,
-  so that a variant generated at the same moment by another call is found
-  instead of failing the attach.
+  the blob's content type is skipped, and so is one that another call is
+  generating or has taken over from this one. A variant that failed before
+  is tried again. Runs before the action's transaction, so the claims and
+  the generation hold no lock of the action's.
   """
   @spec generate_eager(struct(), Target.t(), Scope.t()) :: :ok | {:error, term()}
   def generate_eager(blob, %Target{} = target, %Scope{} = scope) do
     target
     |> variants(:eager)
     |> Enum.reduce_while(:ok, fn variant, :ok ->
-      case AshStorage.VariantGenerator.generate(blob, variant, target, scope) do
-        {:ok, _variant_blob} -> {:cont, :ok}
-        {:error, :not_accepted} -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
+      case AshStorage.VariantGenerator.generate(blob, variant, target, scope, :attach) do
+        {:ok, _variant_blob} ->
+          {:cont, :ok}
+
+        {:error, reason} when reason in [:not_accepted, :not_claimable, :claim_lost] ->
+          {:cont, :ok}
+
+        {:error, _} = error ->
+          {:halt, error}
       end
     end)
   end
 
   @doc """
   Starts what the attachment's background work needs once the blob is
-  linked: records the `generate: :oban` variants as pending, and enqueues
-  the jobs of those variants and of the `analyze: :oban` analyzers.
+  linked: a `:pending` row for each `generate: :oban` variant that has none
+  (a `:failed` one is put back to `:pending`), and a job for each of those
+  rows and for the `analyze: :oban` analyzers. Called after `link/4`, in the
+  transaction that writes the attachment row and holds the lock on the
+  blob's row, so that the rows, the jobs and the attachment row commit
+  together; both read the blob as it is under that lock, not the copy the
+  hook has.
   """
   @spec start_background(struct(), Target.t(), Scope.t()) :: {:ok, struct()} | {:error, term()}
   def start_background(blob, %Target{} = target, %Scope{} = scope) do
-    with {:ok, blob} <- record_pending_variants(blob, target, scope) do
-      enqueue(blob, target, scope)
+    # the link step holds the lock already; taking it again is free
+    with {:ok, blob} <- Lock.blob(blob, scope),
+         {:ok, pending} <-
+           AshStorage.VariantGenerator.pend(blob, variants(target, :oban), target, scope) do
+      job_opts = Scope.job_opts(scope, target.blob_resource)
+
+      if blob.pending_analyzers and
+           Enum.any?(target.attachment.analyzers || [], &(&1.analyze == :oban)) do
+        AshOban.run_trigger(blob, :run_pending_analyzers, job_opts)
+      end
+
+      for row <- pending, do: AshOban.run_trigger(row, :generate_variant, job_opts)
+
       {:ok, blob}
-    end
-  end
-
-  defp record_pending_variants(blob, target, scope) do
-    case variants(target, :oban) do
-      [] ->
-        {:ok, blob}
-
-      variants ->
-        pending =
-          Map.new(variants, fn variant ->
-            {module, opts} = AshStorage.VariantDefinition.normalize(variant)
-
-            {to_string(variant.name),
-             %{
-               "status" => "pending",
-               "module" => to_string(module),
-               "opts" => Map.new(opts, fn {k, v} -> {to_string(k), v} end),
-               "resource" => to_string(target.resource),
-               "attachment" => to_string(target.attachment.name)
-             }}
-          end)
-
-        Rows.update_blob(
-          blob,
-          :update_blob,
-          %{
-            metadata: Map.put(blob.metadata || %{}, "__pending_variants__", pending),
-            pending_variants: true
-          },
-          Scope.to_opts(scope)
-        )
-    end
-  end
-
-  defp enqueue(blob, target, scope) do
-    if Enum.any?(target.attachment.analyzers || [], &(&1.analyze == :oban)) do
-      AshOban.run_trigger(
-        blob,
-        :run_pending_analyzers,
-        Scope.job_opts(scope, target.blob_resource)
-      )
-    end
-
-    if variants(target, :oban) != [] do
-      AshOban.run_trigger(
-        blob,
-        :run_pending_variants,
-        Scope.job_opts(scope, target.blob_resource)
-      )
     end
   end
 

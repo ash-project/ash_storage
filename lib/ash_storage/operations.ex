@@ -32,10 +32,8 @@ defmodule AshStorage.Operations do
   For `has_many_attached`, the new attachment is appended.
 
   It runs the `attach_<name>` update action, with everything that action
-  carries: its policies, changes, validations, notifications and update
-  timestamp. To attach as part of another action, call it from that action's
-  `after_action` hook and return the record from its result, which carries the
-  analyzers' `write_attributes`; the "Migrating to 1.0" guide shows how. To
+  carries: its policies, changes, validations and notifications. To attach as part of another action, call it from that action's
+  `after_action` hook; the "Migrating to 1.0" guide shows how. To
   attach within the action itself, use `AshStorage.Changes.Builtins.attach_file/2`.
 
   ## Options
@@ -567,11 +565,16 @@ defmodule AshStorage.Operations do
   @doc """
   Run a specific analyzer on a blob, downloading the file from storage if needed.
 
-  This is intended for async analysis via AshOban jobs. It downloads the blob's file,
-  runs the analyzer, and updates the blob's metadata and analyzer status.
-
-  When `write_attributes` is configured on the analyzer, it finds the parent record
-  via stored target info and writes the mapped values.
+  `name` is the analyzer's name, as an atom or a string, such as
+  `:dimensions`. It runs the analyzer whatever the status of its entry: it
+  downloads the blob's file, runs the analyzer with the options its
+  declaration has now, and records the outcome through the blob's
+  `:complete_analysis` action: the result under the analyzer's name in
+  `analysis`, and the analyzer's status. An analyzer that no attachment
+  holding the blob declares any more is marked `"stale"` instead. Whether
+  the blob has an entry for the analyzer is read from its stored row, not
+  from the copy given; without one the result is
+  `{:error, :analyzer_not_configured}`.
 
   ## Options
 
@@ -582,9 +585,10 @@ defmodule AshStorage.Operations do
   - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
     options above; options given explicitly win over the scope's
 
-  Without a tenant, the tenant recorded on the analyzer's entry is used.
+  Without a tenant, a blob resource with attribute multitenancy runs in the
+  tenant of the blob's row.
   """
-  def run_analyzer(blob, analyzer_module, opts \\ []) do
-    AshStorage.Pipeline.Analysis.run_pending(blob, analyzer_module, opts)
+  def run_analyzer(blob, name, opts \\ []) do
+    AshStorage.Pipeline.Analysis.run_pending(blob, name, opts)
   end
 end
