@@ -26,14 +26,14 @@ defmodule AshStorage.Test.PgBlob do
         worker_module_name(AshStorage.Test.PgBlob.PurgeBlobWorker)
       end
 
-      trigger :run_pending_variants do
-        action :run_pending_variants
+      trigger :generate_variant do
+        action :generate_variant
         read_action :read_blobs
-        where expr(pending_variants == true)
+        where expr(variant_due)
         scheduler_cron("* * * * *")
         max_attempts(3)
-        scheduler_module_name(AshStorage.Test.PgBlob.RunPendingVariantsScheduler)
-        worker_module_name(AshStorage.Test.PgBlob.RunPendingVariantsWorker)
+        scheduler_module_name(AshStorage.Test.PgBlob.GenerateVariantScheduler)
+        worker_module_name(AshStorage.Test.PgBlob.GenerateVariantWorker)
       end
 
       trigger :run_pending_analyzers do

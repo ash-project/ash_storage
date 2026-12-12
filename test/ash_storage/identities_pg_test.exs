@@ -432,6 +432,7 @@ defmodule AshStorage.IdentitiesPgTest do
       end
 
       TestRepo.query!("DELETE FROM posts WHERE id = $1", [id])
+      AshStorage.Test.Helpers.delete_jobs_of_missing_blobs!(TestRepo)
     end)
 
     Store.reset!()
