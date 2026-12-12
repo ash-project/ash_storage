@@ -153,7 +153,11 @@ defmodule AshStorage.ChecksumTest do
         assert Operations.download(blob) == {:ok, @data}
 
         tamper(blob)
-        assert Operations.download(blob) == {:error, :checksum_mismatch}
+
+        assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :download, key: key}} =
+                 Operations.download(blob)
+
+        assert key == blob.key
       end
     end
 
@@ -205,7 +209,10 @@ defmodule AshStorage.ChecksumTest do
                })
                |> Ash.update()
 
-      assert Exception.message(error) =~ "checksum_mismatch"
+      assert %Ash.Error.Invalid{errors: [%AshStorage.Error.ChecksumMismatch{algorithm: :md5}]} =
+               error
+
+      assert Exception.message(error) =~ "the md5 checksum of the file does not match"
     end
 
     test "is analyzed after a verified download, and not when the file changed" do
@@ -246,7 +253,7 @@ defmodule AshStorage.ChecksumTest do
       tampered = stored_blob(@md5)
       tamper(tampered)
 
-      assert {:error, :checksum_mismatch} =
+      assert {:error, %AshStorage.Error.ChecksumMismatch{}} =
                AshStorage.VariantGenerator.generate(tampered, variant_def, target, scope)
     end
 

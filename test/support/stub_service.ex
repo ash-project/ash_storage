@@ -12,7 +12,8 @@ defmodule AshStorage.Test.StubService do
       def upload(_key, _data, _ctx), do: :ok
 
       @impl true
-      def download(_key, _ctx), do: {:error, :not_found}
+      def download(key, _ctx),
+        do: {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
 
       @impl true
       def delete(_key, _ctx), do: :ok

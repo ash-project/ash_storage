@@ -15,7 +15,7 @@ defmodule AshStorage.Test.RefusingUploadService do
   def upload(key, data, ctx) do
     case IO.iodata_to_binary(data) do
       "REFUSE" ->
-        {:error, :upload_refused}
+        {:error, %AshStorage.Error.Denied{operation: :upload, key: key, reason: 403}}
 
       "RAISE" ->
         :ok = AshStorage.Service.Test.upload(key, data, ctx)

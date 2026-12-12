@@ -92,7 +92,8 @@ defmodule AshStorage.Service.S3IntegrationTest do
     end
 
     test "download returns not_found for missing key" do
-      assert {:error, :not_found} = S3.download(unique_key(), ctx())
+      assert {:error, %AshStorage.Error.NotFound{operation: :download}} =
+               S3.download(unique_key(), ctx())
     end
 
     test "round-trips bytes uploaded with a CSV content-type without auto-decoding" do
@@ -126,7 +127,9 @@ defmodule AshStorage.Service.S3IntegrationTest do
       key = unique_key()
       ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, "other")))
 
-      assert {:error, {400, _body}} = S3.upload(key, "actual", ctx)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
+               S3.upload(key, "actual", ctx)
+
       assert {:ok, false} = S3.exists?(key, ctx())
     end
 

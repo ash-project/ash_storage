@@ -95,6 +95,9 @@ if Code.ensure_loaded?(Req) do
 
     @behaviour AshStorage.Service
 
+    alias AshStorage.Error
+    alias AshStorage.Service.HttpErrors
+
     @default_account_key_env "AZURE_STORAGE_ACCOUNT_KEY"
     @default_sas_token_env "AZURE_STORAGE_SAS_TOKEN"
     @default_service_version "2020-12-06"
@@ -129,7 +132,8 @@ if Code.ensure_loaded?(Req) do
       # assembly call; see documentation/topics/checksum-verification.md.
       data = materialize_body(data)
 
-      with {:ok, url} <- signed_blob_url(full_key, ctx, permissions: "cw", expires_in: 900) do
+      with {:ok, url} <-
+             signed_url(full_key, ctx, :upload, key, permissions: "cw", expires_in: 900) do
         headers =
           ctx
           |> base_headers()
@@ -141,9 +145,15 @@ if Code.ensure_loaded?(Req) do
           |> maybe_put("x-ms-blob-content-md5", ctx.expected_md5)
 
         case Req.put(url, body: data, headers: headers) do
-          {:ok, %{status: status}} when status in 200..299 -> :ok
-          {:ok, %{status: status, body: body}} -> {:error, {status, body}}
-          {:error, reason} -> {:error, reason}
+          {:ok, %{status: status}} when status in 200..299 ->
+            :ok
+
+          {:ok, response} ->
+            {:error,
+             response_error(:upload, key, response, algorithm: :md5, expected: ctx.expected_md5)}
+
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(:upload, key, exception)}
         end
       end
     end
@@ -154,15 +164,17 @@ if Code.ensure_loaded?(Req) do
 
       decode_body? = Keyword.get(ctx.service_opts, :decode_body, false)
 
-      with {:ok, url} <- signed_blob_url(full_key, ctx, permissions: "r", expires_in: 900),
+      with {:ok, url} <-
+             signed_url(full_key, ctx, :download, key, permissions: "r", expires_in: 900),
            {:ok, %{status: 200, body: body}} <-
              Req.get(url, headers: base_headers(ctx), decode_body: decode_body?),
-           :ok <- verify_md5(body, ctx.expected_md5) do
+           :ok <- verify_md5(body, ctx.expected_md5, key) do
         {:ok, body}
       else
-        {:ok, %{status: 404}} -> {:error, :not_found}
-        {:ok, %{status: status, body: body}} -> {:error, {status, body}}
-        {:error, reason} -> {:error, reason}
+        {:ok, %{status: _} = response} -> {:error, response_error(:download, key, response)}
+        {:error, %Error.Invalid{} = error} -> {:error, error}
+        {:error, %Error.ChecksumMismatch{} = error} -> {:error, error}
+        {:error, exception} -> {:error, HttpErrors.from_transport(:download, key, exception)}
       end
     end
 
@@ -170,12 +182,13 @@ if Code.ensure_loaded?(Req) do
     def delete(key, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
-      with {:ok, url} <- signed_blob_url(full_key, ctx, permissions: "d", expires_in: 900) do
+      with {:ok, url} <-
+             signed_url(full_key, ctx, :delete, key, permissions: "d", expires_in: 900) do
         case Req.delete(url, headers: base_headers(ctx)) do
           {:ok, %{status: status}} when status in [200, 202, 204] -> :ok
           {:ok, %{status: 404}} -> :ok
-          {:ok, %{status: status, body: body}} -> {:error, {status, body}}
-          {:error, reason} -> {:error, reason}
+          {:ok, response} -> {:error, response_error(:delete, key, response)}
+          {:error, exception} -> {:error, HttpErrors.from_transport(:delete, key, exception)}
         end
       end
     end
@@ -184,12 +197,13 @@ if Code.ensure_loaded?(Req) do
     def exists?(key, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
-      with {:ok, url} <- signed_blob_url(full_key, ctx, permissions: "r", expires_in: 900) do
+      with {:ok, url} <-
+             signed_url(full_key, ctx, :exists?, key, permissions: "r", expires_in: 900) do
         case Req.head(url, headers: base_headers(ctx)) do
           {:ok, %{status: 200}} -> {:ok, true}
           {:ok, %{status: 404}} -> {:ok, false}
-          {:ok, %{status: status}} -> {:error, {:unexpected_status, status}}
-          {:error, reason} -> {:error, reason}
+          {:ok, response} -> {:error, response_error(:exists?, key, response)}
+          {:error, exception} -> {:error, HttpErrors.from_transport(:exists?, key, exception)}
         end
       end
     end
@@ -198,7 +212,7 @@ if Code.ensure_loaded?(Req) do
     def head(key, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
-      with {:ok, url} <- signed_blob_url(full_key, ctx, permissions: "r", expires_in: 900) do
+      with {:ok, url} <- signed_url(full_key, ctx, :head, key, permissions: "r", expires_in: 900) do
         case Req.head(url, headers: base_headers(ctx)) do
           {:ok, %{status: 200, headers: headers}} ->
             # Azure ETag is opaque (timestamp/version), not the body MD5 — leave it nil.
@@ -209,14 +223,11 @@ if Code.ensure_loaded?(Req) do
                byte_size: parse_int(header(headers, ["content-length"]))
              }}
 
-          {:ok, %{status: 404}} ->
-            {:error, :not_found}
+          {:ok, response} ->
+            {:error, response_error(:head, key, response)}
 
-          {:ok, %{status: status, body: body}} ->
-            {:error, {status, body}}
-
-          {:error, reason} ->
-            {:error, reason}
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(:head, key, exception)}
         end
       end
     end
@@ -253,7 +264,7 @@ if Code.ensure_loaded?(Req) do
       full_key = prefixed_key(key, ctx)
 
       with {:ok, url} <-
-             signed_blob_url(full_key, ctx,
+             signed_url(full_key, ctx, :direct_upload, key,
                permissions: "cw",
                expires_in: Keyword.get(ctx.service_opts, :direct_upload_expires_in, 900)
              ) do
@@ -271,13 +282,53 @@ if Code.ensure_loaded?(Req) do
     defp materialize_body(%File.Stream{path: path}), do: File.read!(path)
     defp materialize_body(data) when is_binary(data) or is_list(data), do: data
 
-    defp verify_md5(_data, nil), do: :ok
+    defp verify_md5(_data, nil, _key), do: :ok
 
     # sobelow_skip ["Crypto.WeakHash"]
-    defp verify_md5(data, expected) do
-      if Base.encode64(:erlang.md5(data)) == expected,
-        do: :ok,
-        else: {:error, :checksum_mismatch}
+    defp verify_md5(data, expected, key) do
+      case Base.encode64(:erlang.md5(data)) do
+        ^expected ->
+          :ok
+
+        actual ->
+          {:error,
+           %Error.ChecksumMismatch{
+             operation: :download,
+             key: key,
+             algorithm: :md5,
+             expected: expected,
+             actual: actual
+           }}
+      end
+    end
+
+    # The code Azure gives in `x-ms-error-code`, else in the XML body
+    defp response_error(operation, key, %{status: status} = response, checksum \\ []) do
+      code =
+        header(Map.get(response, :headers, %{}), ["x-ms-error-code"]) ||
+          HttpErrors.xml_code(Map.get(response, :body))
+
+      HttpErrors.from_status(operation, key, status, code, ["Md5Mismatch"], checksum)
+    end
+
+    # A signed URL for a callback, or the error the callback returns when the
+    # credentials do not give one
+    defp signed_url(full_key, ctx, operation, key, opts) do
+      case signed_blob_url(full_key, ctx, opts) do
+        {:ok, url} ->
+          {:ok, url}
+
+        {:error, {:sas_missing_permissions, details}} ->
+          {:error,
+           %Error.Invalid{
+             operation: operation,
+             key: key,
+             reason: {:sas_missing_permissions, details}
+           }}
+
+        {:error, reason} ->
+          {:error, %Error.Invalid{operation: operation, key: key, reason: reason}}
+      end
     end
 
     defp header(headers, names) do

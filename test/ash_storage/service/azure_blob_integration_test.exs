@@ -139,7 +139,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
 
     test "download returns not_found for missing key" do
-      assert {:error, :not_found} = AzureBlob.download(unique_key(), ctx())
+      assert {:error, %AshStorage.Error.NotFound{operation: :download}} =
+               AzureBlob.download(unique_key(), ctx())
     end
 
     test "round-trips CSV bytes without auto-decoding" do
@@ -181,7 +182,9 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, "other")))
 
-      assert {:error, {400, _body}} = AzureBlob.upload(key, "actual", ctx)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
+               AzureBlob.upload(key, "actual", ctx)
+
       assert {:ok, false} = AzureBlob.exists?(key, ctx())
     end
   end

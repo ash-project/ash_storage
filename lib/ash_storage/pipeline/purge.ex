@@ -137,7 +137,7 @@ defmodule AshStorage.Pipeline.Purge do
       {:error, reason} ->
         {:error,
          "could not delete the file #{inspect(key)} from #{inspect(service_mod)}: " <>
-           inspect(reason)}
+           if(is_exception(reason), do: Exception.message(reason), else: inspect(reason))}
     end
   end
 

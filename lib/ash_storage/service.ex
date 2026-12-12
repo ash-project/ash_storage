@@ -33,6 +33,29 @@ defmodule AshStorage.Service do
   be older than those rules, and the serving plugs pass keys taken from
   request paths after a looser check. Keep your own containment, as
   `AshStorage.Service.Disk` does for its root.
+
+  ## Errors
+
+  A callback that fails returns `{:error, error}` with one of the exceptions
+  listed in `AshStorage.Error`, chosen by what went wrong:
+
+  - `AshStorage.Error.NotFound` - no file under the key, from a read or
+    `head/2`. `delete/2` returns `:ok` instead.
+  - `AshStorage.Error.Denied` - the service refused the credentials or the
+    signature.
+  - `AshStorage.Error.Unavailable` - the service could not be reached, or
+    failed; the same call may succeed later.
+  - `AshStorage.Error.Invalid` - the call cannot succeed as made: a key or an
+    option the service rejects, credentials that cannot be found.
+  - `AshStorage.Error.ChecksumMismatch` - the bytes do not match the
+    checksum sent with them or expected of them.
+  - `AshStorage.Error.Unsupported` - the service cannot do what was asked.
+
+  The library acts on `AshStorage.Error.NotFound` (a missing file is answered
+  with `404` by `AshStorage.Plug.Proxy`, and `AshStorage.Service.Mirror`
+  reads the next service) and treats every other error as a failure. Put no
+  option values, credentials, request headers or response bodies into an
+  error.
   """
 
   alias AshStorage.Service.Context
@@ -56,7 +79,7 @@ defmodule AshStorage.Service do
   full list of fields.
   """
   @callback upload(key(), iodata() | File.Stream.t(), Context.t()) ::
-              :ok | {:ok, map()} | {:error, term()}
+              :ok | {:ok, map()} | {:error, AshStorage.Error.t()}
 
   @doc """
   Download a file from the storage service.
@@ -72,7 +95,7 @@ defmodule AshStorage.Service do
   that is what the caller wants.
   """
   @callback download(key(), Context.t()) ::
-              {:ok, binary()} | {:error, term()}
+              {:ok, binary()} | {:error, AshStorage.Error.t()}
 
   @doc """
   Stream a file's bytes from the storage service.
@@ -96,7 +119,7 @@ defmodule AshStorage.Service do
   response should be prepared for that.
   """
   @callback stream_download(key(), Context.t()) ::
-              {:ok, Enumerable.t()} | {:error, term()}
+              {:ok, Enumerable.t()} | {:error, AshStorage.Error.t()}
 
   @doc """
   Delete a file from the storage service.
@@ -105,12 +128,12 @@ defmodule AshStorage.Service do
   the library deletes a key whose upload may have failed part way, and
   purges variant rows that were never generated.
   """
-  @callback delete(key(), Context.t()) :: :ok | {:error, term()}
+  @callback delete(key(), Context.t()) :: :ok | {:error, AshStorage.Error.t()}
 
   @doc """
   Check if a file exists in the storage service.
   """
-  @callback exists?(key(), Context.t()) :: {:ok, boolean()} | {:error, term()}
+  @callback exists?(key(), Context.t()) :: {:ok, boolean()} | {:error, AshStorage.Error.t()}
 
   @doc """
   Generate a URL for accessing a file.
@@ -127,14 +150,14 @@ defmodule AshStorage.Service do
   uploads can override this for efficiency.
   """
   @callback upload_many([{key(), iodata() | File.Stream.t()}], Context.t()) ::
-              :ok | {:error, term()}
+              :ok | {:error, AshStorage.Error.t()}
 
   @doc """
   Delete multiple files from the storage service in bulk.
 
   Services that support bulk deletes can override this for efficiency.
   """
-  @callback delete_many([key()], Context.t()) :: :ok | {:error, term()}
+  @callback delete_many([key()], Context.t()) :: :ok | {:error, AshStorage.Error.t()}
 
   @doc """
   Generate a signed URL or form for direct client-side upload.
@@ -155,7 +178,7 @@ defmodule AshStorage.Service do
     (default: `nil`, not reported)
   """
   @callback direct_upload(key(), Context.t()) ::
-              {:ok, map()} | {:error, term()}
+              {:ok, map()} | {:error, AshStorage.Error.t()}
 
   @doc """
   Read integrity metadata for a stored object without downloading its body.
@@ -175,7 +198,7 @@ defmodule AshStorage.Service do
                  content_md5: String.t() | nil,
                  byte_size: non_neg_integer() | nil
                }}
-              | {:error, term()}
+              | {:error, AshStorage.Error.t()}
 
   @doc """
   Return the fields from the service opts that should be persisted on the blob

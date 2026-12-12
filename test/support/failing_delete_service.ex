@@ -4,5 +4,6 @@ defmodule AshStorage.Test.FailingDeleteService do
   use AshStorage.Test.DelegatingService
 
   @impl true
-  def delete(_key, _ctx), do: {:error, :delete_failed}
+  def delete(key, _ctx),
+    do: {:error, %AshStorage.Error.Unavailable{operation: :delete, key: key, reason: 503}}
 end

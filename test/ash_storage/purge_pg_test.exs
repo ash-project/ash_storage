@@ -149,7 +149,7 @@ defmodule AshStorage.PurgePgTest do
       blob = Ash.Seed.update!(blob, %{service_name: AshStorage.Test.FailingDeleteService})
 
       assert {:error, error} = Ash.destroy(blob, action: :purge_blob)
-      assert Exception.message(error) =~ "delete_failed"
+      assert Exception.message(error) =~ "the storage service is unavailable: status 503"
 
       assert AshStorage.Service.Test.exists?(blob.key)
       assert {:ok, _} = Ash.get(PgBlob, blob.id)

@@ -86,7 +86,7 @@ defmodule AshStorage.Checksum do
       {:ok, {:sha256, base64}} ->
         with {:ok, data} <-
                blob.service_name.download(blob.key, Context.put_expected_md5(ctx, nil)),
-             :ok <- verify_sha256(base64, data) do
+             :ok <- verify_sha256(base64, data, blob.key) do
           {:ok, data}
         end
 
@@ -99,9 +99,20 @@ defmodule AshStorage.Checksum do
     end
   end
 
-  defp verify_sha256(base64, data) do
-    if :sha256 |> :crypto.hash(data) |> Base.encode64() == base64,
-      do: :ok,
-      else: {:error, :checksum_mismatch}
+  defp verify_sha256(base64, data, key) do
+    case :sha256 |> :crypto.hash(data) |> Base.encode64() do
+      ^base64 ->
+        :ok
+
+      actual ->
+        {:error,
+         %AshStorage.Error.ChecksumMismatch{
+           operation: :download,
+           key: key,
+           algorithm: :sha256,
+           expected: base64,
+           actual: actual
+         }}
+    end
   end
 end

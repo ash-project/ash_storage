@@ -33,7 +33,8 @@ defmodule AshStorage.OperationsDownloadTest do
       blob = attach!()
       TestService.upload(blob.key, "tampered", AshStorage.Service.Context.new([]))
 
-      assert {:error, :checksum_mismatch} = Operations.download(blob)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :md5}} =
+               Operations.download(blob)
     end
 
     test "skips verification when blob.checksum is empty" do
@@ -48,7 +49,9 @@ defmodule AshStorage.OperationsDownloadTest do
 
     test "propagates not_found from the service" do
       blob = attach!() |> Map.put(:key, "does/not/exist")
-      assert {:error, :not_found} = Operations.download(blob)
+
+      assert {:error, %AshStorage.Error.NotFound{key: "does/not/exist"}} =
+               Operations.download(blob)
     end
   end
 
@@ -69,7 +72,7 @@ defmodule AshStorage.OperationsDownloadTest do
     test "propagates errors from the fallback download/2" do
       ctx = Context.new([])
 
-      assert {:error, :not_found} =
+      assert {:error, %AshStorage.Error.NotFound{}} =
                Operations.stream_download_from_service(TestService, ctx, "missing")
     end
 
@@ -115,14 +118,16 @@ defmodule AshStorage.OperationsDownloadTest do
 
     test "propagates not_found from the service" do
       blob = attach!() |> Map.put(:key, "does/not/exist")
-      assert {:error, :not_found} = Operations.stream_download(blob)
+      assert {:error, %AshStorage.Error.NotFound{}} = Operations.stream_download(blob)
     end
 
     test "does not checksum-verify, unlike download/2" do
       blob = attach!()
       TestService.upload(blob.key, "tampered", Context.new([]))
 
-      assert {:error, :checksum_mismatch} = Operations.download(blob)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :md5}} =
+               Operations.download(blob)
+
       assert {:ok, enum} = Operations.stream_download(blob)
       assert collect(enum) == "tampered"
     end

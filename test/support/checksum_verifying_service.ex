@@ -8,14 +8,26 @@ defmodule AshStorage.Test.ChecksumVerifyingService do
   def upload(key, data, ctx) do
     case verify(ctx.expected_md5, data) do
       :ok -> AshStorage.Service.Test.upload(key, data, ctx)
-      {:error, _} = error -> error
+      {:error, error} -> {:error, %{error | key: key}}
     end
   end
 
-  defp verify(nil, _data), do: {:error, :missing_expected_md5}
+  defp verify(nil, _data),
+    do: {:error, %AshStorage.Error.Invalid{operation: :upload, reason: :missing_expected_md5}}
 
   defp verify(expected, data) do
-    actual = data |> IO.iodata_to_binary() |> :erlang.md5() |> Base.encode64()
-    if actual == expected, do: :ok, else: {:error, :checksum_mismatch}
+    case data |> IO.iodata_to_binary() |> :erlang.md5() |> Base.encode64() do
+      ^expected ->
+        :ok
+
+      actual ->
+        {:error,
+         %AshStorage.Error.ChecksumMismatch{
+           operation: :upload,
+           algorithm: :md5,
+           expected: expected,
+           actual: actual
+         }}
+    end
   end
 end

@@ -76,7 +76,7 @@ defmodule AshStorage.Service.Test do
   @impl true
   def download(key, %AshStorage.Service.Context{} = ctx) do
     with {:ok, data} <- do_download(key, ctx.service_opts),
-         :ok <- verify_md5(data, ctx.expected_md5) do
+         :ok <- verify_md5(data, ctx.expected_md5, key) do
       {:ok, data}
     end
   end
@@ -117,8 +117,8 @@ defmodule AshStorage.Service.Test do
            byte_size: byte_size(data)
          }}
 
-      {:error, _} = error ->
-        error
+      {:error, error} ->
+        {:error, %{error | operation: :head}}
     end
   end
 
@@ -173,7 +173,7 @@ defmodule AshStorage.Service.Test do
 
     case :ets.lookup(table, key) do
       [{^key, data}] -> {:ok, data}
-      [] -> {:error, :not_found}
+      [] -> {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
     end
   end
 
@@ -196,12 +196,23 @@ defmodule AshStorage.Service.Test do
     end
   end
 
-  defp verify_md5(_data, nil), do: :ok
+  defp verify_md5(_data, nil, _key), do: :ok
 
   # sobelow_skip ["Crypto.WeakHash"]
-  defp verify_md5(data, expected) do
-    if Base.encode64(:erlang.md5(data)) == expected,
-      do: :ok,
-      else: {:error, :checksum_mismatch}
+  defp verify_md5(data, expected, key) do
+    case Base.encode64(:erlang.md5(data)) do
+      ^expected ->
+        :ok
+
+      actual ->
+        {:error,
+         %AshStorage.Error.ChecksumMismatch{
+           operation: :download,
+           key: key,
+           algorithm: :md5,
+           expected: expected,
+           actual: actual
+         }}
+    end
   end
 end
