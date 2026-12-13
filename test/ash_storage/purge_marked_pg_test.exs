@@ -114,7 +114,7 @@ defmodule AshStorage.PurgeMarkedPgTest do
       refute Store.exists?(blob.key)
     end
 
-    # the `:raising` service, a Mirror with no children, raises from `delete/2`
+    # the `:raising` service raises from `delete/2`
     test "keeps and logs a blob whose service raises" do
       blob = :purging |> seeded!() |> Ash.Seed.update!(%{service_name: "raising"})
 

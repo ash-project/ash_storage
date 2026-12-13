@@ -18,7 +18,7 @@ defmodule AshStorage.Pipeline.Service do
   def for_target(%Target{service: nil}, _scope), do: {:error, :no_service_configured}
 
   def for_target(%Target{blob_resource: blob_resource, service: name} = target, %Scope{} = scope) do
-    with {:ok, {module, opts}} <- definition(blob_resource, name) do
+    with {:ok, {module, opts}} <- definition(blob_resource, name, fn -> scope.tenant end) do
       {:ok, {module, context(opts, name, blob_resource, nil, scope, target)}}
     end
   end
@@ -33,7 +33,9 @@ defmodule AshStorage.Pipeline.Service do
   @spec for_blob(struct(), Scope.t(), Target.t() | nil) ::
           {:ok, {module(), Context.t()}} | {:error, term()}
   def for_blob(%blob_resource{} = blob, %Scope{} = scope, target \\ nil) do
-    with {:ok, {module, opts}} <- definition(blob_resource, blob.service_name) do
+    tenant = fn -> scope.tenant || Services.blob_tenant(blob_resource, blob) end
+
+    with {:ok, {module, opts}} <- definition(blob_resource, blob.service_name, tenant) do
       name = declared_name(blob_resource, blob.service_name)
       {:ok, {module, context(opts, name, blob_resource, blob, scope, target)}}
     end
@@ -43,13 +45,10 @@ defmodule AshStorage.Pipeline.Service do
   @spec stored_name(Services.name()) :: String.t()
   def stored_name(name) when is_atom(name), do: Atom.to_string(name)
 
-  # The definition of a name. The `:mirrors` option of a definition is
-  # expanded into a Mirror.
-  defp definition(blob_resource, name) do
-    with {:ok, definition} <- Services.fetch(blob_resource, name) do
-      {:ok, AshStorage.Service.Mirror.expand_sugar(definition)}
-    end
-  end
+  # The definition of a name, for the tenant `tenant_fun` gives when the
+  # definition takes options from it
+  defp definition(blob_resource, name, tenant_fun),
+    do: Services.resolve(blob_resource, name, tenant_fun)
 
   # The declared atom of a name that `Services.fetch/3` has found
   defp declared_name(_blob_resource, name) when is_atom(name), do: name

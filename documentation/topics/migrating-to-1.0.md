@@ -2134,8 +2134,8 @@ end
 
 Hosts that gave the same tuple can share one name. Give two places in one
 bucket two names only if they never hold the same key: the uniqueness of
-`[:service_name, :key]` holds per name, not per bucket. A `:mirrors` option
-in a definition still expands into `AshStorage.Service.Mirror`. A host with
+`[:service_name, :key]` holds per name, not per bucket. A Mirror names its
+children, see "Mirror names its children" below. A host with
 no service anywhere still fails at its first upload with
 `{:error, :no_service_configured}`.
 
@@ -2372,6 +2372,66 @@ A custom service drops `service_opts_fields/0`. To move files to
 another place, declare a new name for it and point the hosts there; blobs
 already stored keep the name of the place that holds their files. Changing
 the definition of a name changes where all of its blobs are looked for.
+
+## Mirror names its children
+
+What changed: `AshStorage.Service.Mirror` takes the names of registered
+services, `primary:` and `mirrors:`, instead of `services:` with a list of
+`{module, options}` tuples, and the `:mirrors` option on another service's
+options is removed. Each child is resolved by its name on every call, so a
+child defined in the configuration is the one the configuration gives, and
+a child with `:tenant_opts` gets the same tenant as the Mirror. A child that
+is not declared, the Mirror itself, another Mirror, or a child named twice
+is reported when the resource compiles, or by
+`AshStorage.Services.validate!/1` for a Mirror in the configuration. A child
+that still resolves to a Mirror when the Mirror is used, through the
+configuration, fails the call with `AshStorage.Error.Invalid` before any
+child is called. `delete/2` now goes to every child and returns the first
+error after trying them all, and Mirror reads `head/2` and
+`stream_download/2` from the first child that has the file.
+
+Who this affects: applications that use `AshStorage.Service.Mirror` or the
+`:mirrors` option.
+
+What to do: declare each child as a service, and name them:
+
+```elixir
+# before
+services do
+  service :durable,
+          {AshStorage.Service.Mirror,
+           services: [
+             {AshStorage.Service.S3, bucket: "primary"},
+             {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
+           ]}
+
+  service :photos,
+          {AshStorage.Service.S3,
+           bucket: "photos", mirrors: [{AshStorage.Service.Disk, root: "priv/photos"}]}
+end
+```
+
+```elixir
+# after
+services do
+  service :primary, {AshStorage.Service.S3, bucket: "primary"}
+  service :backup, {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
+  service :durable, {AshStorage.Service.Mirror, primary: :primary, mirrors: [:backup]}
+
+  service :photos_s3, {AshStorage.Service.S3, bucket: "photos"}
+  service :photos_disk, {AshStorage.Service.Disk, root: "priv/photos"}
+  service :photos, {AshStorage.Service.Mirror, primary: :photos_s3, mirrors: [:photos_disk]}
+end
+```
+
+Blob rows keep the Mirror's name, so they need no change. A host may name a
+child too, and then writes to that service alone.
+
+A `:mirrors` or `:services` option left on a service that is not a Mirror
+is reported, when the resource compiles for a definition in its `services`
+section and by `AshStorage.Services.validate!/1` for one in the
+configuration, since nothing would copy the files: move the copies to a
+Mirror as above.
 
 ## Custom services
 
