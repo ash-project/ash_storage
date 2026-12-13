@@ -33,6 +33,10 @@ defmodule AshStorage.RegistryTest.Resources do
         blob do
         end
 
+        services do
+          service :test, {AshStorage.Service.Test, []}
+        end
+
         attributes do
           uuid_primary_key :id
         end
@@ -83,7 +87,7 @@ defmodule AshStorage.RegistryTest.Resources do
         end
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(unquote(blob))
           attachment_resource(unquote(attachment))
           has_one_attached(:file)

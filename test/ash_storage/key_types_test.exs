@@ -39,7 +39,7 @@ defmodule AshStorage.KeyTypesTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.KeyTypesTest.StringBlob.Storage.Blob)
       attachment_resource(AshStorage.KeyTypesTest.StringBlob.Storage.Attachment)
 
@@ -77,7 +77,7 @@ defmodule AshStorage.KeyTypesTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.KeyTypesTest.IntegerBlob.Storage.Blob)
       attachment_resource(AshStorage.KeyTypesTest.IntegerBlob.Storage.Attachment)
 
@@ -127,7 +127,7 @@ defmodule AshStorage.KeyTypesTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.KeyTypesTest.Poly.Attachment)
 
@@ -160,7 +160,7 @@ defmodule AshStorage.KeyTypesTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.KeyTypesTest.Poly.Attachment)
 
@@ -227,7 +227,7 @@ defmodule AshStorage.KeyTypesTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.KeyTypesTest.GuardedAttachment)
 
@@ -493,7 +493,7 @@ defmodule AshStorage.KeyTypesTest do
             extensions: [AshStorage]
 
           storage do
-            service({AshStorage.Service.Test, []})
+            service(:test)
             blob_resource(AshStorage.Test.Blob)
             attachment_resource(AshStorage.KeyTypesTest.Poly.Attachment)
             has_one_attached(:doc)
@@ -524,7 +524,7 @@ defmodule AshStorage.KeyTypesTest do
             extensions: [AshStorage]
 
           storage do
-            service({AshStorage.Service.Test, []})
+            service(:test)
             blob_resource(AshStorage.Test.Blob)
             attachment_resource(AshStorage.KeyTypesTest.IntegerKeyed.Attachment)
             has_one_attached(:cover_image)
@@ -554,7 +554,7 @@ defmodule AshStorage.KeyTypesTest do
             extensions: [AshStorage]
 
           storage do
-            service({AshStorage.Service.Test, []})
+            service(:test)
             blob_resource(AshStorage.Test.Blob)
             attachment_resource(AshStorage.KeyTypesTest.SlugKeyed.Attachment)
             has_one_attached(:cover_image)

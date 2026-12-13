@@ -79,6 +79,10 @@ defmodule AshStorage.AuthorizationTest do
     blob do
     end
 
+    services do
+      service :test, {AshStorage.Service.Test, []}
+    end
+
     changes do
       change AshStorage.AuthorizationTest.RecordMarker, on: [:create]
       change AshStorage.AuthorizationTest.ReadProbe, on: [:create]
@@ -144,7 +148,7 @@ defmodule AshStorage.AuthorizationTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.AuthorizationTest.GuardedBlob)
       attachment_resource(AshStorage.AuthorizationTest.GuardedAttachment)
 
@@ -187,6 +191,10 @@ defmodule AshStorage.AuthorizationTest do
     end
 
     blob do
+    end
+
+    services do
+      service :test, {AshStorage.Service.Test, []}
     end
 
     policies do
@@ -243,7 +251,7 @@ defmodule AshStorage.AuthorizationTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.AuthorizationTest.FieldBlob)
       attachment_resource(AshStorage.AuthorizationTest.FieldAttachment)
 
@@ -306,7 +314,7 @@ defmodule AshStorage.AuthorizationTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AuthorizationTest.OwnedAttachment)
 
@@ -348,6 +356,10 @@ defmodule AshStorage.AuthorizationTest do
       blob do
       end
 
+      services do
+        service :test, {AshStorage.Service.Test, []}
+      end
+
       oban do
         triggers do
           trigger :purge_blob do
@@ -379,7 +391,7 @@ defmodule AshStorage.AuthorizationTest do
         Ash.Seed.seed!(PurgePolicyBlob, %{
           key: "k",
           filename: "f",
-          service_name: AshStorage.Service.Test
+          service_name: "test"
         })
 
       refute Ash.can?({blob, action}, %{role: :user})

@@ -65,9 +65,9 @@ defmodule AshStorage.Pipeline do
   @spec store(Source.t(), Target.t(), Scope.t(), Ash.Changeset.t() | nil) ::
           {:ok, struct(), :stored} | {:error, term()} | {:error, term(), struct()}
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
-    with {:ok, {service_mod, ctx}} <- Target.service_context(target, scope),
+    with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
          {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
-         :ok <- check_key_free(target, service_mod, key, scope),
+         :ok <- check_key_free(target, key, scope),
          # The row comes first, so that an object in the service always has
          # one and a key the insert refuses has uploaded nothing
          {:ok, blob} <-
@@ -79,8 +79,7 @@ defmodule AshStorage.Pipeline do
                content_type: source.content_type,
                byte_size: source.byte_size,
                checksum: source.checksum,
-               service_name: service_mod,
-               service_opts: Target.persistable_service_opts(service_mod, ctx.service_opts),
+               service_name: AshStorage.Pipeline.Service.stored_name(target.service),
                metadata: source.metadata
              },
              :pending,
@@ -100,7 +99,7 @@ defmodule AshStorage.Pipeline do
 
     case normalize_upload(service_mod.upload(blob.key, source.data, ctx)) do
       {:ok, extra_attrs} ->
-        case Rows.store_blob(blob, extra_attrs, Scope.to_opts(scope)) do
+        case Rows.store_blob(blob, extra_attrs, service_mod, Scope.to_opts(scope)) do
           {:ok, blob} -> {:ok, blob, :stored}
           {:error, reason} -> {:error, reason, blob}
         end
@@ -116,13 +115,15 @@ defmodule AshStorage.Pipeline do
   # with the identity's error instead of `:taken`. So it is looked up first.
   # Generated keys are random and skip the query. The read sees every row in
   # the scope's tenant, whatever the caller may read.
-  defp check_key_free(%Target{attachment: %{path: path}}, _service_mod, _key, _scope)
+  defp check_key_free(%Target{attachment: %{path: path}}, _key, _scope)
        when path in [nil, ""],
        do: :ok
 
-  defp check_key_free(target, service_mod, key, scope) do
+  defp check_key_free(target, key, scope) do
+    service_name = AshStorage.Pipeline.Service.stored_name(target.service)
+
     target.blob_resource
-    |> Ash.Query.filter(service_name == ^service_mod and key == ^key)
+    |> Ash.Query.filter(service_name == ^service_name and key == ^key)
     |> Ash.Query.limit(1)
     |> Ash.read(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
     |> case do
@@ -218,18 +219,8 @@ defmodule AshStorage.Pipeline do
   # with the move from `:pending` to `:stored`. A blob that is `:stored`
   # already, adopted by a second record, is not written to.
   defp confirm(blob, target, scope) do
-    service_mod = blob.service_name
-
-    checked =
-      if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
-        with {:ok, info} <- service_mod.head(blob.key, Target.blob_context(blob, scope, target)) do
-          compare_checksum(blob, service_md5(info))
-        end
-      else
-        {:ok, %{}}
-      end
-
-    with {:ok, changes} <- checked do
+    with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_blob(blob, scope, target),
+         {:ok, changes} <- check_upload(blob, service_mod, ctx) do
       changes = if blob.state == :stored, do: changes, else: Map.put(changes, :state, :stored)
 
       if changes == %{},
@@ -238,23 +229,34 @@ defmodule AshStorage.Pipeline do
     end
   end
 
+  defp check_upload(blob, service_mod, ctx) do
+    if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :head, 2) do
+      with {:ok, info} <- service_mod.head(blob.key, ctx) do
+        compare_checksum(blob, service_md5(info), ctx)
+      end
+    else
+      {:ok, %{}}
+    end
+  end
+
   # The service reports an MD5. A declared MD5 must match it; a declared
   # SHA-256 cannot be compared with it, so it is unverifiable; none is filled
   # in from the service.
-  defp compare_checksum(blob, service_md5) do
+  defp compare_checksum(blob, service_md5, ctx) do
     case AshStorage.Checksum.parse(blob.checksum) do
       {:ok, nil} when is_nil(service_md5) -> {:ok, %{}}
       {:ok, nil} -> {:ok, %{checksum: AshStorage.Checksum.tag(:md5, service_md5)}}
       {:ok, {:md5, ^service_md5}} -> {:ok, %{}}
       {:ok, {:md5, _}} when is_nil(service_md5) -> {:error, :checksum_unverifiable}
-      {:ok, {:md5, declared}} -> {:error, mismatch(blob, declared, service_md5)}
+      {:ok, {:md5, declared}} -> {:error, mismatch(blob, declared, service_md5, ctx)}
       {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
       {:error, _} = error -> error
     end
   end
 
-  defp mismatch(blob, declared, service_md5) do
+  defp mismatch(blob, declared, service_md5, ctx) do
     %AshStorage.Error.ChecksumMismatch{
+      service: ctx.service,
       operation: :head,
       key: blob.key,
       algorithm: :md5,

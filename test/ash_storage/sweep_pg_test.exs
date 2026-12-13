@@ -66,7 +66,7 @@ defmodule AshStorage.SweepPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.SweepPgTest.Tenanted.Blob)
       attachment_resource(AshStorage.SweepPgTest.Tenanted.Attachment)
 
@@ -103,7 +103,7 @@ defmodule AshStorage.SweepPgTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(Module.concat(storage, Blob))
         attachment_resource(Module.concat(storage, Attachment))
 
@@ -146,7 +146,7 @@ defmodule AshStorage.SweepPgTest do
         %{
           key: key,
           filename: "x.txt",
-          service_name: Store,
+          service_name: "test",
           state: :stored,
           inserted_at: past,
           updated_at: past

@@ -20,7 +20,7 @@ defmodule AshStorage.AnalyzerNamesTest do
       extensions: [AshStorage]
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AnalyzerNamesTest.Storage.Attachment)
 
@@ -110,7 +110,7 @@ defmodule AshStorage.AnalyzerNamesTest do
           extensions: [AshStorage]
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(AshStorage.Test.Blob)
           attachment_resource(AshStorage.AnalyzerNamesTest.Storage.Attachment)
 

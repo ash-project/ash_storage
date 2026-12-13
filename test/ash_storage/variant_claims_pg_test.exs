@@ -125,7 +125,7 @@ defmodule AshStorage.VariantClaimsPgTest do
       assert {claimed.variant_status, claimed.state} == {:processing, :pending}
       assert %{"variant" => %{"claim" => token}} = claimed.ash_storage
       assert is_binary(token) and byte_size(token) > 16
-      assert claimed.service_name == AshStorage.Test.RefusingUploadService
+      assert claimed.service_name == "refusing"
       refute Store.exists?(claimed.key)
 
       # not served while it is generated

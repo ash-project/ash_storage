@@ -17,7 +17,11 @@ defmodule AshStorage.PurgePgTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       data_layer: :postgres,
-      blob: AshStorage.Test.PgBlob,
+      services: [
+        disk:
+          {AshStorage.Service.Disk,
+           root: Path.join(System.tmp_dir!(), "ash_storage_service_opts_test"), base_url: "/files"}
+      ],
       host: AshStorage.PurgePgTest.DiskPost
   end
 
@@ -34,12 +38,8 @@ defmodule AshStorage.PurgePgTest do
     end
 
     storage do
-      service(
-        {AshStorage.Service.Disk,
-         root: Path.join(System.tmp_dir!(), "ash_storage_service_opts_test"), base_url: "/files"}
-      )
-
-      blob_resource(AshStorage.Test.PgBlob)
+      service(:disk)
+      blob_resource(AshStorage.PurgePgTest.DiskStorage.Blob)
       attachment_resource(AshStorage.PurgePgTest.DiskStorage.Attachment)
       has_one_attached(:cover_image)
     end
@@ -56,28 +56,29 @@ defmodule AshStorage.PurgePgTest do
 
   @disk_root Path.join(System.tmp_dir!(), "ash_storage_service_opts_test")
 
-  describe "service_opts persistence" do
+  describe "the service a row names" do
     setup do
       on_exit(fn -> File.rm_rf!(@disk_root) end)
     end
 
-    test "attach persists the service's root on the blob" do
+    test "attach stores the name of the host's service on the blob" do
       post = Ash.create!(DiskPost, %{title: "disk"})
 
       {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
 
-      assert Ash.get!(PgBlob, blob.id).service_opts == %{"root" => @disk_root}
+      assert Ash.get!(PgBlob, blob.id).service_name == "disk"
     end
 
-    test "parsed_service_opts gives the stored root back" do
+    test "a purge deletes the file through the service of that name" do
       post = Ash.create!(DiskPost, %{title: "disk"})
 
       {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(post, :cover_image, "image data", filename: "photo.jpg")
 
-      blob = Ash.load!(Ash.get!(PgBlob, blob.id), :parsed_service_opts)
-      assert blob.parsed_service_opts == [root: @disk_root]
+      assert File.exists?(Path.join(@disk_root, blob.key))
+      assert {:ok, _} = AshStorage.Operations.purge(post, :cover_image)
+      refute File.exists?(Path.join(@disk_root, blob.key))
     end
   end
 
@@ -146,7 +147,7 @@ defmodule AshStorage.PurgePgTest do
 
       AshStorage.Operations.detach(post, :cover_image)
 
-      blob = Ash.Seed.update!(blob, %{service_name: AshStorage.Test.FailingDeleteService})
+      blob = Ash.Seed.update!(blob, %{service_name: "failing_delete"})
 
       assert {:error, error} = Ash.destroy(blob, action: :purge_blob)
       assert Exception.message(error) =~ "the storage service is unavailable: status 503"

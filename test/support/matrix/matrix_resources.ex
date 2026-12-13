@@ -7,8 +7,9 @@ defmodule AshStorage.Test.MatrixResources do
   # Options:
   #
   #   * `:storage` - `{blob, attachment}` to use instead of defining them
-  #   * `:service` - the host's service (default the test service, which
-  #     refuses to upload the content "REFUSE")
+  #   * `:service` - the name of the host's service (default `:refusing`, the
+  #     test service that refuses to upload the content "REFUSE")
+  #   * `:services` - passed to `AshStorage.Test.StorageResources`
   #   * `:domain` - default `AshStorage.Test.Domain`
   #   * `:multitenancy` - `nil`, `:context`, or `:attribute` (on `:org_id`, on
   #     all three resources)
@@ -29,7 +30,8 @@ defmodule AshStorage.Test.MatrixResources do
     multitenancy = Keyword.get(opts, :multitenancy)
     policies = Keyword.get(opts, :policies)
     primary_read = Keyword.get(opts, :primary_read)
-    service = Keyword.get(opts, :service, quote(do: {AshStorage.Test.RefusingUploadService, []}))
+    service = Keyword.get(opts, :service, :refusing)
+    services = Keyword.get(opts, :services, [])
 
     {blob, attachment, storage} =
       case Keyword.fetch(opts, :storage) do
@@ -49,7 +51,8 @@ defmodule AshStorage.Test.MatrixResources do
                policies: unquote(policies),
                host: unquote(post),
                attachments: unquote(@attachments),
-               primary_read: unquote(primary_read)
+               primary_read: unquote(primary_read),
+               services: unquote(services)
            end}
       end
 

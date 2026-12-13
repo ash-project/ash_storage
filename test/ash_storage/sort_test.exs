@@ -38,7 +38,7 @@ defmodule AshStorage.SortTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
@@ -67,7 +67,7 @@ defmodule AshStorage.SortTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
@@ -98,7 +98,7 @@ defmodule AshStorage.SortTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 

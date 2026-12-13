@@ -37,7 +37,7 @@ defmodule AshStorage.SweepTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(AshStorage.SweepTest.Main.Blob)
         attachment_resource(Module.concat(storage, Attachment))
 
@@ -97,7 +97,7 @@ defmodule AshStorage.SweepTest do
 
     Ash.Seed.seed!(
       @blob,
-      Map.merge(%{key: key, filename: "x.txt", service_name: Store, state: :stored}, attrs)
+      Map.merge(%{key: key, filename: "x.txt", service_name: "test", state: :stored}, attrs)
     )
   end
 
@@ -248,7 +248,7 @@ defmodule AshStorage.SweepTest do
   end
 
   test "a file that cannot be deleted is an error, and its blob stays marked" do
-    blob = aged!(seeded!(%{service_name: AshStorage.Test.FailingDeleteService}))
+    blob = aged!(seeded!(%{service_name: "failing_delete"}))
 
     log =
       capture_log(fn ->

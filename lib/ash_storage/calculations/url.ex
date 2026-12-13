@@ -2,6 +2,8 @@ defmodule AshStorage.Calculations.Url do
   @moduledoc false
   use Ash.Resource.Calculation
 
+  alias AshStorage.Calculations.BlobUrl
+
   @impl true
   def strict_loads?, do: false
 
@@ -23,35 +25,21 @@ defmodule AshStorage.Calculations.Url do
     parent_resources = opts[:parent_resources]
     hosts = opts[:hosts] || %{}
 
-    {:ok,
-     Enum.map(records, fn attachment ->
-       # a blob the reader may not read gives `nil`
-       with %{blob: %{}} <- attachment,
-            {:ok, resource} <- resolve_parent_resource(attachment, parent_resources, hosts),
-            {:ok, attachment_def} <- attachment_def(resource, attachment.name),
-            {:ok, {service_mod, service_opts}} <-
-              AshStorage.Info.service_for_attachment(resource, attachment_def) do
-         ctx =
-           AshStorage.Service.Context.new(service_opts,
-             resource: resource,
-             attachment: attachment_def,
-             actor: Map.get(context, :actor),
-             tenant: Map.get(context, :tenant)
-           )
+    scope = AshStorage.Pipeline.Scope.from_calculation(context)
 
-         blob = attachment.blob
-
-         url_ctx =
-           AshStorage.Service.Context.put_blob_metadata(ctx,
-             content_type: blob.content_type,
-             filename: blob.filename
-           )
-
-         service_mod.url(blob.key, url_ctx)
-       else
-         _ -> nil
-       end
-     end)}
+    BlobUrl.values(fn ->
+      Enum.map(records, fn attachment ->
+        # a blob the reader may not read gives `nil`
+        with %{blob: %{}} <- attachment,
+             {:ok, resource} <- resolve_parent_resource(attachment, parent_resources, hosts),
+             {:ok, attachment_def} <- attachment_def(resource, attachment.name),
+             {:ok, target} <- AshStorage.Pipeline.resolve(resource, attachment_def.name) do
+          BlobUrl.url!(attachment.blob, scope, target)
+        else
+          _ -> nil
+        end
+      end)
+    end)
   end
 
   # The host's attachment of that name, found without making an atom of a

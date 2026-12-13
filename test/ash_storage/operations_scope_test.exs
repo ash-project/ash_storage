@@ -12,7 +12,8 @@ defmodule AshStorage.OperationsScopeTest do
     use AshStorage.Test.MatrixResources,
       domain: AshStorage.Test.OpenDomain,
       multitenancy: :context,
-      service: {AshStorage.Test.ContextCapturingService, []}
+      service: :capturing,
+      services: [capturing: {AshStorage.Test.ContextCapturingService, []}]
   end
 
   alias __MODULE__.Resources.{Blob, Post}

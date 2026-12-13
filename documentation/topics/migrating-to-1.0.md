@@ -406,41 +406,19 @@ action destroys blob rows and deletes files.
   in the store. On data layers without transactions each file is deleted
   before its row for the same reason.
 - A fixed key stays taken until its blob is purged.
-- A purge that starts from the blob row, the trigger's job or
-  `purge_marked/2`, has only the service options stored on the row:
-  `AshStorage.Service.Mirror` (#78) and credentials passed as values are not
-  there. With the trigger this now covers `purge_<name>` and replacements
-  too, which used to delete with the host's options. A purge that the host's
-  action runs itself, without the trigger, still has them.
+- Every purge deletes through the service its blob's row names, as that
+  name is defined when the purge runs; see "A blob's row names its service".
 
 Who this affects: code that expects the file to be gone when `purge_<name>`
 or a replacement returns, with the trigger or inside its own transaction;
-applications without the trigger that purge inside their own transactions;
-applications that store files through `Service.Mirror` or pass credentials as
-values and have the trigger; applications without the trigger that purge
-`Service.Mirror` blobs inside their own transactions.
+applications without the trigger that purge inside a transaction they open.
 
-What to do: with the trigger, nothing, if every option your service's
-`delete/2` needs is stored on the blob row. Without it, call
+What to do: with the trigger, nothing. Without it, call
 `AshStorage.Operations.purge_marked/2` from a scheduled job if you purge or
-replace attachments, or destroy records, inside your own transactions.
-
-- `AshStorage.Service.Mirror` stores none of its `:services`, however they
-  are configured
-  ([ash_storage#78](https://github.com/ash-project/ash_storage/issues/78)).
-  Leave the `:purge_blob` trigger off and do not purge inside your own
-  transactions; or configure a module of yours as the service that calls
-  `Mirror` with the `:services` from your configuration on every call, as
-  the `AshStorage.Service.S3` docs show for credentials.
-- S3 and Azure: pass `:access_key_id_env` and `:secret_access_key_env`, or
-  `:account_key_env` or `:sas_token_env`, instead of the values. The names
-  are stored, and the job reads the variables.
-- A service of your own: list every option `delete/2` needs in
-  `service_opts_fields/0`, or read it when the service is called. A
-  `delete/2` that does not fail without an option deletes in the wrong place
-  and reports success. `delete/2` must return `:ok` for a key that holds no
-  file, as the bundled services do: the library deletes the key of an upload
-  that failed part way, and purges variant rows that were never generated.
+replace attachments, or destroy records, inside a transaction you open. A
+custom service: `delete/2` must return `:ok` for a key that holds no
+file, as the bundled services do: the library deletes the key of an upload
+that failed part way, and purges variant rows that were never generated.
 
 ## File arguments run the whole attachment declaration
 
@@ -1584,7 +1562,7 @@ accept list could change them. Now:
 
 | Resource | Public, writable | Public, not writable | Private, not writable |
 |---|---|---|---|
-| Blob | `filename`, `metadata` | `content_type`, `byte_size`, `analysis` | `key`, `checksum`, `service_name`, `service_opts`, `ash_storage`, `state`, `pending_analyzers`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `variant_status`, `inserted_at`, `updated_at` |
+| Blob | `filename`, `metadata` | `content_type`, `byte_size`, `analysis` | `key`, `checksum`, `service_name`, `ash_storage`, `state`, `pending_analyzers`, `variant_of_blob_id`, `variant_name`, `variant_digest`, `variant_status`, `inserted_at`, `updated_at` |
 | Attachment | | `name` | `record_type`, `record_id`, `blob_id`, the `belongs_to_resource` foreign keys, `inserted_at` |
 
 Relationships stay public. The generated actions accept no input; the library
@@ -2110,6 +2088,291 @@ signed blob id with `AshStorage.Token.verify/3`, the blob resource's
 in the `b` claim. Read `:fields` as a map. A service of your own can return
 `:expires_at`, a `DateTime`, for the struct to carry.
 
+## Services are declared on the blob resource and named on the host
+
+What changed: a host no longer defines its storage service. The blob
+resource declares its services, each with a name, in a new `services`
+section, and a host's `service`, and an attachment's `service:`, is one of
+those names. `AshStorage.Info.service_for_attachment/2` returns
+`{:ok, name}` instead of `{:ok, {module, options}}`. A name the blob
+resource does not declare is reported when the host compiles, with the names
+it does declare, and a `{module, options}` tuple given to a host no longer
+compiles.
+
+Who this affects: every host resource.
+
+What to do: move each service tuple to the blob resource under a name, and
+name it on the host:
+
+```elixir
+# before: the host
+storage do
+  service {AshStorage.Service.S3, bucket: "uploads", region: "eu-west-1"}
+  blob_resource MyApp.Storage.Blob
+  attachment_resource MyApp.Storage.Attachment
+
+  has_one_attached :avatar, service: {AshStorage.Service.Disk, root: "priv/avatars"}
+end
+```
+
+```elixir
+# after: the blob resource
+services do
+  service :primary, {AshStorage.Service.S3, bucket: "uploads", region: "eu-west-1"}
+  service :avatars, {AshStorage.Service.Disk, root: "priv/avatars"}
+end
+
+# after: the host
+storage do
+  service :primary
+  blob_resource MyApp.Storage.Blob
+  attachment_resource MyApp.Storage.Attachment
+
+  has_one_attached :avatar, service: :avatars
+end
+```
+
+Hosts that gave the same tuple can share one name. Give two places in one
+bucket two names only if they never hold the same key: the uniqueness of
+`[:service_name, :key]` holds per name, not per bucket. A `:mirrors` option
+in a definition still expands into `AshStorage.Service.Mirror`. A host with
+no service anywhere still fails at its first upload with
+`{:error, :no_service_configured}`.
+
+## The `service` override in a host's configuration is removed
+
+What changed: `config :my_app, MyApp.Post, storage: [service: ...]`, and its
+per-attachment form `storage: [has_one_attached: [avatar: [service: ...]]]`,
+are no longer read. Services are defined in the blob resource's
+configuration instead, by name. A definition there replaces the one in the
+DSL, and it is read each time the service is used, so `config/runtime.exs`
+works. A name may be declared without a definition when the blob resource
+has an `otp_app`; `AshStorage.Services.validate!/1` reports a name that is
+defined nowhere.
+
+Who this affects: applications that set the service of a host in their
+configuration, such as `AshStorage.Service.Test` in `config/test.exs`.
+
+What to do: put `otp_app` on the blob resource and define the names there:
+
+```elixir
+# before
+config :my_app, MyApp.Post,
+  storage: [service: {AshStorage.Service.Test, []}]
+
+config :my_app, MyApp.Post,
+  storage: [has_one_attached: [avatar: [service: {AshStorage.Service.Test, []}]]]
+```
+
+```elixir
+# after
+config :my_app, MyApp.Storage.Blob,
+  services: [
+    primary: {AshStorage.Service.Test, []},
+    avatars: {AshStorage.Service.Test, []}
+  ]
+```
+
+A definition in configuration is for every host that names it. Where hosts
+on one blob resource needed different services in one environment, give
+them different names. `otp_app` on a host is no longer needed for its
+service.
+
+## A blob's row names its service
+
+What changed: a blob's `service_name` holds the name of its service, as the
+blob resource declares it, as text (`"primary"`), instead of the module
+(`AshStorage.Service.S3`). Every operation on an existing blob, its URL, a
+download, analysis, a variant, the confirmation of a direct upload and a
+purge, uses the service of that name as it is defined then, not the service
+the host names now and not options stored on the row. The `service_opts`
+attribute and the `parsed_service_opts` calculation are removed. A variant
+is uploaded through its source blob's service, and its row names that
+service. A row whose name the blob resource
+does not declare fails each operation with `AshStorage.Error.UnknownService`;
+no atom is made from the text on a row. The `service_opts_fields/0` callback
+of `AshStorage.Service` is removed.
+
+Who this affects: every application with blobs stored by an earlier
+version, and custom services that implement `service_opts_fields/0`.
+
+What to do: give every row the name of the service that holds its file, in
+the migration that removes `service_opts`.
+
+**This upgrade cannot be rolled out one node at a time.** The old version
+reads a module from `service_name` and selects `service_opts`; the new
+version reads a registered name and has no `service_opts`. Whichever runs
+against rows of the other shape fails: the old version cannot load a blob
+at all once the column is gone, and the new version answers every operation
+on a row that still holds a module with `AshStorage.Error.UnknownService`.
+Stop the old version, run the migration, start the new one.
+
+What survives the upgrade untouched: jobs that are already enqueued (they
+carry the blob's key, nothing about its service), signed blob ids and signed
+URLs, and direct uploads that were prepared and not yet attached (their
+pending rows are updated like the others).
+
+**1. Find what your rows use.** Each blob holds the module that stored it
+and some of that module's options (`storage_blobs` stands for your blob
+table):
+
+```sql
+SELECT service_name, service_opts, count(*) AS blobs
+FROM storage_blobs
+GROUP BY service_name, service_opts
+ORDER BY blobs DESC;
+```
+
+```
+ service_name                     | service_opts                                | blobs
+ Elixir.AshStorage.Service.S3     | {"bucket": "acme", "region": "eu-west-1"}   | 48211
+ Elixir.AshStorage.Service.S3     | {"bucket": "acme-archive", "region": "…"}   |  1200
+ Elixir.AshStorage.Service.Disk   | {"root": "priv/storage"}                    |    37
+ Elixir.AshStorage.Service.Mirror | {}                                          |     5
+```
+
+Variants are rows of the same table and are counted with their sources.
+
+Rows of `AshStorage.Service.Mirror` hold `{}`, and so do rows of a custom
+service that kept no options. When one such line stands for more than one
+place, two Mirrors or two places behind one module, the attachment that
+holds a blob tells them apart, by the record type of its host and its name
+(`storage_attachments` stands for your attachment table; a variant is
+counted with its source):
+
+```sql
+SELECT b.service_name, a.record_type, a.name AS attachment, count(*) AS blobs
+FROM storage_blobs b
+JOIN storage_attachments a ON a.blob_id = coalesce(b.variant_of_blob_id, b.id)
+WHERE b.service_opts = '{}'::jsonb
+GROUP BY b.service_name, a.record_type, a.name
+ORDER BY blobs DESC;
+```
+
+An attachment resource with a `belongs_to_resource` for its hosts has a
+foreign key per host instead of `record_type`: group by which of them is
+set. A blob that no attachment holds, such as a direct upload that was
+never attached or a stored file whose attach failed, is not listed there;
+see step 4 for its rows.
+
+**2. Give every line a name.** Each line is one place files were written
+to, and needs one entry in the blob resource's `services` that reaches that
+place: the same bucket and prefix, the same root. A place that no attachment
+writes to any more still needs its entry for as long as its blobs exist.
+Rows of `AshStorage.Service.Mirror` hold nothing about their children; map
+them to the Mirror entry whose primary holds their files. Rows written
+through a module that wraps `AshStorage.Service.S3`, as the static
+credentials recipe of earlier versions did, name that module; map them as
+any other line, to an `AshStorage.Service.S3` entry with the same bucket.
+
+**3. Generate the migration.** With the services declared and the hosts
+naming them, `mix ash.codegen name_services` generates a migration that
+removes `service_opts`. It does not touch `service_name`: the column is text
+already.
+
+**4. Put the updates before the removal.** In the generated `up`, above the
+`alter table`:
+
+```elixir
+execute("""
+UPDATE storage_blobs SET service_name = 'primary'
+WHERE service_name = 'Elixir.AshStorage.Service.S3'
+  AND service_opts = '{"bucket": "acme", "region": "eu-west-1"}'::jsonb
+""")
+
+execute("""
+UPDATE storage_blobs SET service_name = 'local'
+WHERE service_name = 'Elixir.AshStorage.Service.Disk'
+""")
+
+# a line that the second query splits, by attachment
+execute("""
+UPDATE storage_blobs SET service_name = 'mirrored_documents'
+WHERE service_name = 'Elixir.AshStorage.Service.Mirror'
+  AND coalesce(variant_of_blob_id, id) IN
+    (SELECT blob_id FROM storage_attachments
+     WHERE record_type = 'post' AND name = 'documents')
+""")
+
+# the rows of that line that no attachment holds
+execute("""
+UPDATE storage_blobs SET service_name = 'mirrored_documents'
+WHERE service_name = 'Elixir.AshStorage.Service.Mirror'
+  AND coalesce(variant_of_blob_id, id) NOT IN
+    (SELECT blob_id FROM storage_attachments)
+""")
+
+# one UPDATE for each line of step 1, then:
+execute("""
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM storage_blobs WHERE service_name LIKE 'Elixir.%') THEN
+    RAISE EXCEPTION 'some blobs still name a module instead of a registered service';
+  END IF;
+END
+$$;
+""")
+
+alter table(:storage_blobs) do
+  remove :service_opts
+end
+```
+
+A line that the second query of step 1 splits gets one `UPDATE` for each
+attachment, as the Mirror line above. Copy `service_opts` from the query's
+output, or match on part of it with `service_opts @> '{"bucket": "acme"}'`.
+
+The `UPDATE`s by attachment do not reach a blob that no attachment holds,
+nor its variant rows, and the guard then refuses the migration. Nothing on
+such a row tells which place holds its file. Give them the name of any
+service the line stands for, as the last `UPDATE` above does: the sweep
+removes an unattached blob after the grace period, and a file under
+another of the places stays there. Or delete those rows before the
+migration, and their files with them if you know where they are.
+
+If two lines held different files under one key, they cannot share a
+name: the unique index on `service_name` and `key` refuses the second
+`UPDATE`. The generated `down` adds the column
+back empty; it cannot restore what the rows held, so keep a backup until the
+new version has run.
+
+The guard finds rows that still name a module, not a name that was
+misspelt. Before you start the new version, list the names the rows hold
+and compare them with the blob resource's `services`; a name it does not
+declare fails each operation on its rows with
+`AshStorage.Error.UnknownService`:
+
+```sql
+SELECT DISTINCT service_name FROM storage_blobs ORDER BY service_name;
+```
+
+**5. Check at boot.** Call `AshStorage.Services.validate!(MyApp.Storage.Blob)`
+when the application starts. It fails if a declared name has no definition.
+
+**Without SQL.** On Mnesia the rows hold the same text, and the new version
+reads them. Rewrite them once after the upgrade:
+
+```elixir
+names = %{"Elixir.AshStorage.Service.Disk" => "local"}
+
+MyApp.Storage.Blob
+|> Ash.read!(action: :read_blobs, authorize?: false)
+|> Enum.each(fn blob ->
+  if name = names[blob.service_name] do
+    Ash.Seed.update!(blob, %{service_name: name})
+  end
+end)
+```
+
+The new version does not load `service_opts`, so this tells rows apart by
+module only: it does not cover one module that stored files in more than one
+place.
+
+A custom service drops `service_opts_fields/0`. To move files to
+another place, declare a new name for it and point the hosts there; blobs
+already stored keep the name of the place that holds their files. Changing
+the definition of a name changes where all of its blobs are looked for.
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
@@ -2165,8 +2428,8 @@ case AshStorage.Operations.download(blob) do
 end
 ```
 
-In a custom service, return the exception that fits, with the
-callback's name and the key:
+In a custom service, return the exception that fits, with the service's
+name from the context, the callback's name and the key:
 
 ```elixir
 # before
@@ -2185,10 +2448,16 @@ def download(key, ctx) do
       {:ok, data}
 
     {:error, :missing} ->
-      {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
+      {:error, %AshStorage.Error.NotFound{service: ctx.service, operation: :download, key: key}}
 
     {:error, reason} ->
-      {:error, %AshStorage.Error.Unavailable{operation: :download, key: key, reason: reason}}
+      {:error,
+       %AshStorage.Error.Unavailable{
+         service: ctx.service,
+         operation: :download,
+         key: key,
+         reason: reason
+       }}
   end
 end
 ```

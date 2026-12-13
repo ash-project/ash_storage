@@ -145,8 +145,8 @@ defmodule AshStorage.UrlTest do
     @describetag :tmp_dir
 
     defp use_service(service) do
-      Application.put_env(:ash_storage, AshStorage.Test.VariantPost, storage: [service: service])
-      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.VariantPost) end)
+      Application.put_env(:ash_storage, AshStorage.Test.Blob, services: [variant: service])
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
     end
 
     defp variant_post_with_document! do
@@ -237,17 +237,13 @@ defmodule AshStorage.UrlTest do
     end
 
     test "Disk URLs of a has_many attachment carry each blob's filename", %{tmp_dir: tmp_dir} do
-      Application.put_env(:ash_storage, AshStorage.Test.ConfigurablePost,
-        storage: [
-          has_many_attached: [
-            mirrored_documents: [
-              service: {AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"}
-            ]
-          ]
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [
+          mirrored_documents: {AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"}
         ]
       )
 
-      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.ConfigurablePost) end)
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
 
       post =
         AshStorage.Test.ConfigurablePost

@@ -32,7 +32,7 @@ defmodule AshStorage.RecordLockPgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.RecordLockPgTest.Blob)
       attachment_resource(AshStorage.RecordLockPgTest.Attachment)
 

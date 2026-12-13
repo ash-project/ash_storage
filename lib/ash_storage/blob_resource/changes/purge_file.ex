@@ -6,10 +6,10 @@ defmodule AshStorage.BlobResource.Changes.PurgeFile do
   lock on the blob's row and refuses a blob that an attachment row of any of
   the blob resource's attachment resources still references. Otherwise it
   destroys the blob's variants, whose rows reference it, and once the rows
-  are gone it deletes the variants' files and then the blob's file, each with
-  the service options stored on its row. A purge that a host's action runs
-  hands over the host's attachment target in the private context, and its
-  live service options are used under the stored ones.
+  are gone it deletes the variants' files and then the blob's file, each
+  through the service its row names. A purge that a host's action runs hands
+  over the host's attachment target in the private context, which the
+  service's context then carries.
 
   The files are deleted inside the action's transaction, so if a row can't be
   destroyed every file is kept, and if a file can't be deleted the destroy is

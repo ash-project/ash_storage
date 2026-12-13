@@ -473,7 +473,7 @@ defmodule AshStorage.AttachMatrixPgTest do
 
         blob =
           Ash.Seed.update!(blob, %{
-            service_name: AshStorage.Test.FailingDeleteService,
+            service_name: "failing_delete",
             state: :purging
           })
 
@@ -484,7 +484,7 @@ defmodule AshStorage.AttachMatrixPgTest do
         assert Store.exists?(blob.key)
 
         # The retry, once the file can be deleted, removes both
-        Ash.Seed.update!(blob, %{service_name: AshStorage.Service.Test})
+        Ash.Seed.update!(blob, %{service_name: "test"})
         assert %{success: 1} = drain(m.blob, :purge_blob, with_scheduled: true)
         assert {:error, _} = Ash.get(m.blob, blob.id, m.rows)
         refute Store.exists?(blob.key)

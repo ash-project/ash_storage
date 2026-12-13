@@ -70,7 +70,7 @@ defmodule AshStorage.VariantJobPgTest do
 
     storage do
       # the test service, which reports deletes of keys with no file
-      service({AshStorage.Test.RefusingUploadService, []})
+      service(:refusing)
       blob_resource(AshStorage.VariantJobPgTest.Blob)
       attachment_resource(AshStorage.VariantJobPgTest.Attachment)
 
@@ -299,7 +299,7 @@ defmodule AshStorage.VariantJobPgTest do
           %{
             key: AshStorage.generate_key(),
             filename: "#{name}.txt",
-            service_name: Store,
+            service_name: "test",
             variant_of_blob_id: blob.id,
             variant_name: name,
             variant_digest: digest
@@ -352,7 +352,7 @@ defmodule AshStorage.VariantJobPgTest do
         %{
           key: AshStorage.generate_key(),
           filename: "#{name}.txt",
-          service_name: Store,
+          service_name: "test",
           variant_of_blob_id: blob.id,
           variant_name: name,
           variant_digest: digest

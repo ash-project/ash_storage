@@ -1,8 +1,8 @@
 defmodule AshStorage.Test.ServicePost do
   @moduledoc false
   # Defines a host resource over the test domain's shared blob and polymorphic
-  # attachment resources, whose attachments use the `:service` given: a host
-  # per test service.
+  # attachment resources, whose attachments use the `:service` given, a name
+  # `AshStorage.Test.Blob` declares: a host per test service.
 
   defmacro __using__(opts) do
     service = Keyword.fetch!(opts, :service)
@@ -18,7 +18,7 @@ defmodule AshStorage.Test.ServicePost do
       end
 
       storage do
-        service({unquote(service), []})
+        service(unquote(service))
         blob_resource(AshStorage.Test.Blob)
         attachment_resource(AshStorage.Test.PolymorphicAttachment)
 
@@ -64,25 +64,25 @@ end
 
 defmodule AshStorage.Test.NoHeadPost do
   @moduledoc false
-  use AshStorage.Test.ServicePost, service: AshStorage.Test.NoHeadService
+  use AshStorage.Test.ServicePost, service: :no_head
 end
 
 defmodule AshStorage.Test.MultipartEtagPost do
   @moduledoc false
-  use AshStorage.Test.ServicePost, service: AshStorage.Test.MultipartEtagService
+  use AshStorage.Test.ServicePost, service: :multipart_etag
 end
 
 defmodule AshStorage.Test.ActorRequiredPost do
   @moduledoc false
-  use AshStorage.Test.ServicePost, service: AshStorage.Test.ActorRequiredService
+  use AshStorage.Test.ServicePost, service: :actor_required
 end
 
 defmodule AshStorage.Test.ChecksumVerifyingPost do
   @moduledoc false
-  use AshStorage.Test.ServicePost, service: AshStorage.Test.ChecksumVerifyingService
+  use AshStorage.Test.ServicePost, service: :checksum_verifying
 end
 
 defmodule AshStorage.Test.ExtraAttrsPost do
   @moduledoc false
-  use AshStorage.Test.ServicePost, service: AshStorage.Test.ExtraAttrsService
+  use AshStorage.Test.ServicePost, service: :extra_attrs
 end

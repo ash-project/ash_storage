@@ -12,7 +12,9 @@ defmodule AshStorage.IdentitiesTest do
   # ones for another
   defmodule Keyed do
     @moduledoc false
-    use AshStorage.Test.StorageResources, host: AshStorage.IdentitiesTest.KeyedPost
+    use AshStorage.Test.StorageResources,
+      services: [no_head: {AshStorage.Test.NoHeadService, []}],
+      host: AshStorage.IdentitiesTest.KeyedPost
   end
 
   defmodule Polymorphic do
@@ -50,6 +52,7 @@ defmodule AshStorage.IdentitiesTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       multitenancy: :attribute,
+      services: [no_head: {AshStorage.Test.NoHeadService, []}],
       host: AshStorage.IdentitiesTest.TenantPost
   end
 
@@ -84,7 +87,7 @@ defmodule AshStorage.IdentitiesTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(blob)
         attachment_resource(attachment)
 
@@ -101,7 +104,7 @@ defmodule AshStorage.IdentitiesTest do
 
         # the same key on another service
         has_one_attached :fixed_elsewhere do
-          service({AshStorage.Test.NoHeadService, []})
+          service(:no_head)
           path(fn _ctx, _changeset -> "fixed/one" end)
         end
       end
@@ -132,6 +135,10 @@ defmodule AshStorage.IdentitiesTest do
     end
 
     blob do
+    end
+
+    services do
+      service :test, {AshStorage.Service.Test, []}
     end
 
     policies do
@@ -168,7 +175,7 @@ defmodule AshStorage.IdentitiesTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.IdentitiesTest.HiddenBlob)
       attachment_resource(AshStorage.IdentitiesTest.Hidden.Attachment)
 
@@ -204,6 +211,11 @@ defmodule AshStorage.IdentitiesTest do
 
       blob do
         signing_secret "ash-storage-test-signing-secret-0123456789"
+      end
+
+      services do
+        service :test, {AshStorage.Service.Test, []}
+        service :no_head, {AshStorage.Test.NoHeadService, []}
       end
 
       identities do
@@ -243,7 +255,7 @@ defmodule AshStorage.IdentitiesTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(Module.concat([AshStorage.IdentitiesTest, name, Blob]))
         attachment_resource(Module.concat([AshStorage.IdentitiesTest, name, Attachment]))
 
@@ -252,7 +264,7 @@ defmodule AshStorage.IdentitiesTest do
         end
 
         has_one_attached :fixed_elsewhere do
-          service({AshStorage.Test.NoHeadService, []})
+          service(:no_head)
           path(fn _ctx, _changeset -> "fixed/one" end)
         end
       end
@@ -364,7 +376,7 @@ defmodule AshStorage.IdentitiesTest do
 
   describe "a blob's key" do
     test "names one file on a service" do
-      attrs = %{key: "taken/one", filename: "f", service_name: AshStorage.Service.Test}
+      attrs = %{key: "taken/one", filename: "f", service_name: "test"}
 
       assert {:ok, _} = Rows.create_blob(Keyed.Blob, attrs, :stored, [])
 
@@ -373,14 +385,14 @@ defmodule AshStorage.IdentitiesTest do
     end
 
     test "may be used by another service" do
-      attrs = %{key: "taken/two", filename: "f", service_name: AshStorage.Service.Test}
+      attrs = %{key: "taken/two", filename: "f", service_name: "test"}
 
       assert {:ok, _} = Rows.create_blob(Keyed.Blob, attrs, :stored, [])
 
       assert {:ok, _} =
                Rows.create_blob(
                  Keyed.Blob,
-                 %{attrs | service_name: AshStorage.Service.Disk},
+                 %{attrs | service_name: "no_head"},
                  :stored,
                  []
                )
@@ -480,7 +492,7 @@ defmodule AshStorage.IdentitiesTest do
 
   describe "under attribute multitenancy" do
     test "the same key is accepted in two tenants, and refused twice in one" do
-      attrs = %{key: "tenant/one", filename: "f", service_name: AshStorage.Service.Test}
+      attrs = %{key: "tenant/one", filename: "f", service_name: "test"}
       [a, b] = [Ash.UUID.generate(), Ash.UUID.generate()]
 
       assert {:ok, _} = Rows.create_blob(Tenanted.Blob, attrs, :stored, tenant: a)
@@ -569,7 +581,7 @@ defmodule AshStorage.IdentitiesTest do
 
       attrs = %{
         filename: "v",
-        service_name: AshStorage.Service.Test,
+        service_name: "test",
         variant_of_blob_id: source.id,
         variant_name: "upper",
         variant_digest: "d"

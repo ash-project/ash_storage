@@ -161,7 +161,7 @@ defmodule MyApp.Post do
   end
 
   storage do
-    service {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+    service :local
     blob_resource MyApp.StorageBlob
     attachment_resource MyApp.StorageAttachment
 
@@ -276,6 +276,10 @@ defmodule MyApp.StorageBlob do
   end
 
   blob do
+  end
+
+  services do
+    service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
   end
 
   oban do

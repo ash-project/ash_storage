@@ -19,6 +19,10 @@ defmodule AshStorage do
           extensions: [AshStorage]
 
         storage do
+          service :primary
+          blob_resource MyApp.Storage.Blob
+          attachment_resource MyApp.Storage.Attachment
+
           has_one_attached :cover_image do
             analyzer :dimensions, {MyApp.ImageDimensions, format: :png}, analyze: :oban
           end
@@ -27,12 +31,18 @@ defmodule AshStorage do
         end
       end
 
-  ## Configuration
+  ## Services
 
-  The `service` option can be overridden per-environment using application config:
+  A host names its storage service, `service :primary`, and an attachment
+  can name another, `has_one_attached :avatar, service: :local`. The names
+  are declared, and the services defined, on the blob resource; see
+  `AshStorage.Services`. To use another service in an environment, such as
+  `AshStorage.Service.Test` in tests, define the name differently in that
+  environment's configuration:
 
-      config :my_app, MyApp.Post,
-        storage: [service: {AshStorage.Service.Test, []}]
+      # config/test.exs
+      config :my_app, MyApp.Storage.Blob,
+        services: [primary: {AshStorage.Service.Test, []}]
 
   ## Core modules
 
@@ -84,7 +94,7 @@ defmodule AshStorage do
     describe: "Declares a single file attachment on this resource.",
     examples: [
       "has_one_attached :avatar",
-      ~s(has_one_attached :cover_image, service: {AshStorage.Service.Disk, root: "priv/storage"})
+      "has_one_attached :cover_image, service: :local"
     ],
     schema: AttachmentDefinition.has_one_schema(),
     target: AttachmentDefinition,
@@ -117,9 +127,9 @@ defmodule AshStorage do
     describe: "Configure file storage and attachments for this resource.",
     schema: [
       service: [
-        type: {:tuple, [:module, :keyword_list]},
+        type: :atom,
         doc:
-          "The default storage service for all attachments on this resource, as a `{module, opts}` tuple. Can be overridden per-attachment or via application config.",
+          "The name of the storage service for the attachments of this resource, one the blob resource declares in its `services` section. An attachment's `service` overrides it.",
         required: false
       ],
       blob_resource: [
@@ -146,7 +156,8 @@ defmodule AshStorage do
     transformers: [AshStorage.Transformers.SetupStorage],
     verifiers: [
       AshStorage.Verifiers.ValidateAttachChanges,
-      AshStorage.Verifiers.ValidateMultitenancy
+      AshStorage.Verifiers.ValidateMultitenancy,
+      AshStorage.Verifiers.ValidateService
     ]
 
   @doc """

@@ -79,11 +79,11 @@ defmodule AshStorage.VariantTest do
     end
 
     test "the service's upload/3 receives the variant's content_type and filename" do
-      Application.put_env(:ash_storage, AshStorage.Test.VariantPost,
-        storage: [service: {AshStorage.Test.ContextCapturingService, []}]
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [variant: {AshStorage.Test.ContextCapturingService, []}]
       )
 
-      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.VariantPost) end)
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
 
       post = create_post_with_document()
       blob = post.document.blob
@@ -93,6 +93,8 @@ defmodule AshStorage.VariantTest do
       assert ctx != nil
       assert ctx.content_type == "text/plain"
       assert ctx.filename == "eager_uppercase_test.txt"
+      # the call is for the variant's row, not the source's
+      assert ctx.blob.id == eager.id
     end
 
     test "passes opts to transform" do
@@ -359,7 +361,7 @@ defmodule AshStorage.VariantTest do
                 extensions: [AshStorage]
 
               storage do
-                service({AshStorage.Service.Test, []})
+                service(:test)
                 blob_resource(AshStorage.Test.Blob)
                 attachment_resource(AshStorage.Test.Attachment)
 

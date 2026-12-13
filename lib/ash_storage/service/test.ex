@@ -7,10 +7,10 @@ defmodule AshStorage.Service.Test do
 
   ## Usage
 
-  In your test config:
+  In your test config, define the services of your blob resource as it:
 
-      config :my_app, MyApp.MyResource,
-        storage: [service: {AshStorage.Service.Test, []}]
+      config :my_app, MyApp.Storage.Blob,
+        services: [primary: {AshStorage.Service.Test, []}]
 
   In your test helper or setup:
 
@@ -75,8 +75,8 @@ defmodule AshStorage.Service.Test do
 
   @impl true
   def download(key, %AshStorage.Service.Context{} = ctx) do
-    with {:ok, data} <- do_download(key, ctx.service_opts),
-         :ok <- verify_md5(data, ctx.expected_md5, key) do
+    with {:ok, data} <- named(do_download(key, ctx.service_opts), ctx),
+         :ok <- verify_md5(data, ctx, key) do
       {:ok, data}
     end
   end
@@ -108,7 +108,7 @@ defmodule AshStorage.Service.Test do
   # sobelow_skip ["Crypto.WeakHash"]
   @impl true
   def head(key, %AshStorage.Service.Context{} = ctx) do
-    case do_download(key, ctx.service_opts) do
+    case named(do_download(key, ctx.service_opts), ctx) do
       {:ok, data} ->
         {:ok,
          %{
@@ -167,6 +167,9 @@ defmodule AshStorage.Service.Test do
     :ok
   end
 
+  defp named({:error, error}, ctx), do: {:error, %{error | service: ctx.service}}
+  defp named(result, _ctx), do: result
+
   defp do_download(key, opts) do
     table = Keyword.get(opts, :name, @default_table)
     ensure_started!(table)
@@ -196,10 +199,10 @@ defmodule AshStorage.Service.Test do
     end
   end
 
-  defp verify_md5(_data, nil, _key), do: :ok
+  defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
 
   # sobelow_skip ["Crypto.WeakHash"]
-  defp verify_md5(data, expected, key) do
+  defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
     case Base.encode64(:erlang.md5(data)) do
       ^expected ->
         :ok
@@ -207,6 +210,7 @@ defmodule AshStorage.Service.Test do
       actual ->
         {:error,
          %AshStorage.Error.ChecksumMismatch{
+           service: ctx.service,
            operation: :download,
            key: key,
            algorithm: :md5,

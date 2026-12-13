@@ -78,8 +78,8 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       {:content_type, :string, [allow_nil?: true] ++ read_only},
       {:byte_size, :integer, [allow_nil?: true] ++ read_only},
       {:checksum, :string, [allow_nil?: true] ++ internal},
-      {:service_name, :atom, [allow_nil?: false] ++ internal},
-      {:service_opts, :map, [allow_nil?: true, default: %{}] ++ internal},
+      # the name of the service, as the blob resource declares it
+      {:service_name, :string, [allow_nil?: false] ++ internal},
       {:metadata, :map, [allow_nil?: true, default: %{}] ++ public},
       # what the analyzers found, by analyzer name, and on a variant's row
       # what its transform returned, under "transform"
@@ -197,30 +197,19 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
   end
 
   defp add_calculations({:ok, dsl_state}, key) do
-    with {:ok, dsl_state} <-
-           Ash.Resource.Builder.add_calculation(
-             dsl_state,
-             :parsed_service_opts,
-             :term,
-             AshStorage.BlobResource.Calculations.ParsedServiceOpts,
-             public?: false,
-             filterable?: false,
-             sortable?: false
-           ) do
-      # used in a filter the calculation's context has no resource, so its
-      # options carry what it needs
-      Ash.Resource.Builder.add_calculation(
-        dsl_state,
-        :sweepable,
-        :boolean,
-        {AshStorage.BlobResource.Calculations.Sweepable,
-         resource: Spark.Dsl.Transformer.get_persisted(dsl_state, :module),
-         key: key.name,
-         grace_period:
-           Spark.Dsl.Transformer.get_option(dsl_state, [:blob], :grace_period, {48, :hour})},
-        public?: false
-      )
-    end
+    # used in a filter the calculation's context has no resource, so its
+    # options carry what it needs
+    Ash.Resource.Builder.add_calculation(
+      dsl_state,
+      :sweepable,
+      :boolean,
+      {AshStorage.BlobResource.Calculations.Sweepable,
+       resource: Spark.Dsl.Transformer.get_persisted(dsl_state, :module),
+       key: key.name,
+       grace_period:
+         Spark.Dsl.Transformer.get_option(dsl_state, [:blob], :grace_period, {48, :hour})},
+      public?: false
+    )
   end
 
   defp add_calculations({:error, error}, _key), do: {:error, error}

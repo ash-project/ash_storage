@@ -35,7 +35,7 @@ defmodule AshStorage.MarkThenPurgePgTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.MarkThenPurgePgTest.Sync.Blob)
       attachment_resource(AshStorage.MarkThenPurgePgTest.Sync.Attachment)
 
@@ -92,7 +92,7 @@ defmodule AshStorage.MarkThenPurgePgTest do
     # #95
     test "#{path} keeps the blob marked when its file can't be deleted" do
       {post, blob} = attached!()
-      blob = Ash.Seed.update!(blob, %{service_name: AshStorage.Test.FailingDeleteService})
+      blob = Ash.Seed.update!(blob, %{service_name: "failing_delete"})
 
       log = capture_log(fn -> remove(unquote(path), post) end)
 
@@ -105,7 +105,7 @@ defmodule AshStorage.MarkThenPurgePgTest do
       assert reload(blob).state == :purging
       assert Store.exists?(blob.key)
 
-      Ash.Seed.update!(reload(blob), %{service_name: Store})
+      Ash.Seed.update!(reload(blob), %{service_name: "test"})
       assert {:ok, %{purged: 1, errors: []}} = Operations.purge_marked(Sync.Blob)
       assert {:error, _} = Ash.get(Sync.Blob, blob.id)
       refute Store.exists?(blob.key)

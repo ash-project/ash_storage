@@ -188,29 +188,19 @@ $ mix ash_storage.sweep MyApp.Storage.Blob --limit 500 --tenant acme
 It prints the counts and one line per error, and exits with a non-zero
 status when there was an error.
 
-## Services whose options are not all on the blob row
+## The service a purge uses
 
-A purge that starts from the blob row, the trigger's job, `purge_marked/2`
-and the sweep, has only the service options stored on the row. The purge that
-a host's action runs itself, without the trigger, also has the host's.
+Every purge, the trigger's job, `purge_marked/2`, the sweep and the purge a
+host's action runs itself, deletes a file through the service its blob's row
+names, as that name is defined when the purge runs. A row whose name the blob
+resource no longer declares cannot be purged: the blob stays `:purging` and
+is listed in `errors`, with `AshStorage.Error.UnknownService`, until the name
+is declared again. See "A blob's row names its service" in
+[Migrating to 1.0](migrating-to-1.0.md).
 
-- `AshStorage.Service.Mirror` stores none of its `:services`
-  ([ash_storage#78](https://github.com/ash-project/ash_storage/issues/78)).
-  The sweep cannot delete its files: such a blob stays `:purging` and is
-  listed in `errors` on every run. Leave the `:purge_blob` and `:sweep_blob`
-  triggers off, do not purge inside your own transactions, and do not run the
-  sweep; or configure a module of yours as the service that calls `Mirror`
-  with the `:services` from your configuration on every call, as the
-  `AshStorage.Service.S3` docs show for credentials.
-- S3 and Azure: pass `:access_key_id_env` and `:secret_access_key_env`, or
-  `:account_key_env` or `:sas_token_env`, instead of the values. The names
-  are stored, and the purge reads the variables.
-- A service of your own: list every option `delete/2` needs in
-  `service_opts_fields/0`, or read it when the service is called. A
-  `delete/2` that does not fail without an option deletes in the wrong place
-  and reports success. `delete/2` must return `:ok` for a key that holds no
-  file, as the bundled services do: the library deletes the key of an upload
-  that failed part way, and purges variant rows that were never generated.
+A custom service: `delete/2` must return `:ok` for a key that holds no
+file, as the bundled services do: the library deletes the key of an upload
+that failed part way, and purges variant rows that were never generated.
 
 ## A rollback inside your own transaction
 

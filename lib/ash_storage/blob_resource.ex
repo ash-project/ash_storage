@@ -28,7 +28,7 @@ defmodule AshStorage.BlobResource do
   - the attributes `filename` and `metadata`, public and writable;
     `content_type`, `byte_size` and `analysis`, public; and the library's bookkeeping,
     private and not writable: `key`, `checksum`, `service_name`,
-    `service_opts`, `ash_storage`, `state`, `pending_analyzers`,
+    `ash_storage`, `state`, `pending_analyzers`,
     `inserted_at`, `updated_at`, `variant_of_blob_id`,
     `variant_name`, `variant_digest` and `variant_status`;
   - the identities `:unique_key` and `:unique_variant`;
@@ -77,6 +77,19 @@ defmodule AshStorage.BlobResource do
 
   None of them is primary. Declare create, update and destroy actions as you
   need them.
+
+  ## Services
+
+  The `services` section declares the storage services of the blob
+  resource, each under a name, and may define them; the application's
+  configuration can define them too:
+
+      services do
+        service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+        service :primary
+      end
+
+  See `AshStorage.Services`.
 
   ## `:complete_analysis`
 
@@ -182,13 +195,13 @@ defmodule AshStorage.BlobResource do
   (`state: :purging`) in that action. With the `:purge_blob` trigger its job
   is enqueued there, and the job runs `:purge_blob`, which removes the blob's
   variants first and then the blob, with their files. Without the trigger
-  the action runs `:purge_blob` itself once its transaction has ended, with
-  the host's service options; inside a transaction the caller opened it
+  the action runs `:purge_blob` itself once its transaction has ended;
+  inside a transaction the caller opened it
   leaves the blob `:purging`.
 
   `AshStorage.Operations.purge_marked/2` purges the `:purging` blobs no job
-  took care of, with or without the trigger. It and the job have only the
-  service options stored on the blob row.
+  took care of, with or without the trigger. It and the job use the service
+  the blob's row names.
 
   A blob that no attachment row references and that was never marked, such
   as a detached blob or a direct upload that was never attached, is kept
@@ -257,6 +270,57 @@ defmodule AshStorage.BlobResource do
     ]
   }
 
+  @service %Spark.Dsl.Entity{
+    name: :service,
+    args: [:name, {:optional, :definition}],
+    identifier: :name,
+    describe: """
+    Declares a storage service under a name. Hosts name the service, and a
+    blob's row stores the name of the service that holds its file.
+
+    The definition is `{module, options}`. Leave it out to define the
+    service in the application's configuration instead, under the blob
+    resource's `otp_app`; a definition there replaces the one given here.
+    """,
+    examples: [
+      ~s(service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}),
+      "service :primary"
+    ],
+    schema: AshStorage.ServiceDefinition.schema(),
+    target: AshStorage.ServiceDefinition
+  }
+
+  @services %Spark.Dsl.Section{
+    name: :services,
+    describe: """
+    The storage services of the blob resource, each under a name.
+
+    ```elixir
+    services do
+      service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+      service :primary
+    end
+    ```
+
+    A service declared without a definition is defined in the application's
+    configuration, which needs `otp_app` on the blob resource:
+
+    ```elixir
+    config :my_app, MyApp.Storage.Blob,
+      services: [
+        primary: {AshStorage.Service.S3, bucket: "acme", region: "eu-west-1"}
+      ]
+    ```
+
+    A definition in the configuration replaces the one in the section whole;
+    the options of the two are not merged. The configuration is read each
+    time a name is resolved, so `config/runtime.exs` can set it. See
+    `AshStorage.Services`, and call `AshStorage.Services.validate!/1` when the
+    application starts to find a name without a definition early.
+    """,
+    entities: [@service]
+  }
+
   @doc false
   # Checks the form of `signing_secret` and never puts the value into the
   # message, which Spark prints in the compile error.
@@ -283,6 +347,7 @@ defmodule AshStorage.BlobResource do
   end
 
   use Spark.Dsl.Extension,
-    sections: [@blob],
-    transformers: [AshStorage.BlobResource.Transformers.SetupBlob]
+    sections: [@blob, @services],
+    transformers: [AshStorage.BlobResource.Transformers.SetupBlob],
+    verifiers: [AshStorage.BlobResource.Verifiers.ValidateServices]
 end

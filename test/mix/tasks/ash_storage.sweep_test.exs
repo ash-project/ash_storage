@@ -32,7 +32,7 @@ defmodule Mix.Tasks.AshStorage.SweepTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(Mix.Tasks.AshStorage.SweepTest.Storage.Blob)
       attachment_resource(Mix.Tasks.AshStorage.SweepTest.Storage.Attachment)
 
@@ -68,7 +68,7 @@ defmodule Mix.Tasks.AshStorage.SweepTest do
         %{
           key: key,
           filename: "x.txt",
-          service_name: Store,
+          service_name: "test",
           state: :stored,
           inserted_at: past,
           updated_at: past
@@ -128,7 +128,7 @@ defmodule Mix.Tasks.AshStorage.SweepTest do
 
     Ash.Seed.seed!(
       Tenanted.Blob,
-      %{key: "k", filename: "x.txt", service_name: Store, updated_at: past},
+      %{key: "k", filename: "x.txt", service_name: "test", updated_at: past},
       tenant: "one"
     )
 
@@ -150,7 +150,7 @@ defmodule Mix.Tasks.AshStorage.SweepTest do
   end
 
   test "prints each blob that could not be purged and exits non-zero" do
-    blob = aged!(%{service_name: AshStorage.Test.FailingDeleteService})
+    blob = aged!(%{service_name: "failing_delete"})
 
     capture_log(fn ->
       assert_raise Mix.Error, "1 blob(s) could not be swept; see above", fn ->

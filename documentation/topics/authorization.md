@@ -48,6 +48,10 @@ defmodule MyApp.StorageBlob do
     signing_secret {MyApp.Secrets, :blob_signing_secret, []}
   end
 
+  services do
+    service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+  end
+
   oban do
     triggers do
       trigger :run_pending_analyzers do
@@ -139,7 +143,7 @@ defmodule MyApp.Post do
   end
 
   storage do
-    service {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+    service :local
     blob_resource MyApp.StorageBlob
     attachment_resource MyApp.StorageAttachment
 

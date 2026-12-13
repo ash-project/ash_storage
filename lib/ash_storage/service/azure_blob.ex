@@ -9,32 +9,31 @@ if Code.ensure_loaded?(Req) do
 
     ## Configuration
 
-        storage do
-          service {AshStorage.Service.AzureBlob,
-            account: "myaccount",
-            container: "uploads",
-            account_key_env: "AZURE_STORAGE_ACCOUNT_KEY",
-            presigned: true}
+        services do
+          service :primary,
+                  {AshStorage.Service.AzureBlob,
+                   account: "myaccount",
+                   container: "uploads",
+                   account_key_env: "AZURE_STORAGE_ACCOUNT_KEY",
+                   presigned: true}
         end
 
-    Prefer `:account_key_env` or `:sas_token_env` over literal secrets. Raw
-    `:account_key` and `:sas_token` values are accepted for immediate service
-    calls, but are intentionally not persisted on blob records. Use env-backed
-    credentials for attachment flows that later operate from stored blob records,
-    such as purge, analysis, and variants.
+    A blob's row holds only the name of its service, so every call, an
+    upload or a purge that starts from the row, uses the definition as it is
+    configured then. Prefer `:account_key_env` or `:sas_token_env` over
+    literal secrets in source; literal `:account_key` and `:sas_token` values,
+    set in `config/runtime.exs` for example, work for every call as well.
 
     ## Options
 
     - `:account` - (required) the Azure Storage account name
     - `:container` - (required) the blob container name
     - `:account_key` - base64-encoded storage account key. Falls back to the
-      `AZURE_STORAGE_ACCOUNT_KEY` environment variable. Not persisted on blob
-      records; use `:account_key_env` for purge/analysis/variants
+      environment variable named by `:account_key_env`
     - `:account_key_env` - environment variable to read the account key from
       (default: `"AZURE_STORAGE_ACCOUNT_KEY"`)
     - `:sas_token` - pre-generated SAS token to append to requests. Falls back to
-      the `AZURE_STORAGE_SAS_TOKEN` environment variable. Not persisted on blob
-      records; use `:sas_token_env` for purge/analysis/variants
+      the environment variable named by `:sas_token_env`
     - `:sas_token_env` - environment variable to read the SAS token from
       (default: `"AZURE_STORAGE_SAS_TOKEN"`)
     - `:endpoint_url` - custom endpoint URL. Useful for Azurite, e.g.
@@ -103,24 +102,6 @@ if Code.ensure_loaded?(Req) do
     @default_service_version "2020-12-06"
 
     @impl true
-    def service_opts_fields do
-      [
-        account: [type: :string, allow_nil?: false],
-        container: [type: :string, allow_nil?: false],
-        endpoint_url: [type: :string],
-        prefix: [type: :string],
-        account_key_env: [type: :string],
-        sas_token_env: [type: :string],
-        presigned: [type: :boolean],
-        expires_in: [type: :integer],
-        direct_upload_expires_in: [type: :integer],
-        service_version: [type: :string],
-        signed_protocol: [type: :string],
-        decode_body: [type: :boolean]
-      ]
-    end
-
-    @impl true
     def upload(key, data, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
 
@@ -150,10 +131,13 @@ if Code.ensure_loaded?(Req) do
 
           {:ok, response} ->
             {:error,
-             response_error(:upload, key, response, algorithm: :md5, expected: ctx.expected_md5)}
+             response_error(ctx, :upload, key, response,
+               algorithm: :md5,
+               expected: ctx.expected_md5
+             )}
 
           {:error, exception} ->
-            {:error, HttpErrors.from_transport(:upload, key, exception)}
+            {:error, HttpErrors.from_transport(ctx.service, :upload, key, exception)}
         end
       end
     end
@@ -168,13 +152,20 @@ if Code.ensure_loaded?(Req) do
              signed_url(full_key, ctx, :download, key, permissions: "r", expires_in: 900),
            {:ok, %{status: 200, body: body}} <-
              Req.get(url, headers: base_headers(ctx), decode_body: decode_body?),
-           :ok <- verify_md5(body, ctx.expected_md5, key) do
+           :ok <- verify_md5(body, ctx, key) do
         {:ok, body}
       else
-        {:ok, %{status: _} = response} -> {:error, response_error(:download, key, response)}
-        {:error, %Error.Invalid{} = error} -> {:error, error}
-        {:error, %Error.ChecksumMismatch{} = error} -> {:error, error}
-        {:error, exception} -> {:error, HttpErrors.from_transport(:download, key, exception)}
+        {:ok, %{status: _} = response} ->
+          {:error, response_error(ctx, :download, key, response)}
+
+        {:error, %Error.Invalid{} = error} ->
+          {:error, error}
+
+        {:error, %Error.ChecksumMismatch{} = error} ->
+          {:error, error}
+
+        {:error, exception} ->
+          {:error, HttpErrors.from_transport(ctx.service, :download, key, exception)}
       end
     end
 
@@ -185,10 +176,17 @@ if Code.ensure_loaded?(Req) do
       with {:ok, url} <-
              signed_url(full_key, ctx, :delete, key, permissions: "d", expires_in: 900) do
         case Req.delete(url, headers: base_headers(ctx)) do
-          {:ok, %{status: status}} when status in [200, 202, 204] -> :ok
-          {:ok, %{status: 404}} -> :ok
-          {:ok, response} -> {:error, response_error(:delete, key, response)}
-          {:error, exception} -> {:error, HttpErrors.from_transport(:delete, key, exception)}
+          {:ok, %{status: status}} when status in [200, 202, 204] ->
+            :ok
+
+          {:ok, %{status: 404}} ->
+            :ok
+
+          {:ok, response} ->
+            {:error, response_error(ctx, :delete, key, response)}
+
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(ctx.service, :delete, key, exception)}
         end
       end
     end
@@ -200,10 +198,17 @@ if Code.ensure_loaded?(Req) do
       with {:ok, url} <-
              signed_url(full_key, ctx, :exists?, key, permissions: "r", expires_in: 900) do
         case Req.head(url, headers: base_headers(ctx)) do
-          {:ok, %{status: 200}} -> {:ok, true}
-          {:ok, %{status: 404}} -> {:ok, false}
-          {:ok, response} -> {:error, response_error(:exists?, key, response)}
-          {:error, exception} -> {:error, HttpErrors.from_transport(:exists?, key, exception)}
+          {:ok, %{status: 200}} ->
+            {:ok, true}
+
+          {:ok, %{status: 404}} ->
+            {:ok, false}
+
+          {:ok, response} ->
+            {:error, response_error(ctx, :exists?, key, response)}
+
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(ctx.service, :exists?, key, exception)}
         end
       end
     end
@@ -224,10 +229,10 @@ if Code.ensure_loaded?(Req) do
              }}
 
           {:ok, response} ->
-            {:error, response_error(:head, key, response)}
+            {:error, response_error(ctx, :head, key, response)}
 
           {:error, exception} ->
-            {:error, HttpErrors.from_transport(:head, key, exception)}
+            {:error, HttpErrors.from_transport(ctx.service, :head, key, exception)}
         end
       end
     end
@@ -282,10 +287,10 @@ if Code.ensure_loaded?(Req) do
     defp materialize_body(%File.Stream{path: path}), do: File.read!(path)
     defp materialize_body(data) when is_binary(data) or is_list(data), do: data
 
-    defp verify_md5(_data, nil, _key), do: :ok
+    defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
 
     # sobelow_skip ["Crypto.WeakHash"]
-    defp verify_md5(data, expected, key) do
+    defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
       case Base.encode64(:erlang.md5(data)) do
         ^expected ->
           :ok
@@ -293,6 +298,7 @@ if Code.ensure_loaded?(Req) do
         actual ->
           {:error,
            %Error.ChecksumMismatch{
+             service: ctx.service,
              operation: :download,
              key: key,
              algorithm: :md5,
@@ -303,12 +309,12 @@ if Code.ensure_loaded?(Req) do
     end
 
     # The code Azure gives in `x-ms-error-code`, else in the XML body
-    defp response_error(operation, key, %{status: status} = response, checksum \\ []) do
+    defp response_error(ctx, operation, key, %{status: status} = response, checksum \\ []) do
       code =
         header(Map.get(response, :headers, %{}), ["x-ms-error-code"]) ||
           HttpErrors.xml_code(Map.get(response, :body))
 
-      HttpErrors.from_status(operation, key, status, code, ["Md5Mismatch"], checksum)
+      HttpErrors.from_status(ctx.service, operation, key, status, code, ["Md5Mismatch"], checksum)
     end
 
     # A signed URL for a callback, or the error the callback returns when the
@@ -321,13 +327,15 @@ if Code.ensure_loaded?(Req) do
         {:error, {:sas_missing_permissions, details}} ->
           {:error,
            %Error.Invalid{
+             service: ctx.service,
              operation: operation,
              key: key,
              reason: {:sas_missing_permissions, details}
            }}
 
         {:error, reason} ->
-          {:error, %Error.Invalid{operation: operation, key: key, reason: reason}}
+          {:error,
+           %Error.Invalid{service: ctx.service, operation: operation, key: key, reason: reason}}
       end
     end
 

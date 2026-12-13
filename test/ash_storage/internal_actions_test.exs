@@ -63,7 +63,7 @@ defmodule AshStorage.InternalActionsTest do
       attachment = compile(:attachment, :paged)
 
       for key <- ["a", "b"] do
-        Ash.Seed.seed!(blob, %{key: key, filename: "f", service_name: AshStorage.Service.Test})
+        Ash.Seed.seed!(blob, %{key: key, filename: "f", service_name: "test"})
         Ash.Seed.seed!(attachment, %{name: key, blob_id: Ash.UUID.generate()})
       end
 
@@ -448,7 +448,7 @@ defmodule AshStorage.InternalActionsTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(AshStorage.InternalActionsTest.Storage.Blob)
         attachment_resource(AshStorage.InternalActionsTest.Storage.Attachment)
 
@@ -499,7 +499,7 @@ defmodule AshStorage.InternalActionsTest do
           extensions: [AshStorage]
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(#{inspect(blob)})
           attachment_resource(AshStorage.InternalActionsTest.Storage.Attachment)
 
@@ -577,7 +577,7 @@ defmodule AshStorage.InternalActionsTest do
           extensions: [AshStorage]
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(AshStorage.Test.Blob)
           attachment_resource(AshStorage.Test.Attachment)
 

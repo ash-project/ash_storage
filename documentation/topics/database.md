@@ -19,7 +19,6 @@ any name and type; everything that refers to a blob takes its type.
 | `byte_size` | `bigint` | yes | | public |
 | `checksum` | `text` | yes | | private |
 | `service_name` | `text` | no | | private |
-| `service_opts` | `jsonb` | yes | `{}` | private |
 | `metadata` | `jsonb` | yes | `{}` | public, writable |
 | `analysis` | `jsonb` | no | `{}` | public |
 | `ash_storage` | `jsonb` | no | `{}` | private |
@@ -48,8 +47,6 @@ What the other columns hold:
 - `analysis`: what each analyzer found, by analyzer name, and on a variant's
   row what its transform returned besides the content type and filename,
   under `"transform"`;
-- `service_opts`: the service options the blob was stored with, for the jobs
-  that later read or delete its file;
 - `ash_storage`: the library's bookkeeping on the blob, a map with a
   version, `"v"`, each analyzer's status under `"analyzers"`, by name, and
   the state extensions keep through `AshStorage.BlobState` under `"ext"`;

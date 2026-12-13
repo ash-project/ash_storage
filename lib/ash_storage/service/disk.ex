@@ -4,8 +4,8 @@ defmodule AshStorage.Service.Disk do
 
   ## Configuration
 
-      storage do
-        service {AshStorage.Service.Disk, root: "priv/storage", base_url: "/files"}
+      services do
+        service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/files"}
       end
 
   Files are served by `AshStorage.Plug.DiskServe` mounted at `base_url`. By
@@ -40,10 +40,6 @@ defmodule AshStorage.Service.Disk do
     leave the modes to the umask of the process. Any other value raises
     `ArgumentError`. See "File modes" below.
   - `:chunk_size` - bytes per chunk for `stream_download/2` (default: `65_536`).
-    Only `:root` is persisted per `service_opts_fields/0`, so this is honored
-    when the context carries live service opts (calling `stream_download/2`
-    directly) but not when the context is rebuilt from a blob record via
-    `AshStorage.Operations.stream_download/2`, which always uses the default.
 
   ## File modes
 
@@ -79,13 +75,6 @@ defmodule AshStorage.Service.Disk do
   @directory_mode 0o700
 
   @impl true
-  def service_opts_fields do
-    [
-      root: [type: :string, allow_nil?: false]
-    ]
-  end
-
-  @impl true
   def upload(key, io, %AshStorage.Service.Context{} = ctx) do
     owner_only? = owner_only!(ctx.service_opts)
 
@@ -95,7 +84,7 @@ defmodule AshStorage.Service.Disk do
          :ok <- write_file(safe_path, io) do
       :ok
     else
-      {:error, reason} -> {:error, error(:upload, key, reason)}
+      {:error, reason} -> {:error, error(ctx, :upload, key, reason)}
     end
   end
 
@@ -166,11 +155,11 @@ defmodule AshStorage.Service.Disk do
   def download(key, %AshStorage.Service.Context{} = ctx) do
     with {:ok, safe_path} <- path(key, ctx),
          {:ok, data} <- read_regular_file(safe_path),
-         :ok <- verify_md5(data, ctx.expected_md5, key) do
+         :ok <- verify_md5(data, ctx, key) do
       {:ok, data}
     else
       {:error, %{__exception__: true} = error} -> {:error, error}
-      {:error, reason} -> {:error, error(:download, key, reason)}
+      {:error, reason} -> {:error, error(ctx, :download, key, reason)}
     end
   end
 
@@ -206,8 +195,8 @@ defmodule AshStorage.Service.Disk do
          {:ok, %File.Stat{type: :regular}} <- File.stat(safe_path) do
       {:ok, safe_path}
     else
-      {:ok, %File.Stat{}} -> {:error, error(:stream_download, key, :not_regular)}
-      {:error, reason} -> {:error, error(:stream_download, key, reason)}
+      {:ok, %File.Stat{}} -> {:error, error(ctx, :stream_download, key, :not_regular)}
+      {:error, reason} -> {:error, error(ctx, :stream_download, key, reason)}
     end
   end
 
@@ -220,7 +209,7 @@ defmodule AshStorage.Service.Disk do
     else
       # No file under the key: nothing there, or a path below a file
       {:error, reason} when reason in [:enoent, :enotdir] -> :ok
-      {:error, reason} -> {:error, error(:delete, key, reason)}
+      {:error, reason} -> {:error, error(ctx, :delete, key, reason)}
     end
   end
 
@@ -229,7 +218,7 @@ defmodule AshStorage.Service.Disk do
   def exists?(key, %AshStorage.Service.Context{} = ctx) do
     case path(key, ctx) do
       {:ok, safe_path} -> {:ok, File.exists?(safe_path)}
-      {:error, reason} -> {:error, error(:exists?, key, reason)}
+      {:error, reason} -> {:error, error(ctx, :exists?, key, reason)}
     end
   end
 
@@ -241,7 +230,7 @@ defmodule AshStorage.Service.Disk do
       {:ok,
        %{etag: nil, content_md5: Base.encode64(:erlang.md5(data)), byte_size: byte_size(data)}}
     else
-      {:error, reason} -> {:error, error(:head, key, reason)}
+      {:error, reason} -> {:error, error(ctx, :head, key, reason)}
     end
   end
 
@@ -288,14 +277,14 @@ defmodule AshStorage.Service.Disk do
          }}
 
       _ ->
-        {:error, error(:direct_upload, key, :missing_base_url)}
+        {:error, error(ctx, :direct_upload, key, :missing_base_url)}
     end
   end
 
-  defp verify_md5(_data, nil, _key), do: :ok
+  defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
 
   # sobelow_skip ["Crypto.WeakHash"]
-  defp verify_md5(data, expected, key) do
+  defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
     case Base.encode64(:erlang.md5(data)) do
       ^expected ->
         :ok
@@ -303,6 +292,7 @@ defmodule AshStorage.Service.Disk do
       actual ->
         {:error,
          %Error.ChecksumMismatch{
+           service: ctx.service,
            operation: :download,
            key: key,
            algorithm: :md5,
@@ -334,26 +324,26 @@ defmodule AshStorage.Service.Disk do
   # that is a directory, that goes below a file, or that is not a regular file
   # holds no file, as a path that does not exist. On an upload such a path
   # cannot take the file, which is the key's fault.
-  defp error(operation, key, reason)
+  defp error(ctx, operation, key, reason)
        when operation == :upload and reason in [:eisdir, :enotdir] do
-    %Error.Invalid{operation: operation, key: key, reason: reason}
+    %Error.Invalid{service: ctx.service, operation: operation, key: key, reason: reason}
   end
 
-  defp error(operation, key, reason)
+  defp error(ctx, operation, key, reason)
        when operation != :upload and reason in [:enoent, :enotdir, :eisdir, :not_regular] do
-    %Error.NotFound{operation: operation, key: key}
+    %Error.NotFound{service: ctx.service, operation: operation, key: key}
   end
 
-  defp error(operation, key, reason)
+  defp error(ctx, operation, key, reason)
        when reason in [:invalid_key, :missing_root, :missing_base_url] do
-    %Error.Invalid{operation: operation, key: key, reason: reason}
+    %Error.Invalid{service: ctx.service, operation: operation, key: key, reason: reason}
   end
 
-  defp error(operation, key, reason) when reason in [:eacces, :eperm] do
-    %Error.Denied{operation: operation, key: key, reason: reason}
+  defp error(ctx, operation, key, reason) when reason in [:eacces, :eperm] do
+    %Error.Denied{service: ctx.service, operation: operation, key: key, reason: reason}
   end
 
-  defp error(operation, key, reason) do
-    %Error.Unavailable{operation: operation, key: key, reason: reason}
+  defp error(ctx, operation, key, reason) do
+    %Error.Unavailable{service: ctx.service, operation: operation, key: key, reason: reason}
   end
 end

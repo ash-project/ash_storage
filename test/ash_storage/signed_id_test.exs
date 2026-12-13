@@ -21,7 +21,7 @@ defmodule AshStorage.SignedIdTest.Host do
         end
 
         storage do
-          service({AshStorage.Service.Test, []})
+          service(:test)
           blob_resource(unquote(Module.concat(module, Blob)))
           attachment_resource(unquote(Module.concat(module, Attachment)))
           has_one_attached(:cover)
@@ -73,7 +73,7 @@ defmodule AshStorage.SignedIdTest do
     end
 
     storage do
-      service({AshStorage.Service.Test, []})
+      service(:test)
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SignedIdTest.OtherPost.Storage.Attachment)
       has_one_attached(:cover_image)
@@ -481,7 +481,7 @@ defmodule AshStorage.SignedIdTest do
         Ash.Seed.seed!(Blob, %{
           key: "variant-#{System.unique_integer([:positive])}",
           filename: "v.txt",
-          service_name: AshStorage.Service.Test,
+          service_name: "test",
           state: :stored,
           variant_of_blob_id: source.id,
           variant_name: "v",
@@ -543,7 +543,7 @@ defmodule AshStorage.SignedIdTest do
         Ash.Seed.seed!(NoSecret.Blob, %{
           key: "k-#{System.unique_integer([:positive])}",
           filename: "x.txt",
-          service_name: AshStorage.Service.Test,
+          service_name: "test",
           state: :stored
         })
 
@@ -565,7 +565,7 @@ defmodule AshStorage.SignedIdTest do
         Ash.Seed.seed!(BadSecret.Blob, %{
           key: "k-#{System.unique_integer([:positive])}",
           filename: "x.txt",
-          service_name: AshStorage.Service.Test,
+          service_name: "test",
           state: :stored
         })
 

@@ -91,7 +91,7 @@ defmodule AshStorage.AnalyzerDeclarationsTest do
       end
 
       storage do
-        service({AshStorage.Service.Test, []})
+        service(:test)
         blob_resource(AshStorage.AnalyzerDeclarationsTest.Shared.Blob)
         attachment_resource(attachment)
 

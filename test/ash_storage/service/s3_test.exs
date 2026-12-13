@@ -6,30 +6,6 @@ defmodule AshStorage.Service.S3Test do
   alias AshStorage.Service.{Context, S3}
   alias AshStorage.Test.{Blob, ConfigurablePost}
 
-  defmodule StaticCredentials do
-    @moduledoc false
-    # The recipe from the S3 moduledoc: static credentials from app config,
-    # merged in on every call, so nothing secret is persisted or read from
-    # the environment — including on paths that start from a blob row.
-    @behaviour AshStorage.Service
-    alias AshStorage.Service.S3
-
-    defdelegate service_opts_fields, to: S3
-
-    def upload(key, data, ctx), do: S3.upload(key, data, with_credentials(ctx))
-    def download(key, ctx), do: S3.download(key, with_credentials(ctx))
-    def delete(key, ctx), do: S3.delete(key, with_credentials(ctx))
-    def exists?(key, ctx), do: S3.exists?(key, with_credentials(ctx))
-    def head(key, ctx), do: S3.head(key, with_credentials(ctx))
-    def url(key, ctx), do: S3.url(key, with_credentials(ctx))
-    def direct_upload(key, ctx), do: S3.direct_upload(key, with_credentials(ctx))
-
-    defp with_credentials(ctx) do
-      credentials = Application.fetch_env!(:ash_storage, :s3_test_static_credentials)
-      %{ctx | service_opts: Keyword.merge(ctx.service_opts, credentials)}
-    end
-  end
-
   @env ~w(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY S3_TEST_ACCESS_KEY_ID S3_TEST_SECRET_ACCESS_KEY)
 
   setup do
@@ -37,7 +13,7 @@ defmodule AshStorage.Service.S3Test do
     Enum.each(@env, &System.delete_env/1)
 
     on_exit(fn ->
-      Application.delete_env(:ash_storage, ConfigurablePost)
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
       Enum.each(saved, fn {name, value} -> restore_env(name, value) end)
     end)
 
@@ -45,8 +21,10 @@ defmodule AshStorage.Service.S3Test do
   end
 
   defp configure!(opts) do
-    Application.put_env(:ash_storage, ConfigurablePost,
-      storage: [service: {S3, Keyword.merge([bucket: "test-bucket", region: "us-east-1"], opts)}]
+    Application.put_env(:ash_storage, AshStorage.Test.Blob,
+      services: [
+        configurable: {S3, Keyword.merge([bucket: "test-bucket", region: "us-east-1"], opts)}
+      ]
     )
   end
 
@@ -59,32 +37,39 @@ defmodule AshStorage.Service.S3Test do
         byte_size: 123
       )
 
-    upload |> AshStorage.Test.Helpers.prepared_blob!(Blob) |> Ash.load!(:parsed_service_opts)
+    AshStorage.Test.Helpers.prepared_blob!(upload, Blob)
   end
 
-  defp persisted(row), do: Map.new(row.service_opts || %{}, fn {k, v} -> {to_string(k), v} end)
+  # What a purge job, an analyzer or a variant has: the row alone
+  defp row_service!(row) do
+    {:ok, {S3, ctx}} = AshStorage.Pipeline.Service.for_blob(row, %AshStorage.Pipeline.Scope{})
+    ctx
+  end
 
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
 
   describe "credentials never round-trip onto the blob row" do
-    test "service_opts_fields/0 persists the env-var names, not the raw keys" do
-      keys = Keyword.keys(S3.service_opts_fields())
-
-      refute :access_key_id in keys
-      refute :secret_access_key in keys
-      assert :access_key_id_env in keys
-      assert :secret_access_key_env in keys
-      assert :bucket in keys
-    end
-
-    test "inline credentials are not persisted by a direct-upload preparation" do
+    test "a direct-upload preparation stores the service's name and no credential" do
       configure!(
         access_key_id: "AKIAINLINEEXAMPLE",
         secret_access_key: "inline-secret-must-not-persist"
       )
 
-      assert persisted(prepare!()) == %{"bucket" => "test-bucket", "region" => "us-east-1"}
+      row = prepare!()
+
+      assert row.service_name == "configurable"
+      refute inspect(row) =~ "AKIAINLINEEXAMPLE"
+      refute inspect(row) =~ "inline-secret-must-not-persist"
+    end
+
+    test "inline credentials carry an operation that starts from the row" do
+      configure!(access_key_id: "AKIAINLINE", secret_access_key: "inline")
+
+      row = prepare!()
+
+      assert {:ok, %{url: url}} = S3.direct_upload(row.key, row_service!(row))
+      assert url =~ "X-Amz-Credential=AKIAINLINE"
     end
   end
 
@@ -105,30 +90,18 @@ defmodule AshStorage.Service.S3Test do
       assert url =~ "X-Amz-Credential=AKIAINLINE"
     end
 
-    test "the persisted env-var names carry an operation that starts from the row" do
+    test "the env-var names carry an operation that starts from the row" do
       configure!(
         access_key_id_env: "S3_TEST_ACCESS_KEY_ID",
-        secret_access_key_env: "S3_TEST_SECRET_ACCESS_KEY",
-        access_key_id: "AKIAINLINE",
-        secret_access_key: "inline"
+        secret_access_key_env: "S3_TEST_SECRET_ACCESS_KEY"
       )
-
-      row = prepare!()
-
-      assert persisted(row) == %{
-               "bucket" => "test-bucket",
-               "region" => "us-east-1",
-               "access_key_id_env" => "S3_TEST_ACCESS_KEY_ID",
-               "secret_access_key_env" => "S3_TEST_SECRET_ACCESS_KEY"
-             }
 
       System.put_env("S3_TEST_ACCESS_KEY_ID", "AKIAFROMENV")
       System.put_env("S3_TEST_SECRET_ACCESS_KEY", "secret-from-env")
 
-      # Exactly what a purge job, an analyzer or a variant read has: the row alone.
-      ctx = Context.new(row.parsed_service_opts)
+      row = prepare!()
 
-      assert {:ok, %{url: url}} = S3.direct_upload(row.key, ctx)
+      assert {:ok, %{url: url}} = S3.direct_upload(row.key, row_service!(row))
       assert url =~ "X-Amz-Credential=AKIAFROMENV"
     end
 
@@ -180,6 +153,15 @@ defmodule AshStorage.Service.S3Test do
       assert :ok = S3.delete("k", ctx)
     end
 
+    test "an error names the service of the context" do
+      ctx = %{answering(403, s3_error("AccessDenied")) | service: :archive}
+
+      assert {:error, %Error.Denied{service: :archive}} = S3.download("k", ctx)
+
+      ctx = %{answering(404, s3_error("NoSuchKey")) | service: :archive}
+      assert {:error, %Error.NotFound{service: :archive}} = S3.download("k", ctx)
+    end
+
     test "401 and 403 are Denied, with S3's code" do
       assert {:error, %Error.Denied{operation: :download, reason: "AccessDenied"}} =
                S3.download("k", answering(403, s3_error("AccessDenied")))
@@ -223,30 +205,6 @@ defmodule AshStorage.Service.S3Test do
       refute inspect(error) =~ "secret detail"
       refute inspect(error) =~ "test-secret"
       refute Exception.message(error) =~ "secret"
-    end
-  end
-
-  describe "static credentials without environment variables (the documented recipe)" do
-    test "an app-side service carries them to an operation that starts from the row" do
-      Application.put_env(:ash_storage, :s3_test_static_credentials,
-        access_key_id: "AKIASTATIC",
-        secret_access_key: "static-secret"
-      )
-
-      on_exit(fn -> Application.delete_env(:ash_storage, :s3_test_static_credentials) end)
-
-      Application.put_env(:ash_storage, ConfigurablePost,
-        storage: [service: {StaticCredentials, bucket: "test-bucket", region: "us-east-1"}]
-      )
-
-      row = prepare!()
-      assert row.service_name == StaticCredentials
-      assert persisted(row) == %{"bucket" => "test-bucket", "region" => "us-east-1"}
-
-      # No environment at all (the setup cleared AWS_*): the row alone.
-      ctx = Context.new(row.parsed_service_opts)
-      assert {:ok, %{url: url}} = StaticCredentials.direct_upload(row.key, ctx)
-      assert url =~ "X-Amz-Credential=AKIASTATIC"
     end
   end
 end

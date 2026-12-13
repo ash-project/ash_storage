@@ -94,11 +94,8 @@ defmodule AshStorage.ChecksumTest do
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.ChecksumTest.Storage.Attachment)
 
-      has_one_attached(:bare, service: {AshStorage.ChecksumTest.ReportingService, report: :bare})
-
-      has_one_attached(:unknown,
-        service: {AshStorage.ChecksumTest.ReportingService, report: :unknown}
-      )
+      has_one_attached(:bare, service: :reporting_bare)
+      has_one_attached(:unknown, service: :reporting_unknown)
     end
 
     attributes do
@@ -136,7 +133,7 @@ defmodule AshStorage.ChecksumTest do
       content_type: "text/plain",
       byte_size: byte_size(@data),
       checksum: checksum,
-      service_name: AshStorage.Service.Test,
+      service_name: "test",
       state: state
     })
   end

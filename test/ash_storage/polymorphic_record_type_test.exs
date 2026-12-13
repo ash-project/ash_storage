@@ -6,11 +6,15 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   alias AshStorage.Operations
   alias AshStorage.Test.{ExtraAttrsPost, NoHeadPost}
 
-  # A polymorphic attachment resource for the two hosts below
+  # A blob resource and a polymorphic attachment resource for the two hosts
+  # below, with a service for each whose URLs start with the host's name
   defmodule Storage do
     @moduledoc false
     use AshStorage.Test.StorageResources,
-      blob: AshStorage.Test.Blob,
+      services: [
+        article: {AshStorage.Service.Test, base_url: "http://test.local/article"},
+        profile: {AshStorage.Service.Test, base_url: "http://test.local/profile"}
+      ],
       hosts: [
         {"article", AshStorage.PolymorphicRecordTypeTest.Article},
         {"profile", AshStorage.PolymorphicRecordTypeTest.Profile}
@@ -35,14 +39,16 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
       end
 
       storage do
+        # `:article` or `:profile`
         service(
-          {AshStorage.Service.Test,
-           base_url:
-             "http://test.local/" <>
-               (__MODULE__ |> Module.split() |> List.last() |> String.downcase())}
+          __MODULE__
+          |> Module.split()
+          |> List.last()
+          |> Macro.underscore()
+          |> String.to_existing_atom()
         )
 
-        blob_resource(AshStorage.Test.Blob)
+        blob_resource(AshStorage.PolymorphicRecordTypeTest.Storage.Blob)
         attachment_resource(AshStorage.PolymorphicRecordTypeTest.Storage.Attachment)
 
         has_one_attached :image do

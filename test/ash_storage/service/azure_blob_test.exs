@@ -600,19 +600,6 @@ defmodule AshStorage.Service.AzureBlobTest do
     end
   end
 
-  describe "service_opts_fields/0" do
-    test "declares fields needed to persist service options" do
-      fields = AzureBlob.service_opts_fields()
-
-      assert fields[:account][:allow_nil?] == false
-      assert fields[:container][:allow_nil?] == false
-      assert fields[:account_key_env][:type] == :string
-      assert fields[:sas_token_env][:type] == :string
-      refute Keyword.has_key?(fields, :account_key)
-      refute Keyword.has_key?(fields, :sas_token)
-    end
-  end
-
   defp http_context(endpoint_url, extra_opts \\ []) do
     Context.new(
       Keyword.merge(

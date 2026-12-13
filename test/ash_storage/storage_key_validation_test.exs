@@ -162,7 +162,7 @@ defmodule AshStorage.StorageKeyValidationTest do
           content_type: "text/plain",
           byte_size: 5,
           checksum: Base.encode64(:crypto.hash(:md5, "hello")),
-          service_name: AshStorage.Service.Test
+          service_name: "test"
         })
 
       {:ok, target} = AshStorage.Pipeline.resolve(Post, :document)

@@ -7,32 +7,32 @@ if Code.ensure_loaded?(ReqS3) do
 
     ## Configuration
 
-        storage do
-          service {AshStorage.Service.S3,
-            bucket: "my-bucket",
-            region: "us-east-1",
-            access_key_id_env: "MY_APP_AWS_ACCESS_KEY_ID",
-            secret_access_key_env: "MY_APP_AWS_SECRET_ACCESS_KEY"}
+        services do
+          service :primary,
+                  {AshStorage.Service.S3,
+                   bucket: "my-bucket",
+                   region: "us-east-1",
+                   access_key_id_env: "MY_APP_AWS_ACCESS_KEY_ID",
+                   secret_access_key_env: "MY_APP_AWS_SECRET_ACCESS_KEY"}
         end
 
-    Prefer `:access_key_id_env` / `:secret_access_key_env` over literal
-    secrets. Raw `:access_key_id` and `:secret_access_key` values are accepted
-    for immediate service calls, but are intentionally not persisted on blob
-    records. Use env-backed credentials for attachment flows that later operate
-    from stored blob records, such as purge, analysis, and variants.
+    A blob's row holds only the name of its service, so every call, an
+    upload or a purge that starts from the row, uses the definition as it is
+    configured then. Prefer `:access_key_id_env` / `:secret_access_key_env`
+    over literal secrets in source; literal `:access_key_id` and
+    `:secret_access_key` values, set in `config/runtime.exs` for example, work
+    for every call as well.
 
     ## Options
 
     - `:bucket` - (required) the S3 bucket name
     - `:region` - AWS region (default: `"us-east-1"`)
     - `:access_key_id` - AWS access key ID. Falls back to the environment
-      variable named by `:access_key_id_env`. Not persisted on blob records;
-      use `:access_key_id_env` for purge/analysis/variants
+      variable named by `:access_key_id_env`
     - `:access_key_id_env` - environment variable to read the access key ID
       from (default: `"AWS_ACCESS_KEY_ID"`)
     - `:secret_access_key` - AWS secret access key. Falls back to the
-      environment variable named by `:secret_access_key_env`. Not persisted on
-      blob records; use `:secret_access_key_env` for purge/analysis/variants
+      environment variable named by `:secret_access_key_env`
     - `:secret_access_key_env` - environment variable to read the secret
       access key from (default: `"AWS_SECRET_ACCESS_KEY"`)
     - `:endpoint_url` - custom endpoint URL for S3-compatible services (e.g. MinIO, Tigris)
@@ -43,38 +43,6 @@ if Code.ensure_loaded?(ReqS3) do
       `download/2`. Defaults to `false`; see the `AshStorage.Service`
       `download/2` callback docs for the raw-bytes contract.
 
-    ## Static credentials without environment variables
-
-    Credentials are never persisted on blob records, so an operation that
-    starts from a record — purge, analysis, variants — resolves them from the
-    environment variables the record names. If static credentials must stay
-    out of the environment altogether, wrap this service in a small module of
-    your own that merges them in from your application's configuration on
-    every call, and configure that module as the service:
-
-        defmodule MyApp.S3 do
-          @behaviour AshStorage.Service
-          alias AshStorage.Service.S3
-
-          defdelegate service_opts_fields, to: S3
-
-          def upload(key, data, ctx), do: S3.upload(key, data, with_credentials(ctx))
-          def download(key, ctx), do: S3.download(key, with_credentials(ctx))
-          def delete(key, ctx), do: S3.delete(key, with_credentials(ctx))
-          def exists?(key, ctx), do: S3.exists?(key, with_credentials(ctx))
-          def head(key, ctx), do: S3.head(key, with_credentials(ctx))
-          def url(key, ctx), do: S3.url(key, with_credentials(ctx))
-          def direct_upload(key, ctx), do: S3.direct_upload(key, with_credentials(ctx))
-
-          defp with_credentials(ctx) do
-            credentials = Application.fetch_env!(:my_app, :s3_credentials)
-            %{ctx | service_opts: Keyword.merge(ctx.service_opts, credentials)}
-          end
-        end
-
-    Blob records then persist `MyApp.S3` as the service, with the same
-    credential-free options, and every call — including one that starts from
-    a record — gets the credentials merged in at call time.
     """
 
     @behaviour AshStorage.Service
@@ -88,21 +56,6 @@ if Code.ensure_loaded?(ReqS3) do
 
     @default_access_key_id_env "AWS_ACCESS_KEY_ID"
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
-
-    # Persisted on the blob row: the connection shape and the *names* of the
-    # credential environment variables, never the credentials themselves.
-    @impl true
-    def service_opts_fields do
-      [
-        bucket: [type: :string, allow_nil?: false],
-        region: [type: :string],
-        access_key_id_env: [type: :string],
-        secret_access_key_env: [type: :string],
-        endpoint_url: [type: :string],
-        prefix: [type: :string],
-        decode_body: [type: :boolean]
-      ]
-    end
 
     @impl true
     def upload(key, data, %AshStorage.Service.Context{} = ctx) do
@@ -122,6 +75,7 @@ if Code.ensure_loaded?(ReqS3) do
           {:ok, %{status: status, body: body}} ->
             {:error,
              HttpErrors.from_status(
+               ctx.service,
                :upload,
                key,
                status,
@@ -132,7 +86,7 @@ if Code.ensure_loaded?(ReqS3) do
              )}
 
           {:error, exception} ->
-            {:error, HttpErrors.from_transport(:upload, key, exception)}
+            {:error, HttpErrors.from_transport(ctx.service, :upload, key, exception)}
         end
       end
     end
@@ -146,14 +100,15 @@ if Code.ensure_loaded?(ReqS3) do
       with {:ok, request} <- req(ctx, :download, key),
            {:ok, %{status: 200, body: body}} <-
              Req.get(request, url: "/#{full_key}", decode_body: decode_body?),
-           :ok <- verify_md5(body, ctx.expected_md5, key) do
+           :ok <- verify_md5(body, ctx, key) do
         {:ok, body}
       else
         {:ok, %{status: status, body: body}} ->
-          {:error, HttpErrors.from_status(:download, key, status, HttpErrors.xml_code(body))}
+          {:error,
+           HttpErrors.from_status(ctx.service, :download, key, status, HttpErrors.xml_code(body))}
 
         {:error, %{__exception__: true} = error} ->
-          {:error, transport_or_error(:download, key, error)}
+          {:error, transport_or_error(ctx, :download, key, error)}
       end
     end
 
@@ -170,10 +125,11 @@ if Code.ensure_loaded?(ReqS3) do
             :ok
 
           {:ok, %{status: status, body: body}} ->
-            {:error, HttpErrors.from_status(:delete, key, status, HttpErrors.xml_code(body))}
+            {:error,
+             HttpErrors.from_status(ctx.service, :delete, key, status, HttpErrors.xml_code(body))}
 
           {:error, exception} ->
-            {:error, HttpErrors.from_transport(:delete, key, exception)}
+            {:error, HttpErrors.from_transport(ctx.service, :delete, key, exception)}
         end
       end
     end
@@ -184,10 +140,17 @@ if Code.ensure_loaded?(ReqS3) do
 
       with {:ok, request} <- req(ctx, :exists?, key) do
         case Req.head(request, url: "/#{full_key}") do
-          {:ok, %{status: 200}} -> {:ok, true}
-          {:ok, %{status: 404}} -> {:ok, false}
-          {:ok, %{status: status}} -> {:error, HttpErrors.from_status(:exists?, key, status, nil)}
-          {:error, exception} -> {:error, HttpErrors.from_transport(:exists?, key, exception)}
+          {:ok, %{status: 200}} ->
+            {:ok, true}
+
+          {:ok, %{status: 404}} ->
+            {:ok, false}
+
+          {:ok, %{status: status}} ->
+            {:error, HttpErrors.from_status(ctx.service, :exists?, key, status, nil)}
+
+          {:error, exception} ->
+            {:error, HttpErrors.from_transport(ctx.service, :exists?, key, exception)}
         end
       end
     end
@@ -209,10 +172,10 @@ if Code.ensure_loaded?(ReqS3) do
              }}
 
           {:ok, %{status: status}} ->
-            {:error, HttpErrors.from_status(:head, key, status, nil)}
+            {:error, HttpErrors.from_status(ctx.service, :head, key, status, nil)}
 
           {:error, exception} ->
-            {:error, HttpErrors.from_transport(:head, key, exception)}
+            {:error, HttpErrors.from_transport(ctx.service, :head, key, exception)}
         end
       end
     end
@@ -275,7 +238,7 @@ if Code.ensure_loaded?(ReqS3) do
       method = Keyword.get(opts, :direct_upload_method, :put)
 
       with {:ok, {access_key_id, secret_access_key}} <-
-             credentials(opts, :direct_upload, key) do
+             credentials(ctx, :direct_upload, key) do
         presign_base =
           [
             bucket: Keyword.fetch!(opts, :bucket),
@@ -308,7 +271,7 @@ if Code.ensure_loaded?(ReqS3) do
     defp req(%AshStorage.Service.Context{} = ctx, operation, key) do
       opts = ctx.service_opts
 
-      with {:ok, {access_key_id, secret_access_key}} <- credentials(opts, operation, key) do
+      with {:ok, {access_key_id, secret_access_key}} <- credentials(ctx, operation, key) do
         bucket = Keyword.fetch!(opts, :bucket)
         endpoint = endpoint_url(opts)
 
@@ -358,8 +321,7 @@ if Code.ensure_loaded?(ReqS3) do
 
     # As `AshStorage.Service.AzureBlob` does it: a raw value in the options wins
     # for this call; otherwise the environment variable the options name, or
-    # the AWS default. Only the variable names are persisted on blob rows, so
-    # an operation that starts from a row resolves exactly like this one.
+    # the AWS default.
     defp resolve_credentials(opts) do
       with {:ok, access_key_id} <-
              resolve_credential(
@@ -379,21 +341,22 @@ if Code.ensure_loaded?(ReqS3) do
       end
     end
 
-    defp credentials(opts, operation, key) do
-      case resolve_credentials(opts) do
+    defp credentials(ctx, operation, key) do
+      case resolve_credentials(ctx.service_opts) do
         {:ok, credentials} ->
           {:ok, credentials}
 
         {:error, reason} ->
-          {:error, %Error.Invalid{operation: operation, key: key, reason: reason}}
+          {:error,
+           %Error.Invalid{service: ctx.service, operation: operation, key: key, reason: reason}}
       end
     end
 
-    defp transport_or_error(_operation, _key, %Error.Invalid{} = error), do: error
-    defp transport_or_error(_operation, _key, %Error.ChecksumMismatch{} = error), do: error
+    defp transport_or_error(_ctx, _operation, _key, %Error.Invalid{} = error), do: error
+    defp transport_or_error(_ctx, _operation, _key, %Error.ChecksumMismatch{} = error), do: error
 
-    defp transport_or_error(operation, key, exception),
-      do: HttpErrors.from_transport(operation, key, exception)
+    defp transport_or_error(ctx, operation, key, exception),
+      do: HttpErrors.from_transport(ctx.service, operation, key, exception)
 
     defp resolve_credential(opts, key, env_key, default_env) do
       case Keyword.get(opts, key) || System.get_env(Keyword.get(opts, env_key) || default_env) do
@@ -432,10 +395,10 @@ if Code.ensure_loaded?(ReqS3) do
 
     defp maybe_put_content_type(put_opts, _ctx), do: put_opts
 
-    defp verify_md5(_data, nil, _key), do: :ok
+    defp verify_md5(_data, %{expected_md5: nil}, _key), do: :ok
 
     # sobelow_skip ["Crypto.WeakHash"]
-    defp verify_md5(data, expected, key) do
+    defp verify_md5(data, %{expected_md5: expected} = ctx, key) do
       case Base.encode64(:erlang.md5(data)) do
         ^expected ->
           :ok
@@ -443,6 +406,7 @@ if Code.ensure_loaded?(ReqS3) do
         actual ->
           {:error,
            %Error.ChecksumMismatch{
+             service: ctx.service,
              operation: :download,
              key: key,
              algorithm: :md5,
