@@ -2,7 +2,7 @@ defmodule AshStorage.PurgeMarkedPgTest do
   use AshStorage.RepoCase, async: false
   use Oban.Testing, repo: AshStorage.TestRepo
 
-  import AshStorage.Test.Helpers, only: [worker: 2]
+  import AshStorage.Test.Helpers, only: [worker: 2, source: 1]
   import ExUnit.CaptureLog
 
   alias AshStorage.Operations
@@ -26,7 +26,7 @@ defmodule AshStorage.PurgeMarkedPgTest do
   # A blob with its file and no attachment row, in `state`
   defp seeded!(state, attrs \\ %{}) do
     key = AshStorage.generate_key()
-    :ok = Store.upload(key, "x", Context.new([]))
+    {:ok, _} = Store.upload(key, source("x"), Context.new([]))
 
     Ash.Seed.seed!(
       PgBlob,

@@ -94,6 +94,11 @@ defmodule AshStorage.Operations do
   `bind_actor?: true` without an actor that has an identity with
   `{:error, :actor_not_bindable}`; in both cases no blob is created.
 
+  A service that does not grant `:direct_upload`, such as
+  `AshStorage.Service.Disk`, gives
+  `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`, and
+  no blob is created.
+
   The blob's key follows the attachment's `path`, called with a `nil` changeset.
   When the key breaks the rules in `AshStorage.Key`, the result is
   `{:error, {:invalid_storage_key, reason, key}}` and no blob is created. When
@@ -135,6 +140,13 @@ defmodule AshStorage.Operations do
 
     with {:ok, target} <- resolve_for_direct_upload(resource, attachment_name),
          {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
+         :ok <-
+           AshStorage.Pipeline.Service.check_grant(
+             service_mod,
+             ctx,
+             :direct_upload,
+             :direct_upload
+           ),
          # Everything that refuses the id is checked before the row exists
          {:ok, plan} <- SignedId.check(target, scope, sign_opts) do
       arg_opts = Keyword.take(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])

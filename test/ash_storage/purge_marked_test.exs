@@ -1,6 +1,8 @@
 defmodule AshStorage.PurgeMarkedTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   import ExUnit.CaptureLog
 
   alias AshStorage.Operations
@@ -32,7 +34,7 @@ defmodule AshStorage.PurgeMarkedTest do
   # A blob with its file and no attachment row, in `state`
   defp seeded!(resource \\ Blob, state, attrs \\ %{}) do
     key = AshStorage.generate_key()
-    :ok = Store.upload(key, "x", Context.new([]))
+    {:ok, _} = Store.upload(key, source("x"), Context.new([]))
 
     Ash.Seed.seed!(
       resource,

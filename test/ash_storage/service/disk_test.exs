@@ -1,6 +1,8 @@
 defmodule AshStorage.Service.DiskTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Error
   alias AshStorage.Service.Context
   alias AshStorage.Service.Disk
@@ -16,25 +18,24 @@ defmodule AshStorage.Service.DiskTest do
 
   describe "upload/3" do
     test "uploads binary data", %{ctx: ctx, root: root} do
-      assert :ok = Disk.upload("test.txt", "hello world", ctx)
+      assert {:ok, %{}} = Disk.upload("test.txt", source("hello world"), ctx)
       assert File.read!(Path.join(root, "test.txt")) == "hello world"
     end
 
     test "uploads iolist data", %{ctx: ctx, root: root} do
-      assert :ok = Disk.upload("test.txt", ["hello", " ", "world"], ctx)
+      assert {:ok, %{}} = Disk.upload("test.txt", source(["hello", " ", "world"]), ctx)
       assert File.read!(Path.join(root, "test.txt")) == "hello world"
     end
 
-    test "uploads file stream", %{ctx: ctx, root: root} do
-      source = Path.join(root, "source.txt")
-      File.write!(source, "streamed content")
+    test "writes a source of several chunks", %{ctx: ctx, root: root} do
+      data = :binary.copy("0123456789abcdef", 16_384)
 
-      assert :ok = Disk.upload("dest.txt", File.stream!(source), ctx)
-      assert File.read!(Path.join(root, "dest.txt")) == "streamed content"
+      assert {:ok, %{}} = Disk.upload("dest.txt", source(data), ctx)
+      assert File.read!(Path.join(root, "dest.txt")) == data
     end
 
     test "creates nested directories as needed", %{ctx: ctx, root: root} do
-      assert :ok = Disk.upload("a/b/c/test.txt", "nested", ctx)
+      assert {:ok, %{}} = Disk.upload("a/b/c/test.txt", source("nested"), ctx)
       assert File.read!(Path.join(root, "a/b/c/test.txt")) == "nested"
     end
   end
@@ -47,20 +48,19 @@ defmodule AshStorage.Service.DiskTest do
       defp mode(path), do: File.stat!(path).mode &&& 0o777
 
       test "a new file is readable and writable by its owner only", %{ctx: ctx, root: root} do
-        assert :ok = Disk.upload("test.txt", "hello", ctx)
+        assert {:ok, %{}} = Disk.upload("test.txt", source("hello"), ctx)
         assert mode(Path.join(root, "test.txt")) == 0o600
       end
 
-      test "an iolist and a file stream get the same mode", %{ctx: ctx, root: root} do
-        source = Path.join(root, "source.txt")
-        File.write!(source, "streamed")
+      test "a small and a large file get the same mode", %{ctx: ctx, root: root} do
+        large = :binary.copy("x", 200_000)
 
-        assert :ok = Disk.upload("list.txt", ["a", "b"], ctx)
-        assert :ok = Disk.upload("stream.txt", File.stream!(source), ctx)
+        assert {:ok, %{}} = Disk.upload("small.txt", source(["a", "b"]), ctx)
+        assert {:ok, %{}} = Disk.upload("large.txt", source(large), ctx)
 
-        assert mode(Path.join(root, "list.txt")) == 0o600
-        assert mode(Path.join(root, "stream.txt")) == 0o600
-        assert File.read!(Path.join(root, "stream.txt")) == "streamed"
+        assert mode(Path.join(root, "small.txt")) == 0o600
+        assert mode(Path.join(root, "large.txt")) == 0o600
+        assert File.read!(Path.join(root, "large.txt")) == large
       end
 
       test "directories it creates are owner-only, existing ones are left alone", %{
@@ -71,7 +71,7 @@ defmodule AshStorage.Service.DiskTest do
         File.chmod!(Path.join(root, "shared"), 0o755)
         root_mode = mode(root)
 
-        assert :ok = Disk.upload("shared/a/b/test.txt", "nested", ctx)
+        assert {:ok, %{}} = Disk.upload("shared/a/b/test.txt", source("nested"), ctx)
 
         assert mode(Path.join(root, "shared/a")) == 0o700
         assert mode(Path.join(root, "shared/a/b")) == 0o700
@@ -83,7 +83,7 @@ defmodule AshStorage.Service.DiskTest do
         root = Path.join(tmp_dir, "new/root")
         ctx = Context.new(root: root)
 
-        assert :ok = Disk.upload("test.txt", "hello", ctx)
+        assert {:ok, %{}} = Disk.upload("test.txt", source("hello"), ctx)
         assert mode(root) == 0o700
         assert mode(Path.join(tmp_dir, "new")) == 0o700
       end
@@ -93,7 +93,7 @@ defmodule AshStorage.Service.DiskTest do
         File.write!(path, "old")
         File.chmod!(path, 0o644)
 
-        assert :ok = Disk.upload("test.txt", "new", ctx)
+        assert {:ok, %{}} = Disk.upload("test.txt", source("new"), ctx)
         assert File.read!(path) == "new"
         assert mode(path) == 0o600
       end
@@ -105,7 +105,7 @@ defmodule AshStorage.Service.DiskTest do
         File.mkdir!(Path.join(root, "dir"))
         File.chmod!(Path.join(root, "dir"), 0o755)
 
-        assert {:error, %Error.Invalid{reason: :eisdir}} = Disk.upload("dir", "data", ctx)
+        assert {:error, %Error.Invalid{reason: :eisdir}} = Disk.upload("dir", source("data"), ctx)
         assert mode(Path.join(root, "dir")) == 0o755
       end
 
@@ -116,7 +116,7 @@ defmodule AshStorage.Service.DiskTest do
         File.mkdir_p!(Path.join(root, "control/dir"))
         File.write!(Path.join(root, "control/file"), "x")
 
-        assert :ok = Disk.upload("a/b/test.txt", "hello", ctx)
+        assert {:ok, %{}} = Disk.upload("a/b/test.txt", source("hello"), ctx)
 
         assert mode(Path.join(root, "a/b/test.txt")) == mode(Path.join(root, "control/file"))
         assert mode(Path.join(root, "a/b")) == mode(Path.join(root, "control/dir"))
@@ -129,14 +129,14 @@ defmodule AshStorage.Service.DiskTest do
       File.write!(Path.join(root, "file"), "x")
 
       assert {:error, %Error.Invalid{operation: :upload, reason: :enotdir}} =
-               Disk.upload("file/nested/test.txt", "data", ctx)
+               Disk.upload("file/nested/test.txt", source("data"), ctx)
     end
 
     test "an invalid :owner_only option raises before anything is created", %{root: root} do
       ctx = Context.new(root: root, owner_only: nil)
 
       assert_raise ArgumentError, ~r/invalid :owner_only option nil/, fn ->
-        Disk.upload("a/test.txt", "data", ctx)
+        Disk.upload("a/test.txt", source("data"), ctx)
       end
 
       refute File.exists?(Path.join(root, "a"))
@@ -205,17 +205,6 @@ defmodule AshStorage.Service.DiskTest do
 
     test "returns ok for missing file", %{ctx: ctx} do
       assert :ok = Disk.delete("nonexistent.txt", ctx)
-    end
-  end
-
-  describe "exists?/2" do
-    test "returns true for existing file", %{ctx: ctx, root: root} do
-      File.write!(Path.join(root, "test.txt"), "hello")
-      assert {:ok, true} = Disk.exists?("test.txt", ctx)
-    end
-
-    test "returns false for missing file", %{ctx: ctx} do
-      assert {:ok, false} = Disk.exists?("nonexistent.txt", ctx)
     end
   end
 
@@ -388,17 +377,12 @@ defmodule AshStorage.Service.DiskTest do
     test "without a :root every call is invalid" do
       ctx = Context.new(base_url: "/files")
 
-      assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.upload("k", "data", ctx)
+      assert {:error, %Error.Invalid{reason: :missing_root}} =
+               Disk.upload("k", source("data"), ctx)
+
       assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.download("k", ctx)
       assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.head("k", ctx)
       assert {:error, %Error.Invalid{reason: :missing_root}} = Disk.delete("k", ctx)
-    end
-
-    test "a direct upload without a :base_url is invalid", %{root: root} do
-      ctx = Context.new(root: root)
-
-      assert {:error, %Error.Invalid{operation: :direct_upload, reason: :missing_base_url}} =
-               Disk.direct_upload("k", ctx)
     end
 
     test "any other file-system error is unavailable", %{ctx: ctx} do
@@ -429,26 +413,6 @@ defmodule AshStorage.Service.DiskTest do
     end
   end
 
-  describe "direct_upload/2" do
-    test "generates upload URL and headers", %{ctx: ctx} do
-      assert {:ok, %{url: url, headers: headers}} = Disk.direct_upload("my-key", ctx)
-      assert url == "http://localhost:4000/storage/disk/my-key"
-      assert headers["content-type"] == "application/octet-stream"
-    end
-
-    test "uses provided content_type", %{root: root} do
-      ctx =
-        Context.new(
-          root: root,
-          base_url: "http://localhost:4000/storage",
-          content_type: "image/png"
-        )
-
-      assert {:ok, %{headers: headers}} = Disk.direct_upload("my-key", ctx)
-      assert headers["content-type"] == "image/png"
-    end
-  end
-
   describe "unsafe keys" do
     # The service root is a subdirectory of tmp_dir, so every escape target
     # stays inside this test's tmp_dir.
@@ -473,14 +437,14 @@ defmodule AshStorage.Service.DiskTest do
     } do
       for key <- unsafe_keys(outside) do
         assert {:error, %Error.Invalid{reason: :invalid_key}} =
-                 Disk.upload(key, "overwritten", ctx),
+                 Disk.upload(key, source("overwritten"), ctx),
                "key: #{key}"
       end
 
       assert File.read!(outside) == "secret"
 
       assert {:error, %Error.Invalid{reason: :invalid_key}} =
-               Disk.upload("../new_dir/file.txt", "data", ctx)
+               Disk.upload("../new_dir/file.txt", source("data"), ctx)
 
       refute File.exists?(Path.join(tmp_dir, "new_dir"))
     end
@@ -524,15 +488,8 @@ defmodule AshStorage.Service.DiskTest do
       assert File.exists?(outside)
     end
 
-    test "exists?/2 rejects them", %{ctx: ctx, outside: outside} do
-      for key <- unsafe_keys(outside) do
-        assert {:error, %Error.Invalid{reason: :invalid_key}} = Disk.exists?(key, ctx),
-               "key: #{key}"
-      end
-    end
-
     test "keys with .. that stay inside the root are allowed", %{ctx: ctx, root: root} do
-      assert :ok = Disk.upload("a/../inside.txt", "hello", ctx)
+      assert {:ok, %{}} = Disk.upload("a/../inside.txt", source("hello"), ctx)
       assert File.read!(Path.join(root, "inside.txt")) == "hello"
       assert {:ok, "hello"} = Disk.download("b/../inside.txt", ctx)
     end
@@ -553,7 +510,7 @@ defmodule AshStorage.Service.DiskTest do
       content = :crypto.strong_rand_bytes(1024)
       key = "round-trip-#{System.unique_integer([:positive])}"
 
-      assert :ok = Disk.upload(key, content, ctx)
+      assert {:ok, %{}} = Disk.upload(key, source(content), ctx)
       assert {:ok, ^content} = Disk.download(key, ctx)
     end
   end

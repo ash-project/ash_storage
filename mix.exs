@@ -119,6 +119,7 @@ defmodule AshStorage.MixProject do
           AshStorage.Service.AzureBlob,
           AshStorage.Service.Disk,
           AshStorage.Service.S3,
+          AshStorage.Service.Source,
           AshStorage.Service.Test
         ],
         Plugs: [

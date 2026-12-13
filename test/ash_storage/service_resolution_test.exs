@@ -4,7 +4,7 @@ defmodule AshStorage.ServiceResolutionTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureLog
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, source: 1]
 
   alias AshStorage.Error.UnknownService
   alias AshStorage.Operations
@@ -91,7 +91,7 @@ defmodule AshStorage.ServiceResolutionTest do
 
     {:ok, data} = Store.download(blob.key, Context.new([]))
     :ok = Store.delete(blob.key, Context.new([]))
-    :ok = Disk.upload(blob.key, data, old_ctx())
+    {:ok, _} = Disk.upload(blob.key, source(data), old_ctx())
 
     {post, Ash.Seed.update!(blob, %{service_name: "old"})}
   end
@@ -182,7 +182,7 @@ defmodule AshStorage.ServiceResolutionTest do
         )
 
       blob = upload |> prepared_blob!(@blob) |> Ash.Seed.update!(%{service_name: "old"})
-      :ok = Disk.upload(blob.key, "abc", old_ctx())
+      {:ok, _} = Disk.upload(blob.key, source("abc"), old_ctx())
 
       post =
         Post
@@ -205,7 +205,7 @@ defmodule AshStorage.ServiceResolutionTest do
         )
 
       blob = upload |> prepared_blob!(@blob) |> Ash.Seed.update!(%{service_name: "old"})
-      :ok = Disk.upload(blob.key, "one\ntwo", old_ctx())
+      {:ok, _} = Disk.upload(blob.key, source("one\ntwo"), old_ctx())
 
       Post
       |> Ash.create!(%{})

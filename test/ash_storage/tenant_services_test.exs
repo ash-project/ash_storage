@@ -5,7 +5,7 @@ defmodule AshStorage.TenantServicesTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureIO
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 3, signed_id: 4]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 3, signed_id: 4, source: 1]
 
   alias AshStorage.Error.Invalid
   alias AshStorage.Operations
@@ -283,7 +283,7 @@ defmodule AshStorage.TenantServicesTest do
         assert opts == [bucket: "bucket-#{tenant}"]
 
         blob = prepared_blob!(upload, @blob, tenant: tenant)
-        :ok = AshStorage.Service.Test.upload(blob.key, "abc", Context.new([]))
+        {:ok, _} = AshStorage.Service.Test.upload(blob.key, source("abc"), Context.new([]))
 
         @post
         |> Ash.create!(%{}, tenant: tenant)

@@ -2,6 +2,8 @@ defmodule AshStorage.Service.MirrorTest do
   # Changes the application's configuration
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   import ExUnit.CaptureIO
 
   alias AshStorage.Error.{Denied, NotFound, Unavailable}
@@ -12,12 +14,26 @@ defmodule AshStorage.Service.MirrorTest do
   @primary_table :"#{__MODULE__}.Primary"
   @secondary_table :"#{__MODULE__}.Secondary"
 
-  defmodule PrimaryWithAttrs do
+  # Keeps the state `%{"kept_by" => name}`, and tells the test the state
+  # each read and delete gets
+  defmodule KeepsState do
     @moduledoc false
     use AshStorage.Test.StubService
 
     @impl true
-    def upload(_, _, _), do: {:ok, %{encryption_key: "primary-key"}}
+    def upload(_key, _source, ctx), do: {:ok, %{state: %{"kept_by" => "#{ctx.service}"}}}
+
+    @impl true
+    def download(key, ctx) do
+      send(self(), {:download, ctx.service, ctx.state})
+      {:error, %AshStorage.Error.NotFound{operation: :download, key: key}}
+    end
+
+    @impl true
+    def delete(_key, ctx) do
+      send(self(), {:delete, ctx.service, ctx.state})
+      :ok
+    end
   end
 
   defmodule FailingUpload do
@@ -27,6 +43,15 @@ defmodule AshStorage.Service.MirrorTest do
     @impl true
     def upload(key, _, _),
       do: {:error, %AshStorage.Error.Unavailable{operation: :upload, key: key, reason: 503}}
+  end
+
+  # Stores nothing and returns a bare `:ok`, which upload/3 may not
+  defmodule BareOk do
+    @moduledoc false
+    use AshStorage.Test.StubService
+
+    @impl true
+    def upload(_key, _source, _ctx), do: :ok
   end
 
   defmodule ErroringDownload do
@@ -87,8 +112,10 @@ defmodule AshStorage.Service.MirrorTest do
                name: :"Elixir.AshStorage.Service.MirrorTest.Secondary",
                base_url: "http://secondary.test"}
 
-      service :with_attrs, {AshStorage.Service.MirrorTest.PrimaryWithAttrs, []}
+      service :keeps_a, {AshStorage.Service.MirrorTest.KeepsState, []}
+      service :keeps_b, {AshStorage.Service.MirrorTest.KeepsState, []}
       service :failing_upload, {AshStorage.Service.MirrorTest.FailingUpload, []}
+      service :bare_ok, {AshStorage.Service.MirrorTest.BareOk, []}
       service :erroring_download, {AshStorage.Service.MirrorTest.ErroringDownload, []}
       service :failing_delete, {AshStorage.Service.MirrorTest.FailingDelete, []}
       service :unavailable_delete, {AshStorage.Service.MirrorTest.UnavailableDelete, []}
@@ -99,11 +126,23 @@ defmodule AshStorage.Service.MirrorTest do
 
       service :mirror, {AshStorage.Service.Mirror, primary: :primary, mirrors: [:secondary]}
 
-      service :attrs_mirror,
-              {AshStorage.Service.Mirror, primary: :with_attrs, mirrors: [:secondary]}
+      service :state_mirror,
+              {AshStorage.Service.Mirror, primary: :keeps_a, mirrors: [:secondary, :keeps_b]}
+
+      service :mirror_state, {AshStorage.Service.Mirror, primary: :primary, mirrors: [:keeps_b]}
 
       service :failing_mirror,
               {AshStorage.Service.Mirror, primary: :primary, mirrors: [:failing_upload]}
+
+      service :keeps_then_fails,
+              {AshStorage.Service.Mirror,
+               primary: :keeps_a, mirrors: [:secondary, :failing_upload, :keeps_b]}
+
+      service :bare_mirror,
+              {AshStorage.Service.Mirror, primary: :primary, mirrors: [:bare_ok]}
+
+      service :a_then_b, {AshStorage.Service.Mirror, primary: :keeps_a, mirrors: [:keeps_b]}
+      service :b_then_a, {AshStorage.Service.Mirror, primary: :keeps_b, mirrors: [:keeps_a]}
 
       service :erroring_mirror,
               {AshStorage.Service.Mirror, primary: :erroring_download, mirrors: [:secondary]}
@@ -142,26 +181,58 @@ defmodule AshStorage.Service.MirrorTest do
   end
 
   defp stored?(table, key), do: TestService.exists?(key, name: table)
-  defp put(table, key, data), do: :ok = TestService.upload(key, data, Context.new(name: table))
+
+  defp put(table, key, data),
+    do: {:ok, _} = TestService.upload(key, source(data), Context.new(name: table))
 
   describe "upload/3" do
     test "writes to every child" do
-      assert :ok == Mirror.upload("file.txt", "hello", ctx(:mirror))
+      assert {:ok, %{}} == Mirror.upload("file.txt", source("hello"), ctx(:mirror))
 
       assert stored?(@primary_table, "file.txt")
       assert stored?(@secondary_table, "file.txt")
     end
 
-    test "returns what the primary returns beyond :ok" do
-      assert {:ok, %{encryption_key: "primary-key"}} ==
-               Mirror.upload("file.txt", "hi", ctx(:attrs_mirror))
+    test "keeps the children's states by name, a key only for a child that kept one" do
+      assert {:ok,
+              %{
+                state: %{
+                  "keeps_a" => %{"kept_by" => "keeps_a"},
+                  "keeps_b" => %{"kept_by" => "keeps_b"}
+                }
+              }} == Mirror.upload("file.txt", source("hi"), ctx(:state_mirror))
+
+      assert {:ok, %{state: %{"keeps_b" => %{"kept_by" => "keeps_b"}}}} ==
+               Mirror.upload("file.txt", source("hi"), ctx(:mirror_state))
     end
 
-    test "stops at a child's error and returns it" do
-      assert {:error, %Unavailable{reason: 503}} =
-               Mirror.upload("file.txt", "hi", ctx(:failing_mirror))
+    test "keeps no state when no child keeps one" do
+      assert {:ok, %{}} == Mirror.upload("file.txt", source("hi"), ctx(:mirror))
+    end
 
-      assert stored?(@primary_table, "file.txt")
+    test "stops at a child's error, deletes the file from the children that stored it, and returns the error" do
+      assert {:error, %Unavailable{reason: 503}} =
+               Mirror.upload("file.txt", source("hi"), ctx(:failing_mirror))
+
+      refute stored?(@primary_table, "file.txt")
+    end
+
+    test "the delete after a child's error gives each child that stored the state it returned" do
+      assert {:error, %Unavailable{reason: 503}} =
+               Mirror.upload("file.txt", source("hi"), ctx(:keeps_then_fails))
+
+      assert_received {:delete, :keeps_a, %{"kept_by" => "keeps_a"}}
+      refute stored?(@secondary_table, "file.txt")
+      # the child after the failing one was never written to
+      refute_received {:delete, :keeps_b, _}
+    end
+
+    test "a child's result that upload/3 may not return is the Mirror's error" do
+      assert {:error, %ArgumentError{message: message}} =
+               Mirror.upload("file.txt", source("hi"), ctx(:bare_mirror))
+
+      assert message =~ "#{inspect(BareOk)}.upload/3 returned :ok"
+      refute stored?(@primary_table, "file.txt")
     end
   end
 
@@ -180,7 +251,6 @@ defmodule AshStorage.Service.MirrorTest do
       assert {:ok, stream} = Mirror.stream_download("file.txt", ctx(:mirror))
       assert Enum.join(stream) == "secondary-bytes"
       assert {:ok, %{byte_size: 15}} = Mirror.head("file.txt", ctx(:mirror))
-      assert {:ok, true} == Mirror.exists?("file.txt", ctx(:mirror))
     end
 
     test "are NotFound when no child has the file" do
@@ -188,7 +258,6 @@ defmodule AshStorage.Service.MirrorTest do
                Mirror.download("missing.txt", ctx(:mirror))
 
       assert {:error, %NotFound{operation: :head}} = Mirror.head("missing.txt", ctx(:mirror))
-      assert {:ok, false} == Mirror.exists?("missing.txt", ctx(:mirror))
     end
 
     test "return an error other than NotFound as it is" do
@@ -199,7 +268,7 @@ defmodule AshStorage.Service.MirrorTest do
     end
 
     test "pass the context on, with the child's name and options" do
-      Mirror.upload("file.txt", "hello", ctx(:mirror))
+      Mirror.upload("file.txt", source("hello"), ctx(:mirror))
       bad = Context.put_expected_md5(ctx(:mirror), Base.encode64(:erlang.md5("not-hello")))
 
       assert {:error, %AshStorage.Error.ChecksumMismatch{service: :primary}} =
@@ -210,9 +279,41 @@ defmodule AshStorage.Service.MirrorTest do
     end
   end
 
+  test "each child gets the entry under its name back" do
+    state = %{
+      "keeps_a" => %{"kept_by" => "keeps_a"},
+      "keeps_b" => %{"kept_by" => "keeps_b"}
+    }
+
+    ctx = %{ctx(:state_mirror) | state: state}
+
+    assert {:error, %NotFound{}} = Mirror.download("file.txt", ctx)
+    assert_received {:download, :keeps_a, %{"kept_by" => "keeps_a"}}
+    assert_received {:download, :keeps_b, %{"kept_by" => "keeps_b"}}
+
+    assert :ok = Mirror.delete("file.txt", ctx)
+    assert_received {:delete, :keeps_a, %{"kept_by" => "keeps_a"}}
+    assert_received {:delete, :keeps_b, %{"kept_by" => "keeps_b"}}
+  end
+
+  test "each child keeps its state when the primary and a mirror swap roles" do
+    assert {:ok, %{state: state}} = Mirror.upload("file.txt", source("hi"), ctx(:a_then_b))
+
+    # the definition changed: keeps_b is the primary now
+    ctx = %{ctx(:b_then_a) | state: state}
+
+    assert {:error, %NotFound{}} = Mirror.download("file.txt", ctx)
+    assert_received {:download, :keeps_b, %{"kept_by" => "keeps_b"}}
+    assert_received {:download, :keeps_a, %{"kept_by" => "keeps_a"}}
+
+    assert :ok = Mirror.delete("file.txt", ctx)
+    assert_received {:delete, :keeps_b, %{"kept_by" => "keeps_b"}}
+    assert_received {:delete, :keeps_a, %{"kept_by" => "keeps_a"}}
+  end
+
   describe "delete/2" do
     test "deletes from every child" do
-      Mirror.upload("file.txt", "data", ctx(:mirror))
+      Mirror.upload("file.txt", source("data"), ctx(:mirror))
       assert :ok == Mirror.delete("file.txt", ctx(:mirror))
 
       refute stored?(@primary_table, "file.txt")
@@ -236,15 +337,13 @@ defmodule AshStorage.Service.MirrorTest do
     end
   end
 
-  describe "url/2 and direct_upload/2" do
-    test "url/2 only consults the primary" do
-      assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx(:mirror))
-    end
+  test "url/2 only consults the primary" do
+    assert "http://primary.test/photo.jpg" == Mirror.url("photo.jpg", ctx(:mirror))
+  end
 
-    test "direct_upload/2 only consults the primary" do
-      assert {:ok, %{url: url, method: :put}} = Mirror.direct_upload("photo.jpg", ctx(:mirror))
-      assert url == "http://primary.test/direct/photo.jpg"
-    end
+  test "grants no capability, so a direct upload on a Mirror is refused" do
+    assert [] == Mirror.capabilities(ctx(:mirror))
+    refute function_exported?(Mirror, :direct_upload, 2)
   end
 
   test "a child with :tenant_opts gets the Mirror's tenant" do
@@ -253,7 +352,9 @@ defmodule AshStorage.Service.MirrorTest do
     TestService.start(name: table)
     TestService.reset!(name: table)
 
-    assert :ok == Mirror.upload("file.txt", "hello", ctx(:tenant_mirror, tenant: tenant))
+    assert {:ok, %{}} ==
+             Mirror.upload("file.txt", source("hello"), ctx(:tenant_mirror, tenant: tenant))
+
     assert stored?(table, "file.txt")
     assert stored?(@secondary_table, "file.txt")
   end
@@ -266,7 +367,9 @@ defmodule AshStorage.Service.MirrorTest do
 
     blob = Ash.Resource.put_metadata(struct(Blob), :tenant, tenant)
 
-    assert :ok == Mirror.upload("file.txt", "hello", ctx(:tenant_mirror, blob: blob))
+    assert {:ok, %{}} ==
+             Mirror.upload("file.txt", source("hello"), ctx(:tenant_mirror, blob: blob))
+
     assert stored?(table, "file.txt")
   end
 
@@ -284,7 +387,7 @@ defmodule AshStorage.Service.MirrorTest do
         reason = {:mirror_as_child, unquote(child)}
 
         assert {:error, %AshStorage.Error.Invalid{operation: :upload, reason: ^reason}} =
-                 Mirror.upload("file.txt", "hello", ctx)
+                 Mirror.upload("file.txt", source("hello"), ctx)
 
         refute stored?(@primary_table, "file.txt")
 

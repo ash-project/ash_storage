@@ -7,7 +7,7 @@ defmodule AshStorage.BlobStateTest do
 
   alias AshStorage.Operations
   alias AshStorage.Pipeline.{Purge, Scope}
-  alias AshStorage.Test.{Blob, NoHeadPost, Post}
+  alias AshStorage.Test.{Blob, Post}
 
   defp post!(resource \\ Post), do: Ash.create!(resource, %{title: "state"})
 
@@ -31,9 +31,9 @@ defmodule AshStorage.BlobStateTest do
     assert %DateTime{} = blob.updated_at
   end
 
-  test "the attach that adopts a direct upload makes it :stored, without head/2" do
-    post = post!(NoHeadPost)
-    blob = direct_upload!(NoHeadPost, :cover_image, "d", [])
+  test "the attach that adopts a direct upload makes it :stored" do
+    post = post!()
+    blob = direct_upload!(Post, :cover_image, "d", [])
     assert reload(blob).state == :pending
 
     assert {:ok, _} = adopt(post, blob)
@@ -41,11 +41,11 @@ defmodule AshStorage.BlobStateTest do
   end
 
   test "a second record adopting a stored blob does not move its updated_at" do
-    blob = direct_upload!(NoHeadPost, :cover_image, "d", [])
-    {:ok, _} = adopt(post!(NoHeadPost), blob)
+    blob = direct_upload!(Post, :cover_image, "d", [])
+    {:ok, _} = adopt(post!(), blob)
     stored = reload(blob)
 
-    {:ok, _} = adopt(post!(NoHeadPost), blob)
+    {:ok, _} = adopt(post!(), blob)
 
     again = reload(blob)
     assert again.state == :stored

@@ -5,9 +5,9 @@ defmodule AshStorage.Test.ChecksumVerifyingService do
   use AshStorage.Test.DelegatingService
 
   @impl true
-  def upload(key, data, ctx) do
-    case verify(ctx.expected_md5, data) do
-      :ok -> AshStorage.Service.Test.upload(key, data, ctx)
+  def upload(key, source, ctx) do
+    case verify(ctx.expected_md5, AshStorage.Service.Source.binary(source)) do
+      :ok -> AshStorage.Service.Test.upload(key, source, ctx)
       {:error, error} -> {:error, %{error | key: key}}
     end
   end

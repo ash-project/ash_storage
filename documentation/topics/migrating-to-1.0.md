@@ -1180,8 +1180,8 @@ What changed:
   or one that runs that action, does not compile, and the error shows the
   trigger to write instead. A trigger named `:generate_variant` without a
   `where` does not compile either.
-- The library no longer writes a blob's `metadata`, except with what a
-  service's `upload/3` returns for a new file.
+- The library no longer writes a blob's `metadata` after the blob is
+  created.
 
 Who this affects: every application with `generate: :oban` variants, and
 every application with a blob table.
@@ -1567,8 +1567,7 @@ accept list could change them. Now:
 
 Relationships stay public. The generated actions accept no input; the library
 sets the attributes itself. `metadata` is public and writable. It holds what
-your code writes to it and what a service's `upload/3` returned for the file;
-the library does not change it afterwards.
+your code writes to it; the library does not change it afterwards.
 
 - A JSON:API or GraphQL layer over a blob resource shows only `id`,
   `filename`, `metadata`, `content_type`, `byte_size`, the relationships and
@@ -1841,8 +1840,6 @@ algorithm can be added later without guessing what an existing value is.
   against the service, which reports an MD5, so `prepare_direct_upload/3`
   refuses it with `{:error, :checksum_unverifiable}` before the client
   uploads.
-- A service's `upload/3` may return a `:checksum` bare or tagged; it is
-  stored tagged.
 - A value with an unknown tag fails a download with
   `{:error, {:invalid_checksum, :unknown_algorithm, value}}`.
 
@@ -2523,3 +2520,200 @@ end
 ```
 
 `delete/2` returns `:ok` for a key with no file, not `NotFound`.
+
+### A service states what it grants
+
+What changed: a service implements `capabilities/1`, which lists what may
+be done with it as its context configures it, and `head/2`, which is no
+longer optional. It should `use AshStorage.Service` rather than set
+`@behaviour AshStorage.Service`, so that a later version can give an
+optional callback a default without breaking it. The callbacks
+`exists?/2`, `upload_many/2` and `delete_many/2` are removed: the library
+never called the last two, and `head/2` answers what `exists?/2` did.
+
+The only capability so far is `:direct_upload`: a service that grants it
+takes `AshStorage.Operations.prepare_direct_upload/3`, which calls its
+`direct_upload/2`. Without it that call returns
+`{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
+before any blob is created. `AshStorage.Service.S3`,
+`AshStorage.Service.AzureBlob` and `AshStorage.Service.Test` grant it.
+`AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
+their `direct_upload/2` is removed: Disk's returned a URL that nothing
+received (#81), and a Mirror's went to its primary alone (#78). A name
+outside the known capabilities raises `ArgumentError` naming the module,
+and `AshStorage.Services.validate!/1` reports it, as it reports a module
+without `capabilities/1` or `head/2`, one whose `capabilities/1` does not
+return a list, and one that grants `:direct_upload` without
+`direct_upload/2`.
+
+A direct upload is confirmed with `head/2` before it is attached. A service
+without `head/2` used to skip that check; every service has it now.
+
+Who this affects: custom services; code that calls `exists?/2`,
+`upload_many/2` or `delete_many/2`; applications that prepare direct uploads
+for an attachment on Disk or on a Mirror.
+
+What to do: in a custom service, `use AshStorage.Service`, add
+`capabilities/1` and `head/2`, and remove the three callbacks.
+
+```elixir
+# before
+defmodule MyApp.Storage.CustomService do
+  @behaviour AshStorage.Service
+
+  @impl true
+  def exists?(key, ctx), do: {:ok, MyApp.Store.member?(key, ctx)}
+
+  @impl true
+  def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
+
+  # upload/3, download/2, delete/2, url/2 ...
+end
+```
+
+```elixir
+# after
+defmodule MyApp.Storage.CustomService do
+  use AshStorage.Service
+
+  @impl true
+  def capabilities(_ctx), do: [:direct_upload]
+
+  @impl true
+  def head(key, ctx) do
+    case MyApp.Store.stat(key, ctx) do
+      {:ok, size} -> {:ok, %{etag: nil, content_md5: nil, byte_size: size}}
+      :missing -> {:error, %AshStorage.Error.NotFound{operation: :head, key: key}}
+    end
+  end
+
+  @impl true
+  def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
+
+  # upload/3, download/2, delete/2, url/2 ...
+end
+```
+
+Replace a call of `exists?/2` with `head/2`:
+
+```elixir
+# before
+{:ok, true} = MyApp.Storage.CustomService.exists?(key, ctx)
+
+# after
+{:ok, _info} = MyApp.Storage.CustomService.head(key, ctx)
+```
+
+For an attachment on Disk or on a Mirror that took direct uploads, name a
+service that grants `:direct_upload` on that attachment, or upload through
+the server with `AshStorage.Operations.attach/4`.
+
+### `upload/3` receives a source and returns a state
+
+What changed: `upload/3` receives an `AshStorage.Service.Source` instead of
+the data, and returns `{:ok, %{}}` or `{:ok, %{state: map}}` instead of
+`:ok` or `{:ok, extra_blob_attrs}`. The source carries the bytes, which a
+service reads with `AshStorage.Service.Source.stream/1` or
+`AshStorage.Service.Source.binary/1`, their size, their SHA-256, the
+filename and content type, and a local path when there is one. A result
+with a key other than `:state`, or of another shape, a bare `:ok`
+included, fails the upload with `{:error, %ArgumentError{}}` naming the
+service and the keys, and the file and the blob's row are removed as after
+any failed upload: a service can no longer
+set the blob's attributes (#176), so it can no longer overwrite the
+`metadata` the caller gave, nor set the `checksum`.
+
+Who this affects: custom services, and code that calls a service's
+`upload/3` itself.
+
+What to do: take the source, read the bytes from it, and return a map.
+
+```elixir
+# before
+@impl true
+def upload(key, data, ctx) do
+  with :ok <- MyApp.Store.put(key, IO.iodata_to_binary(data), ctx) do
+    {:ok, %{metadata: %{"etag" => MyApp.Store.etag(key, ctx)}}}
+  end
+end
+```
+
+```elixir
+# after
+@impl true
+def upload(key, %AshStorage.Service.Source{} = source, ctx) do
+  with :ok <- MyApp.Store.put(key, AshStorage.Service.Source.binary(source), ctx) do
+    {:ok, %{state: %{"etag" => MyApp.Store.etag(key, ctx)}}}
+  end
+end
+```
+
+A call of a service's `upload/3` builds the source:
+
+```elixir
+# before
+:ok = AshStorage.Service.Disk.upload(key, "hello", ctx)
+
+# after
+{:ok, %{}} =
+  AshStorage.Service.Disk.upload(key, AshStorage.Service.Source.new("hello"), ctx)
+```
+
+### What a service keeps per blob
+
+What changed: what a service needs to remember about a file goes into its
+state: a map with string keys and JSON values, returned as `:state` from
+`upload/3`. The library writes it on the blob's row when the blob is
+stored, and for a variant when its generation ends, under
+`ash_storage["service"]`, and does not look inside. Every later call for
+that blob gets it back as `ctx.state`: `download/2`, `stream_download/2`,
+`head/2`, `delete/2` and `url/2`. A blob whose service returned no state
+has none. `AshStorage.Service.Mirror` keeps its children's states under
+their names, `%{"primary" => state, "backup" => state}`, and hands each
+child the entry under its name, whatever its role is now, so swapping the
+primary and a mirror keeps every child's state. Renaming a child means
+moving its entry in the rows' state, as renaming any service means moving
+its rows.
+
+Who this affects: custom services that returned attributes to keep on
+the blob, such as an encryption layer's key id.
+
+What to do: return it as `:state` and read it from `ctx.state`.
+
+```elixir
+# before: kept in the blob's metadata, read back from the blob
+def upload(key, data, ctx) do
+  :ok = MyApp.Store.put(key, data, ctx)
+  {:ok, %{metadata: %{"key_id" => ctx.service_opts[:key_id]}}}
+end
+
+def download(key, ctx), do: MyApp.Store.get(key, ctx.blob.metadata["key_id"], ctx)
+```
+
+```elixir
+# after
+def upload(key, source, ctx) do
+  :ok = MyApp.Store.put(key, AshStorage.Service.Source.binary(source), ctx)
+  {:ok, %{state: %{"key_id" => ctx.service_opts[:key_id]}}}
+end
+
+def download(key, ctx), do: MyApp.Store.get(key, ctx.state["key_id"], ctx)
+```
+
+Rows stored before the upgrade have no state: what the service returned
+then is still in the attributes it set, such as `metadata`, and `ctx.state`
+is `nil` for them. Read both places until those rows are gone, or move the
+values into the state. On Postgres, for a service declared as `:encrypted`
+whose rows hold `"key_id"` in `metadata`:
+
+```sql
+UPDATE storage_blobs
+SET ash_storage = jsonb_set(coalesce(ash_storage, '{"v": 1}'::jsonb), '{service}',
+      jsonb_build_object('key_id', metadata -> 'key_id')),
+    metadata = metadata - 'key_id'
+WHERE service_name = 'encrypted' AND metadata ? 'key_id';
+```
+
+It leaves the rows of other services, and rows without the value, as they
+are, and keeps the rest of `ash_storage`. Run it after the rows name their
+service, see "A blob's row names its service".

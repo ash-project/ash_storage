@@ -16,6 +16,10 @@ defmodule AshStorage.Service.Context do
   - `:blob_resource` - the blob resource that declares the service, or `nil`
   - `:blob` - the blob row the call is for, when it is for an existing
     blob; `nil` for a new upload
+  - `:state` - what the service returned as `:state` from `upload/3` for
+    this blob, as the blob's row keeps it, or `nil`. A service that wraps
+    others hands each its part. See "What a service keeps per blob" in
+    `AshStorage.Service`.
   - `:resource` - the host resource module (e.g. `MyApp.Post`) when the call
     comes through one, or `nil`
   - `:attachment` - the `%AttachmentDefinition{}` struct, or `nil`
@@ -50,6 +54,7 @@ defmodule AshStorage.Service.Context do
     :service,
     :blob_resource,
     :blob,
+    :state,
     :resource,
     :attachment,
     :actor,
@@ -64,6 +69,7 @@ defmodule AshStorage.Service.Context do
           service: atom() | nil,
           blob_resource: module() | nil,
           blob: struct() | nil,
+          state: map() | nil,
           resource: module() | nil,
           attachment: struct() | nil,
           actor: term(),
@@ -78,7 +84,7 @@ defmodule AshStorage.Service.Context do
   Build a context from service opts and optional extras.
 
   Recognized keys in `extras`: `:service`, `:blob_resource`, `:blob`,
-  `:resource`, `:attachment`, `:actor`, `:tenant`, `:content_type`,
+  `:state`, `:resource`, `:attachment`, `:actor`, `:tenant`, `:content_type`,
   `:filename`. Anything else is ignored.
   """
   def new(service_opts, extras \\ []) when is_list(service_opts) do
@@ -87,6 +93,7 @@ defmodule AshStorage.Service.Context do
       service: Keyword.get(extras, :service),
       blob_resource: Keyword.get(extras, :blob_resource),
       blob: Keyword.get(extras, :blob),
+      state: Keyword.get(extras, :state),
       resource: Keyword.get(extras, :resource),
       attachment: Keyword.get(extras, :attachment),
       actor: Keyword.get(extras, :actor),

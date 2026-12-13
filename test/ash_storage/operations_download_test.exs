@@ -1,6 +1,8 @@
 defmodule AshStorage.OperationsDownloadTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Operations
   alias AshStorage.Service.Context
   alias AshStorage.Service.Test, as: TestService
@@ -31,7 +33,7 @@ defmodule AshStorage.OperationsDownloadTest do
 
     test "returns checksum_mismatch when stored bytes have been tampered with" do
       blob = attach!()
-      TestService.upload(blob.key, "tampered", AshStorage.Service.Context.new([]))
+      TestService.upload(blob.key, source("tampered"), AshStorage.Service.Context.new([]))
 
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :md5}} =
                Operations.download(blob)
@@ -60,7 +62,7 @@ defmodule AshStorage.OperationsDownloadTest do
       ctx = Context.new([])
       key = "stream-fallback-#{System.unique_integer([:positive])}"
 
-      :ok = TestService.upload(key, "hello world", ctx)
+      {:ok, _} = TestService.upload(key, source("hello world"), ctx)
 
       refute Code.ensure_loaded?(TestService) and
                function_exported?(TestService, :stream_download, 2)
@@ -80,7 +82,7 @@ defmodule AshStorage.OperationsDownloadTest do
       ctx = Context.new([])
       key = "stream-empty-#{System.unique_integer([:positive])}"
 
-      :ok = TestService.upload(key, "", ctx)
+      {:ok, _} = TestService.upload(key, source(""), ctx)
 
       assert {:ok, enum} = Operations.stream_download_from_service(TestService, ctx, key)
       assert Enum.to_list(enum) == []
@@ -90,7 +92,7 @@ defmodule AshStorage.OperationsDownloadTest do
       ctx = Context.new([]) |> Context.put_expected_md5("not-the-real-md5")
       key = "stream-md5-#{System.unique_integer([:positive])}"
 
-      :ok = TestService.upload(key, "hello world", ctx)
+      {:ok, _} = TestService.upload(key, source("hello world"), ctx)
 
       assert {:ok, enum} = Operations.stream_download_from_service(TestService, ctx, key)
       assert collect(enum) == "hello world"
@@ -123,7 +125,7 @@ defmodule AshStorage.OperationsDownloadTest do
 
     test "does not checksum-verify, unlike download/2" do
       blob = attach!()
-      TestService.upload(blob.key, "tampered", Context.new([]))
+      TestService.upload(blob.key, source("tampered"), Context.new([]))
 
       assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :download, algorithm: :md5}} =
                Operations.download(blob)

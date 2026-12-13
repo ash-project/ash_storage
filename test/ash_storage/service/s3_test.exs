@@ -2,6 +2,8 @@ defmodule AshStorage.Service.S3Test do
   # Mutates application config and the environment; keep it out of the async pool.
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   alias AshStorage.Operations
   alias AshStorage.Service.{Context, S3}
   alias AshStorage.Test.{Blob, ConfigurablePost}
@@ -121,7 +123,7 @@ defmodule AshStorage.Service.S3Test do
       missing = %AshStorage.Error.Invalid{reason: :missing_credentials, key: "k"}
 
       assert {:error, %{missing | operation: :download}} == S3.download("k", ctx)
-      assert {:error, %{missing | operation: :exists?}} == S3.exists?("k", ctx)
+      assert {:error, %{missing | operation: :head}} == S3.head("k", ctx)
       assert {:error, %{missing | operation: :direct_upload}} == S3.direct_upload("k", ctx)
 
       assert_raise ArgumentError, ~r/could not generate S3 presigned URL/, fn ->
@@ -180,13 +182,13 @@ defmodule AshStorage.Service.S3Test do
                   key: "k",
                   algorithm: :md5,
                   expected: "YWJjMTIz"
-                }} = S3.upload("k", "data", ctx)
+                }} = S3.upload("k", source("data"), ctx)
       end
     end
 
     test "another 4xx is Invalid" do
       assert {:error, %Error.Invalid{operation: :upload, reason: "InvalidArgument"}} =
-               S3.upload("k", "data", answering(400, s3_error("InvalidArgument")))
+               S3.upload("k", source("data"), answering(400, s3_error("InvalidArgument")))
 
       assert {:error, %Error.Invalid{operation: :delete, reason: 409}} =
                S3.delete("k", answering(409))
@@ -195,7 +197,7 @@ defmodule AshStorage.Service.S3Test do
     test "a 5xx is Unavailable" do
       # 501, which Req does not retry
       assert {:error, %Error.Unavailable{operation: :upload, reason: "NotImplemented"}} =
-               S3.upload("k", "data", answering(501, s3_error("NotImplemented")))
+               S3.upload("k", source("data"), answering(501, s3_error("NotImplemented")))
     end
 
     test "no error holds the response body or a credential" do

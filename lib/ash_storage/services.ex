@@ -257,7 +257,8 @@ defmodule AshStorage.Services do
   The service `name` for a composite service, such as
   `AshStorage.Service.Mirror`, that calls other services by name: the module
   and a context for it, which is `ctx` with `service` and `service_opts`
-  replaced. The name is resolved on `ctx.blob_resource`, with the tenant
+  replaced and `state` set to `nil`, for the composite to fill in with the
+  child's part of its state. The name is resolved on `ctx.blob_resource`, with the tenant
   found as for the composite itself, so a child with `:tenant_opts` gets the
   same tenant.
   """
@@ -270,7 +271,7 @@ defmodule AshStorage.Services do
     tenant = fn -> ctx.tenant || (ctx.blob && blob_tenant(blob_resource, ctx.blob)) end
 
     with {:ok, {module, opts}} <- resolve(blob_resource, name, tenant) do
-      {:ok, {module, %{ctx | service: name, service_opts: opts}}}
+      {:ok, {module, %{ctx | service: name, service_opts: opts, state: nil}}}
     end
   end
 
@@ -318,6 +319,11 @@ defmodule AshStorage.Services do
     declare;
   - a definition that is not a `{module, options}` tuple with a keyword
     list, or whose module cannot be loaded;
+  - a module that does not export `capabilities/1` or `head/2`, whose
+    `capabilities/1` does not return a list, that grants a capability
+    outside those `AshStorage.Service` lists, or grants `:direct_upload`
+    without `direct_upload/2`; the capabilities are read once, with the
+    options the definition fixes;
   - `:tenant_opts` that is not a named capture of arity 1 or `{module,
     function, extra_args}`, whose function is not exported, or on a blob
     resource without multitenancy;
@@ -426,12 +432,69 @@ defmodule AshStorage.Services do
           |> AshStorage.Service.Mirror.stray_option_problems(module, opts)
           |> Enum.map(&"#{inspect(blob_resource)}: #{&1}")
 
-        tenant_opts ++ stray
+        module_problems(blob_resource, name, module, opts) ++ tenant_opts ++ stray
     end
   end
 
   defp definition_problems(blob_resource, name, _definition) do
     ["#{inspect(blob_resource)}: #{inspect(name)} is not defined as a `{module, options}` tuple"]
+  end
+
+  # What is wrong with a service module: no `capabilities/1` or `head/2`, a
+  # `capabilities/1` that does not return a list, a capability
+  # outside the closed set, or one granted without its callback. The
+  # capabilities are read once, with the options the definition fixes.
+  defp module_problems(blob_resource, name, module, opts) do
+    where = "#{inspect(blob_resource)}: #{inspect(name)} names #{inspect(module)}"
+
+    cond do
+      not function_exported?(module, :capabilities, 1) ->
+        ["#{where}, which does not export capabilities/1; see AshStorage.Service"]
+
+      not function_exported?(module, :head, 2) ->
+        ["#{where}, which does not export head/2; see AshStorage.Service"]
+
+      true ->
+        capability_problems(blob_resource, name, module, opts, where)
+    end
+  end
+
+  defp capability_problems(blob_resource, name, module, opts, where) do
+    ctx =
+      Context.new(Keyword.delete(opts, :tenant_opts),
+        service: name,
+        blob_resource: blob_resource
+      )
+
+    case module.capabilities(ctx) do
+      granted when is_list(granted) -> grant_problems(where, module, granted)
+      other -> ["#{where}, whose capabilities/1 returned #{inspect(other)}, not a list"]
+    end
+  end
+
+  defp grant_problems(where, module, granted) do
+    known = AshStorage.Service.known_capabilities()
+
+    unknown =
+      case Enum.reject(granted, &(&1 in known)) do
+        [] ->
+          []
+
+        names ->
+          [
+            "#{where}, whose capabilities/1 grants #{Enum.map_join(names, ", ", &inspect/1)}, " <>
+              "which is not a capability; the capabilities are " <>
+              Enum.map_join(known, ", ", &inspect/1)
+          ]
+      end
+
+    missing =
+      for {capability, function, arity} <- [{:direct_upload, :direct_upload, 2}],
+          capability in granted,
+          not function_exported?(module, function, arity),
+          do: "#{where}, which grants #{inspect(capability)} without #{function}/#{arity}"
+
+    unknown ++ missing
   end
 
   defp tenant_opts_problems(blob_resource, name, tenant_opts) do

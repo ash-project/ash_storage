@@ -10,12 +10,22 @@ defmodule AshStorage.Pipeline.Source do
   #   * binary             - the bytes themselves, not a path.
   #   * iodata             - flattened into a binary.
 
-  defstruct [:data, :byte_size, :checksum, :filename, :content_type, :path, metadata: %{}]
+  defstruct [
+    :data,
+    :byte_size,
+    :checksum,
+    :sha256,
+    :filename,
+    :content_type,
+    :path,
+    metadata: %{}
+  ]
 
   @type t :: %__MODULE__{
           data: binary(),
           byte_size: non_neg_integer(),
           checksum: String.t(),
+          sha256: String.t(),
           filename: String.t(),
           content_type: String.t(),
           metadata: map(),
@@ -39,10 +49,26 @@ defmodule AshStorage.Pipeline.Source do
       data: data,
       byte_size: byte_size(data),
       checksum: AshStorage.Checksum.compute(:md5, data),
+      sha256: Base.encode64(:crypto.hash(:sha256, data)),
       filename: opts[:filename] || filename,
       content_type: opts[:content_type] || content_type,
       metadata: opts[:metadata] || %{},
       path: path(io)
+    }
+  end
+
+  @doc """
+  The `AshStorage.Service.Source` a service's `upload/3` gets for `source`.
+  """
+  @spec to_service(t()) :: AshStorage.Service.Source.t()
+  def to_service(%__MODULE__{} = source) do
+    %AshStorage.Service.Source{
+      body: source.data,
+      byte_size: source.byte_size,
+      checksum: {:sha256, source.sha256},
+      content_type: source.content_type,
+      filename: source.filename,
+      path: source.path
     }
   end
 

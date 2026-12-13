@@ -1,6 +1,8 @@
 defmodule Mix.Tasks.AshStorage.SweepTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.Helpers, only: [source: 1]
+
   import ExUnit.CaptureLog
 
   alias AshStorage.Service.Context
@@ -59,7 +61,7 @@ defmodule Mix.Tasks.AshStorage.SweepTest do
   # A blob with its file and no attachment row, past the grace period
   defp aged!(attrs \\ %{}) do
     key = AshStorage.generate_key()
-    :ok = Store.upload(key, "x", Context.new([]))
+    {:ok, _} = Store.upload(key, source("x"), Context.new([]))
     past = DateTime.add(DateTime.utc_now(), -3, :day)
 
     Ash.Seed.seed!(

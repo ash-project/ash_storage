@@ -4,7 +4,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   require Ash.Query
 
   alias AshStorage.Operations
-  alias AshStorage.Test.{ExtraAttrsPost, NoHeadPost}
+  alias AshStorage.Test.{MultipartEtagPost, StatefulPost}
 
   # A blob resource and a polymorphic attachment resource for the two hosts
   # below, with a service for each whose URLs start with the host's name
@@ -90,7 +90,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
     test "is the record type the host is listed with" do
       assert AshStorage.Info.record_type(Article) == "article"
       assert AshStorage.Info.record_type(Profile) == "profile"
-      assert AshStorage.Info.record_type(NoHeadPost) == "no_head_post"
+      assert AshStorage.Info.record_type(MultipartEtagPost) == "multipart_etag_post"
     end
 
     test "is the same for the host's DSL state" do
@@ -119,7 +119,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
       for {resource, name, record_type} <- [
             {Article, :image, "article"},
             {Article, :files, "article"},
-            {NoHeadPost, :cover_image, "no_head_post"}
+            {MultipartEtagPost, :cover_image, "multipart_etag_post"}
           ] do
         rel = Ash.Resource.Info.relationship(resource, name)
         assert length(rel.filters) == 3
@@ -255,10 +255,10 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
   end
 
   describe "existing support resources (the reported case)" do
-    test "ExtraAttrsPost does not load NoHeadPost's cover_image" do
+    test "StatefulPost does not load MultipartEtagPost's cover_image" do
       id = Ash.UUID.generate()
-      post = Ash.Seed.seed!(ExtraAttrsPost, %{id: id, title: "a"})
-      other = Ash.Seed.seed!(NoHeadPost, %{id: id, title: "b"})
+      post = Ash.Seed.seed!(StatefulPost, %{id: id, title: "a"})
+      other = Ash.Seed.seed!(MultipartEtagPost, %{id: id, title: "b"})
 
       {:ok, %{blob: blob}} = Operations.attach(other, :cover_image, "other's", filename: "o.txt")
 
@@ -267,7 +267,7 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
       assert post.cover_image_url == nil
 
       other = Ash.load!(other, [:cover_image_url, cover_image: :blob])
-      assert other.cover_image.record_type == "no_head_post"
+      assert other.cover_image.record_type == "multipart_etag_post"
       assert other.cover_image.blob.id == blob.id
       assert is_binary(other.cover_image_url)
     end

@@ -8,9 +8,9 @@ defmodule AshStorage.Test.ContextCapturingService do
   use AshStorage.Test.DelegatingService
 
   @impl true
-  def upload(key, data, ctx) do
+  def upload(key, source, ctx) do
     Process.put({__MODULE__, key}, ctx)
-    AshStorage.Service.Test.upload(key, data, ctx)
+    AshStorage.Service.Test.upload(key, source, ctx)
   end
 
   @impl true

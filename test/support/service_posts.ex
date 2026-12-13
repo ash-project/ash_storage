@@ -62,11 +62,6 @@ defmodule AshStorage.Test.ServicePost do
   end
 end
 
-defmodule AshStorage.Test.NoHeadPost do
-  @moduledoc false
-  use AshStorage.Test.ServicePost, service: :no_head
-end
-
 defmodule AshStorage.Test.MultipartEtagPost do
   @moduledoc false
   use AshStorage.Test.ServicePost, service: :multipart_etag
@@ -82,7 +77,7 @@ defmodule AshStorage.Test.ChecksumVerifyingPost do
   use AshStorage.Test.ServicePost, service: :checksum_verifying
 end
 
-defmodule AshStorage.Test.ExtraAttrsPost do
+defmodule AshStorage.Test.StatefulPost do
   @moduledoc false
-  use AshStorage.Test.ServicePost, service: :extra_attrs
+  use AshStorage.Test.ServicePost, service: :stateful
 end

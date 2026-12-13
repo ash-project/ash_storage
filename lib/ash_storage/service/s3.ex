@@ -43,9 +43,12 @@ if Code.ensure_loaded?(ReqS3) do
       `download/2`. Defaults to `false`; see the `AshStorage.Service`
       `download/2` callback docs for the raw-bytes contract.
 
+    ## Capabilities
+
+    `:direct_upload`.
     """
 
-    @behaviour AshStorage.Service
+    use AshStorage.Service
 
     alias AshStorage.Error
     alias AshStorage.Service.HttpErrors
@@ -58,8 +61,12 @@ if Code.ensure_loaded?(ReqS3) do
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
 
     @impl true
-    def upload(key, data, %AshStorage.Service.Context{} = ctx) do
+    def capabilities(_ctx), do: [:direct_upload]
+
+    @impl true
+    def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
+      data = AshStorage.Service.Source.binary(source)
       # Single-PUT only. Multipart uploads need per-part Content-MD5 and a
       # different completion check; see documentation/topics/checksum-verification.md.
       put_opts =
@@ -70,7 +77,7 @@ if Code.ensure_loaded?(ReqS3) do
       with {:ok, request} <- req(ctx, :upload, key) do
         case Req.put(request, put_opts) do
           {:ok, %{status: status}} when status in 200..299 ->
-            :ok
+            {:ok, %{}}
 
           {:ok, %{status: status, body: body}} ->
             {:error,
@@ -130,27 +137,6 @@ if Code.ensure_loaded?(ReqS3) do
 
           {:error, exception} ->
             {:error, HttpErrors.from_transport(ctx.service, :delete, key, exception)}
-        end
-      end
-    end
-
-    @impl true
-    def exists?(key, %AshStorage.Service.Context{} = ctx) do
-      full_key = prefixed_key(key, ctx)
-
-      with {:ok, request} <- req(ctx, :exists?, key) do
-        case Req.head(request, url: "/#{full_key}") do
-          {:ok, %{status: 200}} ->
-            {:ok, true}
-
-          {:ok, %{status: 404}} ->
-            {:ok, false}
-
-          {:ok, %{status: status}} ->
-            {:error, HttpErrors.from_status(ctx.service, :exists?, key, status, nil)}
-
-          {:error, exception} ->
-            {:error, HttpErrors.from_transport(ctx.service, :exists?, key, exception)}
         end
       end
     end
@@ -369,12 +355,8 @@ if Code.ensure_loaded?(ReqS3) do
     defp maybe_put(keyword, _key, nil), do: keyword
     defp maybe_put(keyword, key, value), do: Keyword.put(keyword, key, value)
 
-    # Only set Content-MD5 when the body is an in-memory binary or iodata,
-    # since the header must hash the exact bytes that go on the wire.
-    defp maybe_put_content_md5(put_opts, %{expected_md5: md5}, data)
-         when is_binary(md5) and (is_binary(data) or is_list(data)) do
-      Keyword.put(put_opts, :headers, [{"content-md5", md5}])
-    end
+    defp maybe_put_content_md5(put_opts, %{expected_md5: md5}, _data) when is_binary(md5),
+      do: Keyword.put(put_opts, :headers, [{"content-md5", md5}])
 
     defp maybe_put_content_md5(put_opts, _ctx, _data), do: put_opts
 

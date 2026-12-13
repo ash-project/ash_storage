@@ -7,8 +7,13 @@ defmodule AshStorage.Pipeline.State do
   #       "v" => 1,
   #       "analyzers" => %{"dimensions" => %{"status" => "complete"},
   #                        "file_info" => %{"status" => "error", "error" => "..."}},
+  #       "service" => %{...},
   #       "ext" => %{"<name>" => %{...}}
   #     }
+  #
+  # `"service"` is the state the blob's service returned from `upload/3`,
+  # opaque to the library; it is written when the blob is stored, or when a
+  # variant's generation ends, and nowhere else.
   #
   # The functions over the map are pure. `update/3` reads the row again under
   # the lock on it, inside a transaction where the data layer has them, so
@@ -28,6 +33,15 @@ defmodule AshStorage.Pipeline.State do
     do: Map.put_new(state, "v", @version)
 
   def read(_), do: %{"v" => @version}
+
+  @doc "The state the blob's service keeps for it, or `nil`."
+  @spec service(struct() | map() | nil) :: map() | nil
+  def service(blob_or_state), do: blob_or_state |> read() |> Map.get("service")
+
+  @doc "The map with the service's state `service_state`; `nil` removes it."
+  @spec put_service(map(), map() | nil) :: map()
+  def put_service(state, nil), do: state |> read() |> Map.delete("service")
+  def put_service(state, service_state), do: state |> read() |> Map.put("service", service_state)
 
   @doc "The analyzer entries, by name."
   @spec analyzers(struct() | map()) :: map()

@@ -42,8 +42,7 @@ value without a tag, written before the tag, is an MD5. See
 
 What the other columns hold:
 
-- `metadata`: the caller's metadata, which the library does not change
-  after it wrote what a service's `upload/3` returned for the file;
+- `metadata`: the caller's metadata, which the library does not change;
 - `analysis`: what each analyzer found, by analyzer name, and on a variant's
   row what its transform returned besides the content type and filename,
   under `"transform"`;

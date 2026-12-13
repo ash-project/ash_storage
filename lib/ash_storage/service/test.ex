@@ -23,9 +23,14 @@ defmodule AshStorage.Service.Test do
   ## Options
 
   - `:name` - The name of the ETS table (default: `AshStorage.Service.Test`)
+
+  ## Capabilities
+
+  `:direct_upload`: `direct_upload/2` returns a URL under `:base_url`, which
+  nothing receives; a test puts the bytes in with `upload/3`.
   """
 
-  @behaviour AshStorage.Service
+  use AshStorage.Service
 
   @default_table __MODULE__
 
@@ -69,8 +74,12 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def upload(key, io, %AshStorage.Service.Context{} = ctx) do
-    do_upload(key, io, ctx.service_opts)
+  def capabilities(_ctx), do: [:direct_upload]
+
+  @impl true
+  def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
+    :ok = do_upload(key, AshStorage.Service.Source.binary(source), ctx.service_opts)
+    {:ok, %{}}
   end
 
   @impl true
@@ -91,11 +100,6 @@ defmodule AshStorage.Service.Test do
   @impl true
   def delete(key, %AshStorage.Service.Context{} = ctx) do
     do_delete(key, ctx.service_opts)
-  end
-
-  @impl true
-  def exists?(key, %AshStorage.Service.Context{} = ctx) do
-    {:ok, do_exists?(key, ctx.service_opts)}
   end
 
   @doc """
@@ -152,17 +156,9 @@ defmodule AshStorage.Service.Test do
 
   # -- Internal helpers --
 
-  defp do_upload(key, io, opts) do
+  defp do_upload(key, data, opts) do
     table = Keyword.get(opts, :name, @default_table)
     ensure_started!(table)
-
-    data =
-      case io do
-        %File.Stream{} = stream -> Enum.into(stream, <<>>, &IO.iodata_to_binary/1)
-        data when is_binary(data) -> data
-        data when is_list(data) -> IO.iodata_to_binary(data)
-      end
-
     :ets.insert(table, {key, data})
     :ok
   end

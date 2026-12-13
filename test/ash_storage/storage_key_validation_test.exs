@@ -2,7 +2,7 @@ defmodule AshStorage.StorageKeyValidationTest do
   # async: false, because it uses the shared AshStorage.Service.Test store.
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [tmp_path: 1]
+  import AshStorage.Test.Helpers, only: [tmp_path: 1, source: 1]
 
   alias AshStorage.Operations
 
@@ -153,7 +153,7 @@ defmodule AshStorage.StorageKeyValidationTest do
   describe "variants" do
     test "a variant of a blob whose key breaks the rules is not generated" do
       key = "org:123/#{AshStorage.generate_key()}"
-      AshStorage.Service.Test.upload(key, "hello", AshStorage.Service.Context.new([]))
+      AshStorage.Service.Test.upload(key, source("hello"), AshStorage.Service.Context.new([]))
 
       blob =
         Ash.Seed.seed!(Blob, %{

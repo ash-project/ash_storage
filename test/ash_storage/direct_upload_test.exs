@@ -2,7 +2,7 @@ defmodule AshStorage.DirectUploadTest do
   use AshStorage.StorageCase, async: false
 
   import AshStorage.Test.Helpers,
-    only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3, signed_id: 4]
+    only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3, signed_id: 4, source: 1]
 
   require Ash.Query
 
@@ -258,7 +258,7 @@ defmodule AshStorage.DirectUploadTest do
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
-      AshStorage.Service.Test.upload(blob.key, "pdf", AshStorage.Service.Context.new([]))
+      AshStorage.Service.Test.upload(blob.key, source("pdf"), AshStorage.Service.Context.new([]))
 
       for _ <- 1..2 do
         post
@@ -590,7 +590,9 @@ defmodule AshStorage.DirectUploadTest do
       assert r == inspect(CountingPost)
       assert e - i == 86_400
 
-      :ok = AshStorage.Service.Test.upload(blob.key, "x", AshStorage.Service.Context.new([]))
+      {:ok, _} =
+        AshStorage.Service.Test.upload(blob.key, source("x"), AshStorage.Service.Context.new([]))
+
       post = Ash.create!(CountingPost, %{})
 
       assert {:ok, post} =

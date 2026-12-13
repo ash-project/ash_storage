@@ -3,7 +3,7 @@ defmodule AshStorage.AuthorizationGuideTest do
   # guide itself and exercised, so its recommendations are known to work.
   use AshStorage.RepoCase, async: false
 
-  import AshStorage.Test.Helpers, only: [drain: 2]
+  import AshStorage.Test.Helpers, only: [drain: 2, source: 1]
 
   require Ash.Query
 
@@ -129,7 +129,7 @@ defmodule AshStorage.AuthorizationGuideTest do
 
     blob = AshStorage.Test.Helpers.prepared_blob!(upload, StorageBlob)
 
-    :ok = Store.upload(blob.key, "direct", AshStorage.Service.Context.new([]))
+    {:ok, _} = Store.upload(blob.key, source("direct"), AshStorage.Service.Context.new([]))
 
     post
     |> Ash.Changeset.for_update(:set_cover_image, %{cover_image_signed_id: signed_id},

@@ -168,19 +168,19 @@ defmodule AshStorage.AttributeVisibilityTest do
     end
   end
 
-  # A service whose upload/3 returns attributes a new blob does not take
+  # A service whose upload/3 returns blob attributes besides its state
   defmodule PurgingService do
     @moduledoc false
     use AshStorage.Test.DelegatingService
 
     @impl true
-    def upload(key, data, ctx) do
-      :ok = AshStorage.Service.Test.upload(key, data, ctx)
+    def upload(key, source, ctx) do
+      {:ok, _} = AshStorage.Service.Test.upload(key, source, ctx)
 
       {:ok,
        %{
          pending_variants: true,
-         state: :purging,
+         state: %{"kept" => true},
          ash_storage: %{"v" => 1},
          metadata: %{"from" => "service"}
        }}
@@ -222,23 +222,18 @@ defmodule AshStorage.AttributeVisibilityTest do
     end
   end
 
-  test "a service's extra attributes may set only what a new blob takes" do
+  test "a service cannot set a blob's attributes from upload/3" do
     post = Ash.create!(PurgingPost, %{})
 
     assert {:error, error} = AshStorage.Operations.attach(post, :cover, "x", filename: "x.txt")
 
-    message = Exception.message(error)
-
-    assert message =~
-             "AshStorage.AttributeVisibilityTest.PurgingService returned attributes from " <>
-               "upload/3 that a new blob does not take: "
-
-    assert [_, refused] = Regex.run(~r/does not take: (.*?)\. /, message)
-
-    assert refused |> String.split(", ") |> Enum.sort() ==
-             [":ash_storage", ":pending_variants", ":state"]
+    assert Exception.message(error) =~
+             "AshStorage.AttributeVisibilityTest.PurgingService.upload/3 returned " <>
+               ":ash_storage, :metadata, :pending_variants; the result of upload/3 takes " <>
+               ":state alone"
 
     assert Ash.read!(Blob) == []
+    assert AshStorage.Service.Test.list_keys() == []
   end
 
   describe "AshStorage.Pipeline.Rows" do

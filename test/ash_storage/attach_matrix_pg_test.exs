@@ -349,6 +349,18 @@ defmodule AshStorage.AttachMatrixPgTest do
           assert Store.list_keys() == []
         end)
       end
+
+      test "30. that stores the file and returns a bare :ok from upload/3 leaves no blob and no file",
+           %{m: m} do
+        post = post!(m)
+
+        assert {:error, error} = attach(m, @entry, post, :cover_image, "BARE", binary())
+        assert Exception.message(error) =~ "RefusingUploadService.upload/3 returned :ok"
+
+        assert Ash.read!(m.blob, m.rows) == []
+        assert attachment_rows(m) == []
+        assert Store.list_keys() == []
+      end
     end
   end
 

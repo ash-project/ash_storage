@@ -8,6 +8,9 @@ defmodule AshStorage.Test.Helpers do
   @doc "The `signing_secret` of the test blob resources."
   def signing_secret, do: "ash-storage-test-signing-secret-0123456789"
 
+  @doc "An `AshStorage.Service.Source` of `data`, for a service's `upload/3`."
+  def source(data, opts \\ []), do: AshStorage.Service.Source.new(data, opts)
+
   @doc "A path named `name` in the test's temporary directory."
   def tmp_path(name), do: Path.join(Process.get(:ash_storage_tmp_dir), name)
 
@@ -36,7 +39,7 @@ defmodule AshStorage.Test.Helpers do
       )
 
     blob = prepared_blob!(upload, AshStorage.Info.storage_blob_resource!(resource), opts)
-    :ok = Store.upload(blob.key, content, AshStorage.Service.Context.new([]))
+    {:ok, _} = Store.upload(blob.key, source(content), AshStorage.Service.Context.new([]))
     blob
   end
 
