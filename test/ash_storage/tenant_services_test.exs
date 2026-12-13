@@ -31,9 +31,9 @@ defmodule AshStorage.TenantServicesTest do
     use AshStorage.Test.DelegatingService
 
     @impl true
-    def direct_upload(key, ctx) do
+    def direct_upload(key, ctx, request) do
       send(self(), {:called, :direct_upload, ctx.service_opts})
-      AshStorage.Service.Test.direct_upload(key, ctx)
+      AshStorage.Service.Test.direct_upload(key, ctx, request)
     end
 
     @impl true

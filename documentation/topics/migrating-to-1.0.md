@@ -33,15 +33,18 @@ can only tell the type of keys with an extension. See [Serving files](serving.md
 What changed in `AshStorage.Plug.Redirect`:
 
 - It takes the same `:inline` and `:content_type_fallback` options as the other serving plugs.
-- It passes `disposition: "attachment"` to the service's `url/2` unless the key's content type is in `:inline`; for an allowed type it passes `content_type:` instead.
+- It asks the service for a download unless the key's content type is in `:inline`; for an allowed type it asks for inline rendering with that content type. It passes the decision to `url/3` as `AshStorage.Service.UrlOptions`.
 - Only `attachment` is forwarded from `?disposition=`; `?filename=` is cleaned before forwarding.
 - Only `GET` and `HEAD` are answered; anything else gets `405`. The redirect carries `nosniff`.
 
-The storage origin honours the disposition only where the service puts it into 
-the URL: Azure SAS URLs do, S3 URLs do not yet. Set `inline:` on the mount for 
-the types you want rendered. This only works for keys with a recognisable 
-extension, or through `:content_type_fallback` on a mount that holds one kind 
-of file; generated keys have no extension.
+The storage origin honours the disposition only where the service puts it into
+the URL, which a service says by granting `:url_disposition`: presigned S3 and
+Azure URLs, and signed Disk URLs. Over a service that does not, a forced
+download is answered with `403`; see "`Plug.Redirect` refuses what the service
+cannot express". Set `inline:` on the mount for the types you want rendered.
+This only works for keys with a recognisable extension, or through
+`:content_type_fallback` on a mount that holds one kind of file; generated keys
+have no extension.
 
 ## Polymorphic attachments are matched on `record_type`
 
@@ -2083,8 +2086,9 @@ What to do: hand the struct, or the fields you need, to the client; it
 encodes to JSON as it is. Where server code needs the blob row, verify the
 signed blob id with `AshStorage.Token.verify/3`, the blob resource's
 `signing_secret` and `purpose: :attach_blob`, and read the blob whose key is
-in the `b` claim. Read `:fields` as a map. A service of your own can return
-`:expires_at`, a `DateTime`, for the struct to carry.
+in the `b` claim. Read `:fields` as a map. A service of your own sets
+`:expires_at` in the target it returns, for the struct to carry (see "A
+direct upload takes a request and returns a target").
 
 ## Services are declared on the blob resource and named on the host
 
@@ -2385,8 +2389,8 @@ is reported when the resource compiles, or by
 that still resolves to a Mirror when the Mirror is used, through the
 configuration, fails the call with `AshStorage.Error.Invalid` before any
 child is called. `delete/2` now goes to every child and returns the first
-error after trying them all, and Mirror reads `head/2` and
-`stream_download/2` from the first child that has the file.
+error after trying them all, and Mirror reads `head/2` and `stream/3`
+from the first child that has the file.
 
 Who this affects: applications that use `AshStorage.Service.Mirror` or the
 `:mirrors` option.
@@ -2470,6 +2474,81 @@ def capabilities(_context), do: []
 def capabilities(_context), do: [:logical_checksum]
 ```
 
+## `Plug.Redirect` refuses what the service cannot express
+
+What changed: `AshStorage.Plug.Redirect` passes its decision to the
+service's `url/3` as `AshStorage.Service.UrlOptions`, where it wrote it into
+the service options. When it has to force a download and the service does
+not grant `:url_disposition`, it answers `403` and logs a warning, since the
+file could otherwise render at the storage origin; S3 and Azure URLs without
+`presigned: true` and Disk URLs without a `:secret` are refused this way.
+A type allowed by `:inline` is still redirected over any service. An
+error from the service gives `502` with the error logged (#91);
+`AshStorage.Error.NotFound` gives `404`; a service that does not grant
+`:url` raises (see "The key-only plugs and `:serve_by_key`"). The plug
+does not ask whether the key exists before it redirects: the storage
+origin answers `404` for a missing key, and a check would cost a request
+to the service per redirect.
+
+Who this affects: applications that mount `Plug.Redirect` over plain S3,
+Azure without presigning, or Disk without a `:secret`, for types not in
+`:inline`.
+
+What to do: set `presigned: true` on S3 or Azure, or a `:secret` on Disk;
+or serve those files through `AshStorage.Plug.Proxy`. See
+[Serving files](serving.md#redirects).
+
+```elixir
+# before: the file was served with whatever headers S3 stored on it
+config :my_app, MyApp.Storage.Blob,
+  services: [s3: {AshStorage.Service.S3, bucket: "uploads"}]
+
+# after: S3 signs the download into the URL
+config :my_app, MyApp.Storage.Blob,
+  services: [s3: {AshStorage.Service.S3, bucket: "uploads", presigned: true}]
+```
+
+## The key-only plugs and `:serve_by_key`
+
+What changed: `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` serve
+only from a service that grants the new `:serve_by_key` capability: a file
+can be read from its key alone, with no blob row and no state. The bundled
+services grant it, and a Mirror when every child does. `Plug.Redirect`
+also needs `:url`. A mount on a service without them raises
+`ArgumentError` on each request, where `Plug.Redirect` answered `502`. A
+definition with `:tenant_opts` is refused too, since a request has a key
+and no tenant.
+
+The plugs can now be mounted on a service the blob resource declares, by
+name, with `blob_resource:`. The name is resolved on each request, so a
+definition in runtime configuration is seen.
+
+Who this affects: custom services mounted under either plug, and
+applications that want the plugs to follow the blob resource's
+configuration.
+
+What to do: grant `:serve_by_key` in a custom service that reads a file
+from its key alone, and mount by name where the service is declared:
+
+```elixir
+# before
+forward "/storage", AshStorage.Plug.Proxy,
+  service: {AshStorage.Service.S3, bucket: "uploads"}
+
+# after: the same tuple still works, or the declared service
+forward "/storage", AshStorage.Plug.Proxy,
+  blob_resource: MyApp.Storage.Blob,
+  service: :primary
+```
+
+```elixir
+# in a custom service
+@impl true
+def capabilities(_ctx), do: [:logical_checksum, :serve_by_key, :url]
+```
+
+See [Serving files](serving.md#the-plugs).
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
@@ -2538,20 +2617,20 @@ def download(key, ctx) do
   end
 end
 
-# after
-def download(key, ctx) do
+# after (with the read as `stream/3`, see "A service reads through stream/3")
+def stream(key, ctx, _opts) do
   case fetch(key, ctx) do
     {:ok, data} ->
-      {:ok, data}
+      {:ok, [data]}
 
     {:error, :missing} ->
-      {:error, %AshStorage.Error.NotFound{service: ctx.service, operation: :download, key: key}}
+      {:error, %AshStorage.Error.NotFound{service: ctx.service, operation: :stream, key: key}}
 
     {:error, reason} ->
       {:error,
        %AshStorage.Error.Unavailable{
          service: ctx.service,
-         operation: :download,
+         operation: :stream,
          key: key,
          reason: reason
        }}
@@ -2573,7 +2652,8 @@ never called the last two, and `head/2` answers what `exists?/2` did.
 
 One capability is `:direct_upload`: a service that grants it
 takes `AshStorage.Operations.prepare_direct_upload/3`, which calls its
-`direct_upload/2`. Without it that call returns
+`direct_upload/3` (see "A direct upload takes a request and returns a
+target"). Without it that call returns
 `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
 before any blob is created. `AshStorage.Service.S3`,
 `AshStorage.Service.AzureBlob` and `AshStorage.Service.Test` grant it.
@@ -2584,8 +2664,9 @@ outside the known capabilities raises `ArgumentError` naming the module,
 and `AshStorage.Services.validate!/1` reports it, as it reports a module
 without `capabilities/1` or `head/2`, one whose `capabilities/1` does not
 return a list, and one that grants `:direct_upload` without
-`direct_upload/2`. The other is `:logical_checksum`; see "New blobs carry a
-SHA-256 checksum".
+`direct_upload/3`. The other capabilities are listed under "Capabilities"
+in `AshStorage.Service`; `:logical_checksum` is described in "New blobs
+carry a SHA-256 checksum".
 
 A direct upload is confirmed with `head/2` before it is attached. A service
 without `head/2` used to skip that check; every service has it now.
@@ -2629,9 +2710,11 @@ defmodule MyApp.Storage.CustomService do
   end
 
   @impl true
-  def direct_upload(key, ctx), do: {:ok, %{url: MyApp.Store.signed_put(key, ctx)}}
+  def direct_upload(key, ctx, %AshStorage.DirectUpload.Request{}) do
+    {:ok, %AshStorage.DirectUpload.Target{url: MyApp.Store.signed_put(key, ctx), method: :put}}
+  end
 
-  # upload/3, download/2, delete/2, url/2 ...
+  # upload/3, stream/3, delete/2, url/3 ...
 end
 ```
 
@@ -2707,10 +2790,11 @@ state: a map with string keys and JSON values, returned as `:state` from
 `upload/3`. The library writes it on the blob's row when the blob is
 stored, and for a variant when its generation ends, under
 `ash_storage["service"]`, and does not look inside. Every later call for
-that blob gets it back as `ctx.state`: `download/2`, `stream_download/2`,
-`head/2`, `delete/2` and `url/2`. A blob whose service returned no state
-has none. `AshStorage.Service.Mirror` keeps its children's states under
-their names, `%{"primary" => state, "backup" => state}`, and hands each
+that blob gets it back as `ctx.state`: `stream/3` (`download/2` and
+`stream_download/2` before it), `head/2`, `delete/2` and `url/3`. A blob
+whose service returned no state has none. `AshStorage.Service.Mirror`
+keeps its children's states under their names,
+`%{"primary" => state, "backup" => state}`, and hands each
 child the entry under its name, whatever its role is now, so swapping the
 primary and a mirror keeps every child's state. Renaming a child means
 moving its entry in the rows' state, as renaming any service means moving
@@ -2738,7 +2822,9 @@ def upload(key, source, ctx) do
   {:ok, %{state: %{"key_id" => ctx.service_opts[:key_id]}}}
 end
 
-def download(key, ctx), do: MyApp.Store.get(key, ctx.state["key_id"], ctx)
+def stream(key, ctx, _opts) do
+  with {:ok, data} <- MyApp.Store.get(key, ctx.state["key_id"], ctx), do: {:ok, [data]}
+end
 ```
 
 Rows stored before the upgrade have no state: what the service returned
@@ -2767,7 +2853,8 @@ functions `put_expected_md5/2` and `put_blob_metadata/2` of
 verify from the source it is given: the SHA-256 is in `source.checksum`, and
 `AshStorage.Service.Source.checksum(source, :md5)` computes the MD5. The
 filename and content type of an upload are in the source as well;
-`ctx.filename` and `ctx.content_type` remain for `url/2`. A service's
+`ctx.filename` and `ctx.content_type` remain for the URL calculations (see
+"A service gives URLs through `url/3`"). A service's
 `download/2` no longer verifies: `AshStorage.Operations.download/2` checks
 the bytes against the blob's checksum after the read, in either algorithm.
 
@@ -2822,13 +2909,231 @@ def head(key, ctx) do
 end
 ```
 
-A context built for a call of `url/2` sets the blob's filename and content
-type directly:
+A call of `url/2` (`url/3` now) passes the blob's filename and content type
+in the URL options (see "A service gives URLs through `url/3`"):
 
 ```elixir
 # before
 ctx = AshStorage.Service.Context.put_blob_metadata(ctx, filename: blob.filename)
+url = MyApp.Storage.CustomService.url(key, ctx)
 
 # after
-ctx = %{ctx | filename: blob.filename}
+options = %AshStorage.Service.UrlOptions{filename: blob.filename}
+{:ok, url} = MyApp.Storage.CustomService.url(key, ctx, options)
 ```
+
+### A service reads through `stream/3`
+
+What changed: a service implements `stream/3` instead of `download/2` and
+the optional `stream_download/2`. It returns `{:ok, enumerable}` of
+binaries, read as the enumerable is consumed; an error known before the
+first byte is returned, a key that holds nothing being
+`AshStorage.Error.NotFound` and never an empty enumerable, and an error in
+the middle of the read is raised as one of the exceptions of
+`AshStorage.Error`. Its third argument holds options: `:range`, `{first,
+last}` in bytes, is passed only to a service that grants the new `:range`
+capability. Disk and the test service grant it, and a Mirror when every
+child does; S3 and Azure do not yet, and read the whole object.
+`AshStorage.Operations.stream_download/2` takes `range:`, and returns
+`AshStorage.Error.Unsupported` for a service that does not grant it.
+
+The library reads a whole file through the stream: `AshStorage.Operations.download/2`
+collects it and verifies the bytes, and returns an error raised in the
+middle of the read as `{:error, error}`. `AshStorage.Plug.Proxy` reads the
+same way. A service error from a read names the operation `:stream`,
+where it named `:download` or `:stream_download`.
+
+The `:decode_body` option of S3 and Azure is removed: a read always gets
+the stored bytes, where the option made the one element of the stream a
+decoded term that no read of the library could use. `AshStorage.Services.validate!/1`,
+and the blob resource when it compiles, report a definition that still
+gives it.
+
+Who this affects: custom services, code that calls a service's
+`download/2` or `stream_download/2`, or matches `operation: :download` on a
+service's error, and S3 or Azure definitions with `:decode_body`.
+
+What to do: implement `stream/3`; grant `:range` when it honours the
+option.
+
+```elixir
+# before
+@impl true
+def download(key, ctx), do: MyApp.Store.get(key, ctx)
+
+@impl true
+def stream_download(key, ctx), do: MyApp.Store.stream(key, ctx)
+```
+
+```elixir
+# after
+@impl true
+def stream(key, ctx, opts) do
+  case Keyword.get(opts, :range) do
+    nil -> MyApp.Store.stream(key, ctx)
+    {first, last} -> MyApp.Store.stream_range(key, first, last, ctx)
+  end
+end
+
+@impl true
+def capabilities(_ctx), do: [:logical_checksum, :range]
+```
+
+To read a file, go through a blob, or collect the service's stream:
+
+```elixir
+# before
+{:ok, data} = MyApp.Storage.CustomService.download(key, ctx)
+
+# after
+{:ok, data} = AshStorage.Operations.download(blob)
+{:ok, chunks} = MyApp.Storage.CustomService.stream(key, ctx, [])
+data = IO.iodata_to_binary(Enum.to_list(chunks))
+```
+
+Remove `:decode_body` from S3 and Azure definitions, and decode what you
+read where you need a term:
+
+```elixir
+# before
+services: [s3: {AshStorage.Service.S3, bucket: "uploads", decode_body: true}]
+
+# after
+services: [s3: {AshStorage.Service.S3, bucket: "uploads"}]
+{:ok, json} = AshStorage.Operations.download(blob)
+data = Jason.decode!(json)
+```
+
+### Two `Operations` functions are removed
+
+What changed: the functions `delete_from_service/3` and
+`stream_download_from_service/3` of `AshStorage.Operations`, which took a
+service module, a context and a key, are removed.
+
+Who this affects: code that calls them.
+
+What to do: go through the blob, whose row names its service:
+`AshStorage.Operations.download/2` and `stream_download/2` to read it, and
+`AshStorage.Operations.purge/3` on the record it is attached to, to remove
+the file with its rows.
+
+```elixir
+# before
+:ok = AshStorage.Operations.delete_from_service(service_mod, ctx, blob.key)
+{:ok, chunks} = AshStorage.Operations.stream_download_from_service(service_mod, ctx, blob.key)
+
+# after
+{:ok, chunks} = AshStorage.Operations.stream_download(blob)
+AshStorage.Operations.purge(post, :documents, blob_id: blob.id)
+```
+
+### A service gives URLs through `url/3`
+
+What changed: a service implements `url/3` in place of `url/2`. It receives
+an `AshStorage.Service.UrlOptions` and returns `{:ok, url}` or an error,
+where `url/2` returned a string and raised when it could not sign one (S3
+and Azure with `presigned: true` and no credentials). It is called only
+when the service grants the new `:url` capability; the URL calculations
+then fail with `%AshStorage.Error.Unsupported{capability: :url}`, as they
+fail with any error `url/3` returns.
+
+The options carry `disposition` (`:attachment`, `:inline` or `nil`),
+`filename` and `content_type`. A service that grants `:url_disposition`
+makes the response to its URL carry them: `Content-Disposition` with the
+filename, and for `:inline` the content type. With `disposition: nil` the
+service does what it does by default, and the filename and content type
+are hints, which Disk puts in its URL. A value in the options wins over a
+service option of the same name, and `nil` leaves that option in place.
+The URL calculations pass `disposition: nil` with the blob's filename and
+content type, so the URLs they return are the ones of before, except that
+the blob's filename now wins over a `:filename` set on a Disk service.
+
+| Service | `:url` | `:url_disposition` |
+|---|---|---|
+| `AshStorage.Service.Disk` | with a `:base_url` | with a `:secret` too |
+| `AshStorage.Service.S3` | always | with `presigned: true` |
+| `AshStorage.Service.AzureBlob` | always | with `presigned: true`, unless it uses a configured SAS token |
+| `AshStorage.Service.Mirror` | as its primary | as its primary |
+| `AshStorage.Service.Test` | always | always |
+
+S3 with `presigned: true` now signs `response-content-disposition` and
+`response-content-type` into the URL when a disposition is given. A Disk
+service without a `:base_url` returns
+`%AshStorage.Error.Invalid{reason: :missing_base_url}` where it raised.
+
+Who this affects: custom services; code that calls a service's `url/2`;
+Disk services with a `:filename` option.
+
+What to do: implement `url/3`, grant `:url`, and grant `:url_disposition`
+if the URL can carry the options:
+
+```elixir
+# before
+@impl true
+def url(key, ctx), do: MyApp.Store.public_url(key, ctx)
+```
+
+```elixir
+# after
+@impl true
+def capabilities(_ctx), do: [:logical_checksum, :url]
+
+@impl true
+def url(key, ctx, %AshStorage.Service.UrlOptions{}), do: {:ok, MyApp.Store.public_url(key, ctx)}
+```
+
+Match the result where a service's URL is asked for directly:
+
+```elixir
+# before
+url = AshStorage.Service.S3.url(blob.key, ctx)
+
+# after
+{:ok, url} = AshStorage.Service.S3.url(blob.key, ctx, %AshStorage.Service.UrlOptions{})
+```
+
+### A direct upload takes a request and returns a target
+
+What changed: a service implements `direct_upload/3` instead of
+`direct_upload/2`. It receives an `AshStorage.DirectUpload.Request` with
+what the client declared to `AshStorage.Operations.prepare_direct_upload/3`
+(the filename, and the content type, size and checksum when given; `nil`
+when not) and returns `{:ok, %AshStorage.DirectUpload.Target{}}` instead of
+a map. The target's `:headers` and `:fields` are maps of strings, and its
+`:checksum_algorithm` names the algorithm in which the service verifies
+the declared checksum, `nil` when it verifies none. Any other result fails
+`prepare_direct_upload/3` with `{:error, %ArgumentError{}}` and removes the
+blob row it made. S3 and Azure now report `:expires_at`: a day after
+signing for an S3 `PUT`, an hour for an S3 `POST` form, and the expiry of
+the SAS for Azure.
+
+Who this affects: custom services that grant `:direct_upload`, and code
+that calls `direct_upload/2` of a bundled service.
+
+What to do: add the request argument and return a target.
+
+```elixir
+# before
+@impl true
+def direct_upload(key, ctx) do
+  {:ok, %{url: signed_url(key, ctx), method: :put, headers: [{"x-upload", "1"}]}}
+end
+
+# after
+@impl true
+def direct_upload(key, ctx, %AshStorage.DirectUpload.Request{} = request) do
+  {:ok,
+   %AshStorage.DirectUpload.Target{
+     url: signed_url(key, ctx),
+     method: :put,
+     headers: %{"x-upload" => "1"},
+     expires_at: DateTime.add(DateTime.utc_now(), 900),
+     checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+   }}
+end
+```
+
+Set `:checksum_algorithm` when the service can confirm the declared
+checksum in that algorithm, as S3 and Azure do for an MD5: the attach
+confirms the upload with `head/2`.
+See [Direct uploads](direct-uploads.md#step-1-prepare-the-upload).

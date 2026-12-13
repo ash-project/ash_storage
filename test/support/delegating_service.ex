@@ -14,7 +14,7 @@ defmodule AshStorage.Test.DelegatingService do
       def upload(key, source, ctx), do: AshStorage.Service.Test.upload(key, source, ctx)
 
       @impl true
-      def download(key, ctx), do: AshStorage.Service.Test.download(key, ctx)
+      def stream(key, ctx, opts), do: AshStorage.Service.Test.stream(key, ctx, opts)
 
       @impl true
       def head(key, ctx), do: AshStorage.Service.Test.head(key, ctx)
@@ -23,18 +23,19 @@ defmodule AshStorage.Test.DelegatingService do
       def delete(key, ctx), do: AshStorage.Service.Test.delete(key, ctx)
 
       @impl true
-      def url(key, ctx), do: AshStorage.Service.Test.url(key, ctx)
+      def url(key, ctx, options), do: AshStorage.Service.Test.url(key, ctx, options)
 
       @impl true
-      def direct_upload(key, ctx), do: AshStorage.Service.Test.direct_upload(key, ctx)
+      def direct_upload(key, ctx, request),
+        do: AshStorage.Service.Test.direct_upload(key, ctx, request)
 
       defoverridable capabilities: 1,
                      upload: 3,
-                     download: 2,
+                     stream: 3,
                      head: 2,
                      delete: 2,
-                     url: 2,
-                     direct_upload: 2
+                     url: 3,
+                     direct_upload: 3
     end
   end
 end

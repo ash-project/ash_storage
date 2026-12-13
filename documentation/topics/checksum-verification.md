@@ -90,7 +90,7 @@ Two real-world cases give a `head/2` with no checksum:
 `AshStorage.Operations.download/2` checks the bytes the service returns
 against `blob.checksum`, in the algorithm it names, and returns
 `{:error, %AshStorage.Error.ChecksumMismatch{}}` if they disagree. Internal
-callers (analyzers, variant generation) use it. A service's `download/2`
+callers (analyzers, variant generation) use it. A service's `stream/3`
 does not verify.
 
 `AshStorage.Plug.Proxy` deliberately does NOT verify. The plug streams

@@ -9,7 +9,8 @@ defmodule AshStorage.Service.S3IntegrationTest do
   """
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1, source: 2, mismatched_source: 1]
+  import AshStorage.Test.Helpers,
+    only: [source: 1, source: 2, mismatched_source: 1, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Service.Context
   alias AshStorage.Service.S3
@@ -77,25 +78,25 @@ defmodule AshStorage.Service.S3IntegrationTest do
     test "round-trips binary data" do
       key = unique_key()
       assert {:ok, %{}} = S3.upload(key, source("hello s3"), ctx())
-      assert {:ok, "hello s3"} = S3.download(key, ctx())
+      assert {:ok, "hello s3"} = read(S3, key, ctx())
     end
 
     test "round-trips iolist data" do
       key = unique_key()
       assert {:ok, %{}} = S3.upload(key, source(["hello", " ", "s3"]), ctx())
-      assert {:ok, "hello s3"} = S3.download(key, ctx())
+      assert {:ok, "hello s3"} = read(S3, key, ctx())
     end
 
     test "round-trips binary data (large)" do
       key = unique_key()
       data = :crypto.strong_rand_bytes(1024 * 100)
       assert {:ok, %{}} = S3.upload(key, source(data), ctx())
-      assert {:ok, ^data} = S3.download(key, ctx())
+      assert {:ok, ^data} = read(S3, key, ctx())
     end
 
     test "download returns not_found for missing key" do
-      assert {:error, %AshStorage.Error.NotFound{operation: :download}} =
-               S3.download(unique_key(), ctx())
+      assert {:error, %AshStorage.Error.NotFound{operation: :stream}} =
+               read(S3, unique_key(), ctx())
     end
 
     test "round-trips bytes uploaded with a CSV content-type without auto-decoding" do
@@ -103,17 +104,16 @@ defmodule AshStorage.Service.S3IntegrationTest do
       csv = "Name,Score\nAlice,95\nBob,87\n"
 
       :ok = raw_put_with_content_type(key, csv, "text/csv")
-      assert {:ok, ^csv} = S3.download(key, ctx())
+      assert {:ok, ^csv} = read(S3, key, ctx())
     end
 
-    test "decode_body: true opts back into Req's content-type decoding" do
+    test "a read gets the stored bytes of JSON, even with the removed decode_body: true" do
       key = unique_key()
       json = ~s({"name":"Alice","score":95})
 
       :ok = raw_put_with_content_type(key, json, "application/json")
 
-      assert {:ok, %{"name" => "Alice", "score" => 95}} =
-               S3.download(key, ctx(decode_body: true))
+      assert {:ok, [^json]} = S3.stream(key, ctx(decode_body: true), [])
     end
 
     test "accepts an upload whose source's SHA-256 matches the body, and head/2 reports it" do
@@ -122,7 +122,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       sha256 = Base.encode64(:crypto.hash(:sha256, data))
 
       assert {:ok, %{}} = S3.upload(key, source(data), ctx())
-      assert {:ok, ^data} = S3.download(key, ctx())
+      assert {:ok, ^data} = read(S3, key, ctx())
 
       size = byte_size(data)
 
@@ -189,10 +189,10 @@ defmodule AshStorage.Service.S3IntegrationTest do
     end
   end
 
-  describe "url/2" do
+  describe "url/3" do
     test "generates a public URL" do
       key = unique_key()
-      url = S3.url(key, ctx())
+      url = url!(S3, key, ctx())
       assert url == "http://localhost:#{@port}/#{@bucket}/#{key}"
     end
 
@@ -200,7 +200,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       key = unique_key()
       S3.upload(key, source("presigned content"), ctx())
 
-      url = S3.url(key, ctx(presigned: true))
+      url = url!(S3, key, ctx(presigned: true))
       assert url =~ "X-Amz-Signature"
 
       # Actually fetch via the presigned URL
@@ -211,11 +211,27 @@ defmodule AshStorage.Service.S3IntegrationTest do
       key = unique_key()
       S3.upload(key, source("expiry test"), ctx())
 
-      url = S3.url(key, ctx(presigned: true, expires_in: 60))
+      url = url!(S3, key, ctx(presigned: true, expires_in: 60))
       assert url =~ "X-Amz-Signature"
       assert url =~ "X-Amz-Expires=60"
 
       assert {:ok, %{status: 200, body: "expiry test"}} = Req.get(url)
+    end
+
+    test "a presigned URL with a disposition is answered with it and the content type" do
+      key = unique_key()
+      S3.upload(key, source("<b>not here</b>", content_type: "text/html"), ctx())
+
+      url =
+        url!(S3, key, ctx(presigned: true),
+          disposition: :attachment,
+          filename: "page.html",
+          content_type: "text/plain"
+        )
+
+      assert {:ok, %{status: 200, headers: headers}} = Req.get(url, decode_body: false)
+      assert headers["content-disposition"] == [~s(attachment; filename="page.html")]
+      assert ["text/plain" <> _] = headers["content-type"]
     end
   end
 
@@ -225,11 +241,11 @@ defmodule AshStorage.Service.S3IntegrationTest do
       prefixed_ctx = ctx(prefix: "uploads/")
 
       assert {:ok, %{}} = S3.upload(key, source("prefixed data"), prefixed_ctx)
-      assert {:ok, "prefixed data"} = S3.download(key, prefixed_ctx)
+      assert {:ok, "prefixed data"} = read(S3, key, prefixed_ctx)
 
       # The actual S3 key should be prefixed
       assert {:ok, "prefixed data"} =
-               S3.download("uploads/#{key}", ctx())
+               read(S3, "uploads/#{key}", ctx())
     end
   end
 
@@ -288,7 +304,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
       assert blob.service_name == "configurable"
 
       # Verify file is actually in S3
-      assert {:ok, "s3 file content"} = S3.download(blob.key, ctx())
+      assert {:ok, "s3 file content"} = read(S3, blob.key, ctx())
 
       # Load the attachment via Ash
       post = Ash.load!(post, avatar: :blob)
@@ -360,7 +376,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
         |> Ash.update!()
 
       # Verify file is actually in S3
-      assert {:ok, "direct content"} = S3.download(blob.key, ctx())
+      assert {:ok, "direct content"} = read(S3, blob.key, ctx())
 
       # Verify loadable via Ash
       post = Ash.load!(post, avatar: :blob)

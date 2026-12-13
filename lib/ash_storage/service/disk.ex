@@ -12,34 +12,33 @@ defmodule AshStorage.Service.Disk do
   default they are sent as downloads; see the plug's `:inline` option and
   [Serving files](serving.md).
 
-  Without a `:secret`, `url/2` returns `<base_url>/<key>`. When a filename is
-  known, from the `:filename` option or the context's `:filename` (the URL
-  calculations set it to the blob's filename), it is added as a `filename`
-  query parameter, which the plug uses for the download name and to guess the
-  content type.
+  Without a `:secret`, `url/3` returns `<base_url>/<key>`. When a filename is
+  known, from the `AshStorage.Service.UrlOptions` (the URL calculations give
+  the blob's filename) or else the `:filename` option, it is added as a
+  `filename` query parameter, which the plug uses for the download name and
+  to guess the content type.
 
-  With a `:secret`, `url/2` returns `<base_url>/<key>?token=…`, built by
+  With a `:secret`, `url/3` returns `<base_url>/<key>?token=…`, built by
   `AshStorage.Token.signed_url/4`. The token covers the key and, when they are
-  known, the filename, the content type (the `:content_type` option, else the
-  context's `:content_type`, which the URL calculations set to the blob's) and
-  a `:disposition` option of `"attachment"`. Mount the plug with the same
-  `:secret`.
+  known, the filename, the content type and a disposition of `:attachment`,
+  each from the URL options or else the option of the same name. Mount the
+  plug with the same `:secret`.
 
   ## Options
 
   - `:root` - (required) the root directory for file storage
-  - `:base_url` - (required for `url/2`) the base URL for serving files
+  - `:base_url` - (required for `url/3`) the base URL for serving files
   - `:secret` - the secret for signing URLs: a binary, a list of binaries
     (signs with the first, for rotation), or a zero-arity function or
     `{module, function, args}` that returns one and is called on every
-    `url/2`. When set, `url/2` returns signed URLs that
+    `url/3`. When set, `url/3` returns signed URLs that
     `AshStorage.Plug.DiskServe` verifies. See [Signed URLs](serving.md#signed-urls).
   - `:expires_in` - default expiration for signed URLs in seconds (default: 3600)
   - `:owner_only` - when `true` (the default), files are written with mode
     `0600` and directories are created with mode `0700`. Set it to `false` to
     leave the modes to the umask of the process. Any other value raises
     `ArgumentError`. See "File modes" below.
-  - `:chunk_size` - bytes per chunk for `stream_download/2` (default: `65_536`).
+  - `:chunk_size` - bytes per chunk that `stream/3` reads (default: `65_536`).
 
   ## File modes
 
@@ -72,9 +71,15 @@ defmodule AshStorage.Service.Disk do
 
   ## Capabilities
 
-  `:logical_checksum`. Disk takes no direct uploads: no plug receives
+  `:logical_checksum`, `:range` and `:serve_by_key`. Disk takes no direct
+  uploads: no plug receives
   them, so `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
+
+  `:url` with a `:base_url`. `:url_disposition` with a `:base_url` and a
+  `:secret`: only the token can carry the disposition and the content type
+  to `AshStorage.Plug.DiskServe`. An unsigned URL carries the filename alone,
+  and the `:inline` option of the plug decides there.
   """
 
   use AshStorage.Service
@@ -86,7 +91,16 @@ defmodule AshStorage.Service.Disk do
   @directory_mode 0o700
 
   @impl true
-  def capabilities(_ctx), do: [:logical_checksum]
+  def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
+    url =
+      cond do
+        is_nil(Keyword.get(opts, :base_url)) -> []
+        is_nil(Keyword.get(opts, :secret)) -> [:url]
+        true -> [:url, :url_disposition]
+      end
+
+    [:logical_checksum, :range, :serve_by_key] ++ url
+  end
 
   @impl true
   # sobelow_skip ["Traversal.FileModule"]
@@ -217,15 +231,60 @@ defmodule AshStorage.Service.Disk do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
+  # The file is opened once here, so that a file that cannot be read is an
+  # error before the first byte, and again as the stream is consumed
+  # sobelow_skip ["Traversal.FileModule"]
   @impl true
-  def download(key, %AshStorage.Service.Context{} = ctx) do
-    with {:ok, safe_path} <- path(key, ctx),
-         {:ok, data} <- read_regular_file(safe_path) do
-      {:ok, data}
-    else
-      {:error, reason} -> {:error, error(ctx, :download, key, reason)}
+  def stream(key, %AshStorage.Service.Context{} = ctx, opts) do
+    chunk_size = Keyword.get(ctx.service_opts, :chunk_size, @default_chunk_size)
+    {first, count} = range(Keyword.get(opts, :range))
+
+    with {:ok, path} <- file_path(key, ctx),
+         {:ok, device} <- open(path, ctx, key) do
+      File.close(device)
+      {:ok, read_stream(path, first, count, chunk_size, ctx, key)}
     end
   end
+
+  defp range(nil), do: {0, :all}
+  defp range({first, nil}), do: {first, :all}
+  defp range({first, last}) when last >= first, do: {first, last - first + 1}
+  defp range({first, _last}), do: {first, 0}
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp open(path, ctx, key) do
+    case File.open(path, [:read, :binary]) do
+      {:ok, device} -> {:ok, device}
+      {:error, reason} -> {:error, error(ctx, :stream, key, reason)}
+    end
+  end
+
+  defp read_stream(path, first, count, chunk_size, ctx, key) do
+    Stream.resource(
+      fn ->
+        {:ok, device} = with {:error, error} <- open(path, ctx, key), do: raise(error)
+        {:ok, _} = :file.position(device, first)
+        {device, count}
+      end,
+      fn
+        {device, 0} ->
+          {:halt, {device, 0}}
+
+        {device, remaining} ->
+          size = if remaining == :all, do: chunk_size, else: min(chunk_size, remaining)
+
+          case IO.binread(device, size) do
+            :eof -> {:halt, {device, remaining}}
+            {:error, reason} -> raise error(ctx, :stream, key, reason)
+            data -> {[data], {device, left(remaining, byte_size(data))}}
+          end
+      end,
+      fn {device, _} -> File.close(device) end
+    )
+  end
+
+  defp left(:all, _read), do: :all
+  defp left(remaining, read), do: remaining - read
 
   # `File.read/1` reads whatever the path opens, so a device or a FIFO under
   # the root would be read too; only a regular file holds a stored file.
@@ -235,16 +294,6 @@ defmodule AshStorage.Service.Disk do
       {:ok, %File.Stat{type: :regular}} -> File.read(path)
       {:ok, %File.Stat{}} -> {:error, :not_regular}
       {:error, reason} -> {:error, reason}
-    end
-  end
-
-  # sobelow_skip ["Traversal.FileModule"]
-  @impl true
-  def stream_download(key, %AshStorage.Service.Context{} = ctx) do
-    chunk_size = Keyword.get(ctx.service_opts, :chunk_size, @default_chunk_size)
-
-    with {:ok, path} <- file_path(key, ctx) do
-      {:ok, File.stream!(path, chunk_size)}
     end
   end
 
@@ -259,8 +308,8 @@ defmodule AshStorage.Service.Disk do
          {:ok, %File.Stat{type: :regular}} <- File.stat(safe_path) do
       {:ok, safe_path}
     else
-      {:ok, %File.Stat{}} -> {:error, error(ctx, :stream_download, key, :not_regular)}
-      {:error, reason} -> {:error, error(ctx, :stream_download, key, reason)}
+      {:ok, %File.Stat{}} -> {:error, error(ctx, :stream, key, :not_regular)}
+      {:error, reason} -> {:error, error(ctx, :stream, key, reason)}
     end
   end
 
@@ -294,11 +343,18 @@ defmodule AshStorage.Service.Disk do
   end
 
   @impl true
-  def url(key, %AshStorage.Service.Context{} = ctx) do
+  def url(key, %AshStorage.Service.Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
     opts = ctx.service_opts
-    base_url = Keyword.fetch!(opts, :base_url)
-    plain_url = "#{base_url}/#{key}"
-    filename = present(Keyword.get(opts, :filename)) || present(ctx.filename)
+
+    case Keyword.get(opts, :base_url) do
+      nil -> {:error, error(ctx, :url, key, :missing_base_url)}
+      base_url -> {:ok, url(key, "#{base_url}/#{key}", opts, options)}
+    end
+  end
+
+  # A value of the URL options wins over the option of the same name
+  defp url(key, plain_url, opts, options) do
+    filename = present(options.filename) || present(Keyword.get(opts, :filename))
 
     case Keyword.get(opts, :secret) do
       nil ->
@@ -311,9 +367,9 @@ defmodule AshStorage.Service.Disk do
       secret ->
         AshStorage.Token.signed_url(plain_url, secret, key,
           expires_in: Keyword.get(opts, :expires_in),
-          disposition: Keyword.get(opts, :disposition),
+          disposition: options.disposition || Keyword.get(opts, :disposition),
           filename: filename,
-          content_type: present(Keyword.get(opts, :content_type)) || present(ctx.content_type)
+          content_type: present(options.content_type) || present(Keyword.get(opts, :content_type))
         )
     end
   end

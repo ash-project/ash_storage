@@ -17,13 +17,16 @@ defmodule AshStorage.Plug.ProxyTest do
     use AshStorage.Test.StubService
 
     @impl true
-    def download(key, ctx) do
+    def capabilities(_ctx), do: [:serve_by_key]
+
+    @impl true
+    def stream(key, ctx, _opts) do
       send(Keyword.fetch!(ctx.service_opts, :test_pid), {:download_called, key})
-      {:ok, "data"}
+      {:ok, ["data"]}
     end
 
     @impl true
-    def url(key, _), do: "https://example.test/#{key}"
+    def url(key, _ctx, _options), do: {:ok, "https://example.test/#{key}"}
   end
 
   defp call(path, opts \\ []), do: request(:get, path, opts)

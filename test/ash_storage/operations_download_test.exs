@@ -7,6 +7,18 @@ defmodule AshStorage.OperationsDownloadTest do
   alias AshStorage.Service.Context
   alias AshStorage.Service.Test, as: TestService
 
+  defmodule Unasked do
+    @moduledoc false
+    # Grants :range, and fails the test if it is asked to read
+    use AshStorage.Test.StubService
+
+    @impl true
+    def capabilities(_ctx), do: [:range]
+
+    @impl true
+    def stream(_key, _ctx, opts), do: raise("stream/3 was called with #{inspect(opts)}")
+  end
+
   defp create_post! do
     AshStorage.Test.Post
     |> Ash.Changeset.for_create(:create, %{title: "p"})
@@ -58,50 +70,6 @@ defmodule AshStorage.OperationsDownloadTest do
     end
   end
 
-  describe "stream_download_from_service/3" do
-    test "falls back to download/2 for a service without stream_download/2" do
-      ctx = Context.new([])
-      key = "stream-fallback-#{System.unique_integer([:positive])}"
-
-      {:ok, _} = TestService.upload(key, source("hello world"), ctx)
-
-      refute Code.ensure_loaded?(TestService) and
-               function_exported?(TestService, :stream_download, 2)
-
-      assert {:ok, enum} = Operations.stream_download_from_service(TestService, ctx, key)
-      assert collect(enum) == "hello world"
-    end
-
-    test "propagates errors from the fallback download/2" do
-      ctx = Context.new([])
-
-      assert {:error, %AshStorage.Error.NotFound{}} =
-               Operations.stream_download_from_service(TestService, ctx, "missing")
-    end
-
-    test "yields no chunks for an empty body on the fallback path" do
-      ctx = Context.new([])
-      key = "stream-empty-#{System.unique_integer([:positive])}"
-
-      {:ok, _} = TestService.upload(key, source(""), ctx)
-
-      assert {:ok, enum} = Operations.stream_download_from_service(TestService, ctx, key)
-      assert Enum.to_list(enum) == []
-    end
-
-    @tag :tmp_dir
-    test "dispatches to the service implementation when it exists", %{tmp_dir: tmp_dir} do
-      ctx = Context.new(root: tmp_dir, base_url: "/files")
-      File.write!(Path.join(tmp_dir, "big.bin"), "streamed bytes")
-
-      assert {:ok, stream} =
-               Operations.stream_download_from_service(AshStorage.Service.Disk, ctx, "big.bin")
-
-      assert %File.Stream{} = stream
-      assert collect(stream) == "streamed bytes"
-    end
-  end
-
   describe "stream_download/2" do
     test "streams a blob's bytes" do
       blob = attach!()
@@ -124,6 +92,80 @@ defmodule AshStorage.OperationsDownloadTest do
 
       assert {:ok, enum} = Operations.stream_download(blob)
       assert collect(enum) == "tampered"
+    end
+
+    test "reads a range" do
+      blob = attach!()
+
+      assert {:ok, enum} = Operations.stream_download(blob, range: {6, nil})
+      assert collect(enum) == "world"
+
+      assert {:ok, enum} = Operations.stream_download(blob, range: {0, 4})
+      assert collect(enum) == "hello"
+    end
+
+    test "with a range that is not {first, last} in order raises before the service is called" do
+      blob = attach!()
+      ctx = Context.new([])
+
+      for range <- [{-1, 3}, 5, {5, 2}, {nil, 3}, {0, -1}] do
+        assert_raise ArgumentError, ~r/^invalid :range #{Regex.escape(inspect(range))}\./, fn ->
+          Operations.stream_download(blob, range: range)
+        end
+
+        # a service that would answer is not asked
+        assert_raise ArgumentError, ~r/invalid :range/, fn ->
+          AshStorage.Pipeline.Service.stream(Unasked, blob.key, ctx, range: range)
+        end
+      end
+
+      assert {:ok, enum} = Operations.stream_download(blob, range: {0, 0})
+      assert collect(enum) == "h"
+    end
+
+    test "with a range is Unsupported for a service that does not grant :range, such as S3" do
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [
+          configurable: {AshStorage.Service.S3, bucket: "b", endpoint_url: "http://127.0.0.1:1"}
+        ]
+      )
+
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
+      blob = attach!() |> Map.put(:service_name, "configurable")
+
+      assert {:error,
+              %AshStorage.Error.Unsupported{
+                operation: :stream,
+                capability: :range,
+                service: :configurable
+              }} = Operations.stream_download(blob, range: {0, 4})
+    end
+  end
+
+  describe "a read that fails in the middle" do
+    defmodule FailsMidway do
+      @moduledoc false
+      use AshStorage.Test.StubService
+
+      @impl true
+      def stream(key, _ctx, _opts) do
+        {:ok,
+         Stream.map([1, 2], fn
+           1 -> "first bytes"
+           2 -> raise %AshStorage.Error.Unavailable{operation: :stream, key: key, reason: :closed}
+         end)}
+      end
+    end
+
+    test "comes back from download/2 as an error" do
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {FailsMidway, []}]
+      )
+
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
+      blob = attach!() |> Map.put(:service_name, "configurable") |> Map.put(:checksum, nil)
+
+      assert {:error, %AshStorage.Error.Unavailable{reason: :closed}} = Operations.download(blob)
     end
   end
 end

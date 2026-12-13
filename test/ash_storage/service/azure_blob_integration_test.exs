@@ -8,7 +8,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   """
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1, source: 2, mismatched_source: 1]
+  import AshStorage.Test.Helpers,
+    only: [source: 1, source: 2, mismatched_source: 1, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
@@ -103,20 +104,20 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     test "round-trips binary data" do
       key = unique_key()
       assert {:ok, %{}} = AzureBlob.upload(key, source("hello azure"), ctx())
-      assert {:ok, "hello azure"} = AzureBlob.download(key, ctx())
+      assert {:ok, "hello azure"} = read(AzureBlob, key, ctx())
     end
 
     test "round-trips iolist data" do
       key = unique_key()
       assert {:ok, %{}} = AzureBlob.upload(key, source(["hello", " ", "azure"]), ctx())
-      assert {:ok, "hello azure"} = AzureBlob.download(key, ctx())
+      assert {:ok, "hello azure"} = read(AzureBlob, key, ctx())
     end
 
     test "round-trips binary data (large)" do
       key = unique_key()
       data = :crypto.strong_rand_bytes(1024 * 1024)
       assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx())
-      assert {:ok, ^data} = AzureBlob.download(key, ctx())
+      assert {:ok, ^data} = read(AzureBlob, key, ctx())
     end
 
     test "round-trips a source of several chunks" do
@@ -124,12 +125,12 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       data = :crypto.strong_rand_bytes(200 * 1024)
 
       assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx())
-      assert {:ok, ^data} = AzureBlob.download(key, ctx())
+      assert {:ok, ^data} = read(AzureBlob, key, ctx())
     end
 
     test "download returns not_found for missing key" do
-      assert {:error, %AshStorage.Error.NotFound{operation: :download}} =
-               AzureBlob.download(unique_key(), ctx())
+      assert {:error, %AshStorage.Error.NotFound{operation: :stream}} =
+               read(AzureBlob, unique_key(), ctx())
     end
 
     test "round-trips CSV bytes without auto-decoding" do
@@ -137,7 +138,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       csv = "Name,Score\nAlice,95\nBob,87\n"
 
       assert {:ok, %{}} = AzureBlob.upload(key, source(csv), ctx(content_type: "text/csv"))
-      assert {:ok, ^csv} = AzureBlob.download(key, ctx())
+      assert {:ok, ^csv} = read(AzureBlob, key, ctx())
     end
 
     test "round-trips JSON bytes without auto-decoding" do
@@ -147,18 +148,17 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:ok, %{}} =
                AzureBlob.upload(key, source(json), ctx(content_type: "application/json"))
 
-      assert {:ok, ^json} = AzureBlob.download(key, ctx())
+      assert {:ok, ^json} = read(AzureBlob, key, ctx())
     end
 
-    test "decode_body: true opts back into Req's content-type decoding" do
+    test "a read gets the stored bytes of JSON, even with the removed decode_body: true" do
       key = unique_key()
       json = ~s({"name":"Alice","score":95})
 
       assert {:ok, %{}} =
                AzureBlob.upload(key, source(json), ctx(content_type: "application/json"))
 
-      assert {:ok, %{"name" => "Alice", "score" => 95}} =
-               AzureBlob.download(key, ctx(decode_body: true))
+      assert {:ok, [^json]} = AzureBlob.stream(key, ctx(decode_body: true), [])
     end
 
     test "accepts an upload with the MD5 of its body, and head/2 reports it" do
@@ -168,7 +168,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       source = source(data, content_type: "text/plain")
 
       assert {:ok, %{}} = AzureBlob.upload(key, source, ctx(content_type: "text/plain"))
-      assert {:ok, ^data} = AzureBlob.download(key, ctx())
+      assert {:ok, ^data} = read(AzureBlob, key, ctx())
 
       size = byte_size(data)
 
@@ -201,11 +201,11 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
   end
 
-  describe "url/2" do
+  describe "url/3" do
     test "generates a public URL" do
       key = "folder/my file.txt"
 
-      assert AzureBlob.url(key, ctx()) ==
+      assert url!(AzureBlob, key, ctx()) ==
                "#{@endpoint_url}/#{@container}/folder/my%20file.txt"
     end
 
@@ -213,7 +213,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       key = unique_key()
       AzureBlob.upload(key, source("presigned content"), ctx())
 
-      url = AzureBlob.url(key, ctx(presigned: true))
+      url = url!(AzureBlob, key, ctx(presigned: true))
       assert url =~ "sig="
 
       assert {:ok, %{status: 200, body: "presigned content"}} = Req.get(url)
@@ -224,7 +224,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       AzureBlob.upload(key, source("expiry test"), ctx())
 
       called_from = DateTime.utc_now() |> DateTime.truncate(:second)
-      url = AzureBlob.url(key, ctx(presigned: true, expires_in: 60))
+      url = url!(AzureBlob, key, ctx(presigned: true, expires_in: 60))
       called_until = DateTime.utc_now()
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
 
@@ -233,6 +233,22 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert DateTime.compare(expiry, DateTime.add(called_from, 60, :second)) != :lt
       assert DateTime.compare(expiry, DateTime.add(called_until, 60, :second)) != :gt
       assert {:ok, %{status: 200, body: "expiry test"}} = Req.get(url)
+    end
+
+    test "a SAS URL with a disposition is answered with it and the content type" do
+      key = unique_key()
+      AzureBlob.upload(key, source("<b>not here</b>", content_type: "text/html"), ctx())
+
+      url =
+        url!(AzureBlob, key, ctx(presigned: true),
+          disposition: :attachment,
+          filename: "page.html",
+          content_type: "text/plain"
+        )
+
+      assert {:ok, %{status: 200, headers: headers}} = Req.get(url, decode_body: false)
+      assert headers["content-disposition"] == [~s(attachment; filename="page.html")]
+      assert ["text/plain" <> _] = headers["content-type"]
     end
 
     test "expires_in reaches a context resolved from the blob's row" do
@@ -264,7 +280,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       {:ok, {AzureBlob, ctx}} =
         AshStorage.Pipeline.Service.for_blob(blob, %AshStorage.Pipeline.Scope{})
 
-      url = AzureBlob.url(blob.key, ctx)
+      url = url!(AzureBlob, blob.key, ctx)
 
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
       {:ok, expires_at, _} = DateTime.from_iso8601(params["se"])
@@ -283,10 +299,10 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       prefixed_ctx = ctx(prefix: "uploads/")
 
       assert {:ok, %{}} = AzureBlob.upload(key, source("prefixed data"), prefixed_ctx)
-      assert {:ok, "prefixed data"} = AzureBlob.download(key, prefixed_ctx)
+      assert {:ok, "prefixed data"} = read(AzureBlob, key, prefixed_ctx)
 
       # The actual Azure blob key should be prefixed.
-      assert {:ok, "prefixed data"} = AzureBlob.download("uploads/#{key}", ctx())
+      assert {:ok, "prefixed data"} = read(AzureBlob, "uploads/#{key}", ctx())
     end
   end
 
@@ -302,7 +318,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
       assert {:ok, %{}} = AzureBlob.upload(key, source("sas token content"), sas_ctx)
       assert {:ok, _} = AzureBlob.head(key, sas_ctx)
-      assert {:ok, "sas token content"} = AzureBlob.download(key, sas_ctx)
+      assert {:ok, "sas token content"} = read(AzureBlob, key, sas_ctx)
       assert :ok = AzureBlob.delete(key, sas_ctx)
       assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, sas_ctx)
     end
@@ -336,12 +352,16 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
   end
 
-  describe "direct_upload/2" do
+  describe "direct_upload/3" do
     test "generates a presigned PUT URL that accepts a browser-style upload" do
       key = unique_key()
 
       assert {:ok, %{url: upload_url, method: :put, headers: headers}} =
-               AzureBlob.direct_upload(key, ctx(content_type: "text/plain"))
+               AzureBlob.direct_upload(
+                 key,
+                 ctx(content_type: "text/plain"),
+                 %AshStorage.DirectUpload.Request{}
+               )
 
       assert headers["x-ms-blob-type"] == "BlockBlob"
       assert headers["content-type"] == "text/plain"
@@ -350,7 +370,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
                Req.put(upload_url, body: "direct content", headers: headers)
 
       assert status in 200..299
-      assert {:ok, "direct content"} = AzureBlob.download(key, ctx())
+      assert {:ok, "direct content"} = read(AzureBlob, key, ctx())
     end
   end
 
@@ -381,7 +401,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert blob.service_name == "configurable"
 
       # Verify file is actually in Azure Blob Storage.
-      assert {:ok, "azure file content"} = AzureBlob.download(blob.key, ctx())
+      assert {:ok, "azure file content"} = read(AzureBlob, blob.key, ctx())
 
       # Load the attachment via Ash.
       post = Ash.load!(post, avatar: :blob)
@@ -442,7 +462,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
           content_type: "text/plain"
         )
 
-      assert {:ok, "literal cred content"} = AzureBlob.download(blob.key, ctx())
+      assert {:ok, "literal cred content"} = read(AzureBlob, blob.key, ctx())
       refute inspect(blob) =~ @account_key
 
       # :purge_blob refuses a blob an attachment still references, so detach
@@ -502,7 +522,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
         |> Ash.update!()
 
       # Verify file is actually in Azure Blob Storage.
-      assert {:ok, "direct content"} = AzureBlob.download(blob.key, ctx())
+      assert {:ok, "direct content"} = read(AzureBlob, blob.key, ctx())
 
       # Verify loadable via Ash.
       post = Ash.load!(post, avatar: :blob)

@@ -94,6 +94,104 @@ defmodule AshStorage.Pipeline.Service do
   end
 
   @doc """
+  Reads `key` with `module.stream/3`. A `:range` in `opts` is passed only
+  to a service that grants `:range`; to any other it is
+  `AshStorage.Error.Unsupported`. A range other than `{first, last}`, with
+  `first` a non-negative integer and `last` `nil` or an integer not below
+  `first`, raises `ArgumentError` before any service is called.
+  """
+  @spec stream(module(), String.t(), Context.t(), [AshStorage.Service.stream_option()]) ::
+          {:ok, Enumerable.t()} | {:error, term()}
+  def stream(module, key, %Context{} = ctx, opts \\ []) do
+    opts = Keyword.take(opts, [:range])
+    check_range!(opts[:range])
+
+    with :ok <- if(opts[:range], do: check_grant(module, ctx, :range, :stream), else: :ok) do
+      module.stream(key, ctx, opts)
+    end
+  end
+
+  defp check_range!(nil), do: :ok
+
+  defp check_range!({first, last})
+       when is_integer(first) and first >= 0 and
+              (is_nil(last) or (is_integer(last) and last >= first)),
+       do: :ok
+
+  defp check_range!(range) do
+    raise ArgumentError,
+          "invalid :range #{inspect(range)}. Expected {first, last} with first a " <>
+            "non-negative integer and last nil or an integer not below first"
+  end
+
+  @doc """
+  The URL of `key` from `module.url/3`, for a service that grants `:url`;
+  for any other `AshStorage.Error.Unsupported`.
+  """
+  @spec url(module(), String.t(), Context.t(), AshStorage.Service.UrlOptions.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def url(module, key, %Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
+    with :ok <- check_grant(module, ctx, :url, :url) do
+      module.url(key, ctx, options)
+    end
+  end
+
+  @doc """
+  The target of a direct upload of `key` from `module.direct_upload/3`. A
+  result other than `{:ok, %AshStorage.DirectUpload.Target{}}` or
+  `{:error, error}` is `{:error, %ArgumentError{}}` naming the module, and
+  not the result, which can hold a signed URL.
+  """
+  @spec direct_upload(module(), String.t(), Context.t(), AshStorage.DirectUpload.Request.t()) ::
+          {:ok, AshStorage.DirectUpload.Target.t()} | {:error, term()}
+  def direct_upload(module, key, %Context{} = ctx, %AshStorage.DirectUpload.Request{} = request) do
+    case module.direct_upload(key, ctx, request) do
+      {:ok, %AshStorage.DirectUpload.Target{url: url, method: method}} = ok
+      when is_binary(url) and method in [:put, :post] ->
+        ok
+
+      {:error, _} = error ->
+        error
+
+      _other ->
+        {:error,
+         ArgumentError.exception(
+           "#{inspect(module)}.direct_upload/3 must return " <>
+             "{:ok, %AshStorage.DirectUpload.Target{}} with a URL and a method of :put " <>
+             "or :post, or {:error, error}"
+         )}
+    end
+  end
+
+  @doc """
+  Reads all of `key` with `module.stream/3` into a binary. An
+  `AshStorage.Error` raised in the middle of the read is returned as
+  `{:error, error}`.
+  """
+  @spec download(module(), String.t(), Context.t()) :: {:ok, binary()} | {:error, term()}
+  def download(module, key, %Context{} = ctx) do
+    with {:ok, enumerable} <- module.stream(key, ctx, []) do
+      collect(enumerable)
+    end
+  end
+
+  @errors [
+    AshStorage.Error.NotFound,
+    AshStorage.Error.Denied,
+    AshStorage.Error.Unavailable,
+    AshStorage.Error.Invalid,
+    AshStorage.Error.ChecksumMismatch,
+    AshStorage.Error.Unsupported,
+    AshStorage.Error.UnknownService
+  ]
+
+  defp collect(enumerable) do
+    {:ok, enumerable |> Enum.into([]) |> IO.iodata_to_binary()}
+  rescue
+    error in @errors -> {:error, error}
+  end
+
+  @doc """
   Calls `module.upload/3` and returns the state it kept for the blob, or
   `nil`. A result other than `{:ok, map}` with no key but `:state`, whose
   state is a map, or `{:error, error}`, fails the upload with

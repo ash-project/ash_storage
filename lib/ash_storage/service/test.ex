@@ -26,9 +26,13 @@ defmodule AshStorage.Service.Test do
 
   ## Capabilities
 
-  `:direct_upload`: `direct_upload/2` returns a URL under `:base_url`, which
+  `:direct_upload`: `direct_upload/3` returns a URL under `:base_url`, which
   nothing receives; a test puts the bytes in with `upload/3`.
-  `:logical_checksum`.
+  `:logical_checksum`, `:range` and `:serve_by_key`. `:url` and
+  `:url_disposition`: `url/3`
+  returns `<base_url>/<key>`, and with a disposition in the URL options
+  adds it, the filename and the content type to the query, for a test to
+  read.
   """
 
   use AshStorage.Service
@@ -75,7 +79,8 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
+  def capabilities(_ctx),
+    do: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition]
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -103,9 +108,22 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def download(key, %AshStorage.Service.Context{} = ctx) do
-    named(do_download(key, ctx.service_opts), ctx)
+  def stream(key, %AshStorage.Service.Context{} = ctx, opts) do
+    case named(do_download(key, ctx.service_opts), ctx) do
+      {:ok, data} -> {:ok, data |> slice(Keyword.get(opts, :range)) |> chunks()}
+      {:error, error} -> {:error, %{error | operation: :stream}}
+    end
   end
+
+  defp slice(data, nil), do: data
+  defp slice(data, {first, _last}) when first >= byte_size(data), do: ""
+  defp slice(data, {first, nil}), do: binary_part(data, first, byte_size(data) - first)
+
+  defp slice(data, {first, last}),
+    do: binary_part(data, first, max(min(last, byte_size(data) - 1) - first + 1, 0))
+
+  defp chunks(""), do: []
+  defp chunks(data), do: [data]
 
   @doc """
   Download a file from the test store. Convenience for tests that takes keyword opts.
@@ -153,17 +171,35 @@ defmodule AshStorage.Service.Test do
   end
 
   @impl true
-  def url(key, %AshStorage.Service.Context{} = ctx) do
+  def url(key, %AshStorage.Service.Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
     base_url = Keyword.get(ctx.service_opts, :base_url, "http://test.local/storage")
-    "#{base_url}/#{key}"
+    {:ok, "#{base_url}/#{key}" <> response_query(options)}
+  end
+
+  defp response_query(%{disposition: nil}), do: ""
+
+  defp response_query(options) do
+    query =
+      [
+        {"disposition", Atom.to_string(options.disposition)},
+        {"filename", options.filename},
+        {"content_type", options.content_type}
+      ]
+      |> Enum.reject(&is_nil(elem(&1, 1)))
+
+    "?" <> URI.encode_query(query)
   end
 
   @impl true
-  def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
+  def direct_upload(
+        key,
+        %AshStorage.Service.Context{} = ctx,
+        %AshStorage.DirectUpload.Request{}
+      ) do
     base_url = Keyword.get(ctx.service_opts, :base_url, "http://test.local/storage")
 
     {:ok,
-     %{
+     %AshStorage.DirectUpload.Target{
        url: "#{base_url}/direct/#{key}",
        method: :put,
        headers: %{

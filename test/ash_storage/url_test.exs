@@ -1,6 +1,15 @@
 defmodule AshStorage.UrlTest do
   use AshStorage.StorageCase, async: false
 
+  defmodule NoUrl do
+    @moduledoc false
+    # Stores as `AshStorage.Service.Test` does, and gives no URLs.
+    use AshStorage.Test.DelegatingService
+
+    @impl true
+    def capabilities(_ctx), do: [:logical_checksum, :range]
+  end
+
   defp create_post!(title \\ "test post") do
     AshStorage.Test.Post
     |> Ash.Changeset.for_create(:create, %{title: title})
@@ -141,7 +150,7 @@ defmodule AshStorage.UrlTest do
     end
   end
 
-  describe "blob metadata on the url/2 context" do
+  describe "blob metadata on the url/3 call" do
     @describetag :tmp_dir
 
     defp use_service(service) do
@@ -267,7 +276,7 @@ defmodule AshStorage.UrlTest do
       assert Enum.sort(post.mirrored_documents_urls) == Enum.sort(expected)
     end
 
-    test "the service sees the blob's content type and filename" do
+    test "the service sees the blob's content type and filename, and no disposition" do
       use_service({AshStorage.Test.ContextCapturingService, []})
 
       {_post, blob, variant} = variant_post_with_document!()
@@ -278,6 +287,20 @@ defmodule AshStorage.UrlTest do
         assert ctx.content_type == "text/plain"
         assert ctx.filename == filename
         refute Keyword.has_key?(ctx.service_opts, :original_filename)
+
+        assert AshStorage.Test.ContextCapturingService.captured_url_options(key) ==
+                 %AshStorage.Service.UrlOptions{content_type: "text/plain", filename: filename}
+      end
+    end
+
+    test "a service that does not grant :url fails the calculation" do
+      use_service({AshStorage.Service.Test, []})
+      {post, _blob, _variant} = variant_post_with_document!()
+      use_service({NoUrl, []})
+
+      for load <- [[document: [:url]], :document_eager_uppercase_url] do
+        assert {:error, error} = Ash.load(post, load, reuse_values?: false)
+        assert Exception.message(error) =~ "does not support :url"
       end
     end
   end

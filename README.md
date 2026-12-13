@@ -361,8 +361,9 @@ Presigned URLs, uploads, and downloads still use the S3 endpoint.
 
 ### Streaming downloads
 
-`AshStorage.Service.download/2` returns the whole object as one binary. For
-large files — proxying downloads through your own app, for instance — use
+`AshStorage.Operations.download/2` returns the whole file as one binary,
+verified against the blob's checksum. For large files — proxying downloads
+through your own app, for instance — use
 `AshStorage.Operations.stream_download/2` instead, which returns an enumerable
 of binary chunks:
 
@@ -382,16 +383,16 @@ conn
 end)
 ```
 
-Streaming is opt-in and only bounds memory for services that implement the
-optional `c:AshStorage.Service.stream_download/2` callback — currently
-`AshStorage.Service.Disk`, and `AshStorage.Service.Mirror` when the child it
-reads from does. Services that don't implement it (S3, AzureBlob, Test) fall back to `download/2` and yield the whole body as a single
-chunk. No checksum verification happens on this path; use `download/2` when
-the blob's `:checksum` must be verified.
+Every service reads through `c:AshStorage.Service.stream/3`. Disk reads the
+file in chunks as the enumerable is consumed; S3 and AzureBlob fetch the
+whole object and yield it as a single chunk. `range: {first, last}` reads
+part of a file, from a service that grants `:range` (Disk, Test, and a
+Mirror whose children do). No checksum verification happens on this path;
+use `download/2` when the blob's `:checksum` must be verified.
 
 ### Mirroring across multiple backends
 
-`AshStorage.Service.Mirror` keeps a file in several services of the same blob resource. It names its children: a primary and its mirrors, each a service the blob resource declares. Uploads go to the primary and then to each mirror in order; deletes go to every child; reads consult the primary first and fall through to the mirrors on `AshStorage.Error.NotFound`; `url/2` goes through the primary.
+`AshStorage.Service.Mirror` keeps a file in several services of the same blob resource. It names its children: a primary and its mirrors, each a service the blob resource declares. Uploads go to the primary and then to each mirror in order; deletes go to every child; reads consult the primary first and fall through to the mirrors on `AshStorage.Error.NotFound`; `url/3` goes through the primary.
 
 ```elixir
 services do
@@ -434,8 +435,9 @@ forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", inline: :imag
 ```
 
 The serving plugs send `X-Content-Type-Options: nosniff` and serve every file as a download unless
-its content type is allowed by the mount's `:inline` option. `AshStorage.Plug.Redirect` can only
-pass that decision to the storage service, and S3 URLs do not carry it yet.
+its content type is allowed by the mount's `:inline` option. `AshStorage.Plug.Redirect` passes
+that decision to the storage service, and answers `403` when it must force a download that the
+service's URL cannot carry.
 With a `:secret`, a mount serves only signed URLs, such as those the Disk service builds with the
 same secret. The token in the URL covers the key, the expiry and the response parameters, so a URL
 holder cannot change them. Secrets can be rotated and read at runtime, and a mount can cap the
@@ -449,8 +451,8 @@ from a separate origin.
 - ~~**Variants**~~ ✅ — File transformations: image resizing/conversion, PDF-to-thumbnail, video thumbnails, and any custom transform. Subsumes the previewer concept — a PDF thumbnail is just a variant. Three generation modes: `:on_demand` (default, generated inline on first URL request), `:eager` (during attach), `:oban` (background job via AshOban). Variant blobs are self-referential on the blob resource with digest-based cache invalidation. Named variants declared in DSL via `variant :name, {Module, opts}`. Custom transformers implement `AshStorage.Variant` behaviour.
 - **Per-variant oban jobs** — Currently all pending variants for a blob run in a single oban job. Refactor so each variant gets its own job lifecycle, enabling parallel generation and independent retries.
 - **Checksum verification (partial)**~~ ✅ — The library stores the SHA-256 of what it uploads; each service checks an upload in transit with the algorithm it supports (S3 `x-amz-checksum-sha256`, Azure `Content-MD5`, Disk and the test service the SHA-256 of what they wrote) and refuses a corrupted body. Direct uploads are auto-confirmed by `AttachBlob` against `Service.head/2` before linking. Downloads verified via `Operations.download/2`. Multipart/block-based verification is documented in `documentation/topics/checksum-verification.md` and ships when multipart upload itself does.
-- ~~**Redirect handler**~~ ✅ — `AshStorage.Plug.Redirect` issues an HTTP redirect (default 302) to the underlying service's `url/2` instead of streaming bytes. Useful when you want app-level auth/signature checks but don't want to proxy bytes through the application. Supports the same signed-URL verification (`?token=`) as `AshStorage.Plug.Proxy`, and passes the resulting disposition and a cleaned filename to the service's `url/2`; whether they reach the final URL depends on the service.
-- ~~**Mirroring**~~ ✅ — `AshStorage.Service.Mirror` keeps a file in a primary and its mirrors, each a registered service of the blob resource. Reads consult the primary first and fall through to the mirrors on `AshStorage.Error.NotFound`; deletes go to every child. `url/2` goes through the primary; a Mirror takes no direct uploads.
+- ~~**Redirect handler**~~ ✅ — `AshStorage.Plug.Redirect` issues an HTTP redirect (default 302) to the underlying service's `url/3` instead of streaming bytes. Useful when you want app-level auth/signature checks but don't want to proxy bytes through the application. Supports the same signed-URL verification (`?token=`) as `AshStorage.Plug.Proxy`, and passes the resulting disposition and a cleaned filename to the service's `url/3`; a forced download over a service that cannot carry it is refused with `403`.
+- ~~**Mirroring**~~ ✅ — `AshStorage.Service.Mirror` keeps a file in a primary and its mirrors, each a registered service of the blob resource. Reads consult the primary first and fall through to the mirrors on `AshStorage.Error.NotFound`; deletes go to every child. `url/3` goes through the primary; a Mirror takes no direct uploads.
 - **Orphan cleanup (partial)** — Blobs that no attachment row references are purged once a grace period has passed: `AshStorage.Operations.sweep/2`, `mix ash_storage.sweep`, or an AshOban trigger named `:sweep_blob`. See [Purging and cleanup](documentation/topics/purging-and-cleanup.md). Blob rows whose file is missing and files without a blob row are not found yet.
 
 ### Azure Blob Storage follow-ups

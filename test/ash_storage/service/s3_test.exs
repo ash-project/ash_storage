@@ -2,7 +2,7 @@ defmodule AshStorage.Service.S3Test do
   # Mutates application config and the environment; keep it out of the async pool.
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, read: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Service.{Context, S3}
@@ -70,7 +70,9 @@ defmodule AshStorage.Service.S3Test do
 
       row = prepare!()
 
-      assert {:ok, %{url: url}} = S3.direct_upload(row.key, row_service!(row))
+      assert {:ok, %{url: url}} =
+               S3.direct_upload(row.key, row_service!(row), %AshStorage.DirectUpload.Request{})
+
       assert url =~ "X-Amz-Credential=AKIAINLINE"
     end
   end
@@ -88,7 +90,7 @@ defmodule AshStorage.Service.S3Test do
           secret_access_key: "inline"
         )
 
-      assert {:ok, %{url: url}} = S3.direct_upload("k", ctx)
+      assert {:ok, %{url: url}} = S3.direct_upload("k", ctx, %AshStorage.DirectUpload.Request{})
       assert url =~ "X-Amz-Credential=AKIAINLINE"
     end
 
@@ -103,7 +105,9 @@ defmodule AshStorage.Service.S3Test do
 
       row = prepare!()
 
-      assert {:ok, %{url: url}} = S3.direct_upload(row.key, row_service!(row))
+      assert {:ok, %{url: url}} =
+               S3.direct_upload(row.key, row_service!(row), %AshStorage.DirectUpload.Request{})
+
       assert url =~ "X-Amz-Credential=AKIAFROMENV"
     end
 
@@ -113,7 +117,7 @@ defmodule AshStorage.Service.S3Test do
 
       ctx = Context.new(bucket: "test-bucket", region: "us-east-1")
 
-      assert {:ok, %{url: url}} = S3.direct_upload("k", ctx)
+      assert {:ok, %{url: url}} = S3.direct_upload("k", ctx, %AshStorage.DirectUpload.Request{})
       assert url =~ "X-Amz-Credential=AKIAENVDEFAULT"
     end
 
@@ -122,12 +126,90 @@ defmodule AshStorage.Service.S3Test do
 
       missing = %AshStorage.Error.Invalid{reason: :missing_credentials, key: "k"}
 
-      assert {:error, %{missing | operation: :download}} == S3.download("k", ctx)
+      assert {:error, %{missing | operation: :stream}} == read(S3, "k", ctx)
       assert {:error, %{missing | operation: :head}} == S3.head("k", ctx)
-      assert {:error, %{missing | operation: :direct_upload}} == S3.direct_upload("k", ctx)
 
-      assert_raise ArgumentError, ~r/could not generate S3 presigned URL/, fn ->
-        S3.url("k", Context.new(bucket: "test-bucket", presigned: true))
+      assert {:error, %{missing | operation: :direct_upload}} ==
+               S3.direct_upload("k", ctx, %AshStorage.DirectUpload.Request{})
+
+      assert {:error, %{missing | operation: :url}} ==
+               S3.url(
+                 "k",
+                 Context.new(bucket: "test-bucket", presigned: true),
+                 %AshStorage.Service.UrlOptions{}
+               )
+    end
+  end
+
+  describe "direct_upload/3" do
+    @md5_request %AshStorage.DirectUpload.Request{
+      filename: "a.txt",
+      checksum: {:md5, Base.encode64(:erlang.md5("hello"))}
+    }
+
+    defp s3_ctx(opts) do
+      Context.new(
+        [
+          bucket: "test-bucket",
+          region: "us-east-1",
+          access_key_id: "AKIA",
+          secret_access_key: "s"
+        ] ++
+          opts
+      )
+    end
+
+    test "a presigned PUT expires a day after it was signed, and verifies a declared MD5" do
+      assert {:ok,
+              %AshStorage.DirectUpload.Target{
+                url: url,
+                method: :put,
+                headers: %{},
+                fields: %{},
+                expires_at: expires_at,
+                checksum_algorithm: :md5
+              }} = S3.direct_upload("k", s3_ctx([]), @md5_request)
+
+      params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+      # X-Amz-Date is the basic ISO 8601 form, 20300102T030405Z
+      <<y::binary-4, mo::binary-2, d::binary-2, "T", h::binary-2, mi::binary-2, s::binary-2, "Z">> =
+        params["X-Amz-Date"]
+
+      {:ok, signed_at, 0} = DateTime.from_iso8601("#{y}-#{mo}-#{d}T#{h}:#{mi}:#{s}Z")
+
+      assert params["X-Amz-Expires"] == "86400"
+      assert DateTime.diff(expires_at, signed_at) == 86_400
+    end
+
+    test "a presigned POST form has string fields and the expiry of its policy" do
+      ctx = s3_ctx(direct_upload_method: :post, content_type: "text/plain", max_size: 10)
+
+      assert {:ok,
+              %AshStorage.DirectUpload.Target{
+                method: :post,
+                fields: fields,
+                expires_at: expires_at,
+                checksum_algorithm: :md5
+              }} = S3.direct_upload("k", ctx, @md5_request)
+
+      assert is_map(fields)
+      assert Enum.all?(fields, fn {k, v} -> is_binary(k) and is_binary(v) end)
+      assert fields["key"] == "k"
+      assert fields["content-type"] == "text/plain"
+
+      policy = fields["policy"] |> Base.decode64!() |> Jason.decode!()
+      {:ok, policy_expiry, _} = DateTime.from_iso8601(policy["expiration"])
+      assert DateTime.compare(expires_at, policy_expiry) == :eq
+      assert DateTime.diff(expires_at, DateTime.utc_now()) in 3590..3600
+    end
+
+    test "verifies no checksum when none, or no MD5, is declared" do
+      for request <- [
+            %AshStorage.DirectUpload.Request{},
+            %AshStorage.DirectUpload.Request{checksum: {:sha256, "x"}}
+          ] do
+        assert {:ok, %AshStorage.DirectUpload.Target{checksum_algorithm: nil}} =
+                 S3.direct_upload("k", s3_ctx([]), request)
       end
     end
   end
@@ -151,22 +233,22 @@ defmodule AshStorage.Service.S3Test do
     test "404 is NotFound, and :ok for a delete" do
       ctx = answering(404, s3_error("NoSuchKey"))
 
-      assert {:error, %Error.NotFound{operation: :download, key: "k"}} = S3.download("k", ctx)
+      assert {:error, %Error.NotFound{operation: :stream, key: "k"}} = read(S3, "k", ctx)
       assert :ok = S3.delete("k", ctx)
     end
 
     test "an error names the service of the context" do
       ctx = %{answering(403, s3_error("AccessDenied")) | service: :archive}
 
-      assert {:error, %Error.Denied{service: :archive}} = S3.download("k", ctx)
+      assert {:error, %Error.Denied{service: :archive}} = read(S3, "k", ctx)
 
       ctx = %{answering(404, s3_error("NoSuchKey")) | service: :archive}
-      assert {:error, %Error.NotFound{service: :archive}} = S3.download("k", ctx)
+      assert {:error, %Error.NotFound{service: :archive}} = read(S3, "k", ctx)
     end
 
     test "401 and 403 are Denied, with S3's code" do
-      assert {:error, %Error.Denied{operation: :download, reason: "AccessDenied"}} =
-               S3.download("k", answering(403, s3_error("AccessDenied")))
+      assert {:error, %Error.Denied{operation: :stream, reason: "AccessDenied"}} =
+               read(S3, "k", answering(403, s3_error("AccessDenied")))
 
       assert {:error, %Error.Denied{operation: :delete, reason: 401}} =
                S3.delete("k", answering(401))
@@ -250,7 +332,7 @@ defmodule AshStorage.Service.S3Test do
 
     test "no error holds the response body or a credential" do
       body = s3_error("AccessDenied") <> "<Message>secret detail</Message>"
-      {:error, error} = S3.download("k", answering(403, body))
+      {:error, error} = read(S3, "k", answering(403, body))
 
       refute inspect(error) =~ "secret detail"
       refute inspect(error) =~ "test-secret"

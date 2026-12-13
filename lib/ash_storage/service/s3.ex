@@ -39,13 +39,21 @@ if Code.ensure_loaded?(ReqS3) do
     - `:public_base_url` - base URL for file URLs, such as a CDN or custom
       domain. The bucket name is not added. Not used for presigned URLs
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
-    - `:decode_body` - opt back into Req's content-type response decoding on
-      `download/2`. Defaults to `false`; see the `AshStorage.Service`
-      `download/2` callback docs for the raw-bytes contract.
 
     ## Capabilities
 
-    `:direct_upload` and `:logical_checksum`.
+    `:direct_upload`, `:logical_checksum`, `:serve_by_key` and `:url`. Not
+    `:range` yet: `stream/3` reads the whole object.
+
+    With `presigned: true`, `url/3` returns a presigned `GET` URL, valid
+    for `:expires_in` seconds, and the service grants `:url_disposition`:
+    the disposition, the filename and the content type of the
+    `AshStorage.Service.UrlOptions` go into the signed query as
+    `response-content-disposition` and `response-content-type`, which S3
+    returns as the response's headers. Without it `url/3` returns the
+    object's plain URL, which carries none of them: the object is served
+    with the headers it was stored with. Missing credentials for a
+    presigned URL are `AshStorage.Error.Invalid`.
     """
 
     use AshStorage.Service
@@ -61,7 +69,11 @@ if Code.ensure_loaded?(ReqS3) do
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
 
     @impl true
-    def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
+    def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
+      if Keyword.get(opts, :presigned, false),
+        do: [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :serve_by_key, :url]
+    end
 
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -100,23 +112,22 @@ if Code.ensure_loaded?(ReqS3) do
       end
     end
 
+    # S3 does not grant `:range` yet: the body is read whole, in one chunk
     @impl true
-    def download(key, %AshStorage.Service.Context{} = ctx) do
+    def stream(key, %AshStorage.Service.Context{} = ctx, _opts) do
       full_key = prefixed_key(key, ctx)
 
-      decode_body? = Keyword.get(ctx.service_opts, :decode_body, false)
-
-      with {:ok, request} <- req(ctx, :download, key),
+      with {:ok, request} <- req(ctx, :stream, key),
            {:ok, %{status: 200, body: body}} <-
-             Req.get(request, url: "/#{full_key}", decode_body: decode_body?) do
-        {:ok, body}
+             Req.get(request, url: "/#{full_key}", decode_body: false) do
+        {:ok, if(body == "", do: [], else: [body])}
       else
         {:ok, %{status: status, body: body}} ->
           {:error,
-           HttpErrors.from_status(ctx.service, :download, key, status, HttpErrors.xml_code(body))}
+           HttpErrors.from_status(ctx.service, :stream, key, status, HttpErrors.xml_code(body))}
 
         {:error, %{__exception__: true} = error} ->
-          {:error, transport_or_error(ctx, :download, key, error)}
+          {:error, transport_or_error(ctx, :stream, key, error)}
       end
     end
 
@@ -170,50 +181,74 @@ if Code.ensure_loaded?(ReqS3) do
     end
 
     @impl true
-    def url(key, %AshStorage.Service.Context{} = ctx) do
+    def url(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.Service.UrlOptions{} = options
+        ) do
       opts = ctx.service_opts
       full_key = prefixed_key(key, ctx)
 
       if Keyword.get(opts, :presigned, false) do
-        case resolve_credentials(opts) do
-          {:ok, {access_key_id, secret_access_key}} ->
-            presign_opts =
-              [
-                bucket: Keyword.fetch!(opts, :bucket),
-                key: full_key,
-                region: Keyword.get(opts, :region, "us-east-1"),
-                access_key_id: access_key_id,
-                secret_access_key: secret_access_key
-              ]
-              |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
-              |> maybe_put(:expires, Keyword.get(opts, :expires_in))
+        with {:ok, {access_key_id, secret_access_key}} <- credentials(ctx, :url, key) do
+          presign_opts =
+            [
+              bucket: Keyword.fetch!(opts, :bucket),
+              key: full_key,
+              region: Keyword.get(opts, :region, "us-east-1"),
+              access_key_id: access_key_id,
+              secret_access_key: secret_access_key
+            ]
+            |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
+            |> maybe_put(:expires, Keyword.get(opts, :expires_in))
+            |> put_response_query(options)
 
-            ReqS3.presign_url(presign_opts)
-
-          {:error, reason} ->
-            raise ArgumentError, "could not generate S3 presigned URL: #{inspect(reason)}"
+          {:ok, ReqS3.presign_url(presign_opts)}
         end
       else
         case Keyword.get(opts, :public_base_url) do
           base_url when base_url in [nil, ""] ->
             bucket = Keyword.fetch!(opts, :bucket)
             endpoint = endpoint_url(opts)
-            "#{endpoint}/#{bucket}/#{full_key}"
+            {:ok, "#{endpoint}/#{bucket}/#{full_key}"}
 
           base_url ->
-            "#{String.trim_trailing(base_url, "/")}/#{full_key}"
+            {:ok, "#{String.trim_trailing(base_url, "/")}/#{full_key}"}
         end
       end
     end
 
+    # The response headers S3 returns for a presigned GET, in its signed
+    # query. Without a disposition the response carries the headers the
+    # object was stored with.
+    defp put_response_query(presign_opts, %{disposition: nil}), do: presign_opts
+
+    defp put_response_query(presign_opts, options) do
+      disposition =
+        AshStorage.Plug.ResponseMetadata.content_disposition(
+          options.disposition,
+          options.filename
+        )
+
+      query =
+        [{"response-content-disposition", disposition}] ++
+          if(options.content_type,
+            do: [{"response-content-type", options.content_type}],
+            else: []
+          )
+
+      Keyword.put(presign_opts, :query, query)
+    end
+
     @doc """
-    Generate a presigned URL or form for direct client-side upload.
+    A presigned URL or form for a direct client-side upload.
 
-    By default, generates a presigned PUT URL (`:method` option defaults to `:put`).
-    Set `method: :post` in service_opts to use presigned POST forms instead.
-
-    For `:put`, returns `%{url: presigned_url, method: :put}`.
-    For `:post`, returns `%{url: form_url, method: :post, fields: [...]}`.
+    By default a presigned `PUT` URL, valid for a day. Set
+    `direct_upload_method: :post` in the service options for a presigned
+    `POST` form, valid for an hour, with the `:content_type` and `:max_size`
+    options as its conditions. A declared MD5 is verified when the upload is
+    attached, against the object's ETag: the target's `:checksum_algorithm`
+    is then `:md5`.
 
     Note: this currently returns no `:headers`. If you add request headers that
     SigV4 signs (any `x-amz-*` header, e.g. SSE or `x-amz-meta-*`), they must be
@@ -221,10 +256,16 @@ if Code.ensure_loaded?(ReqS3) do
     mismatch.
     """
     @impl true
-    def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
+    def direct_upload(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.DirectUpload.Request{} = request
+        ) do
       opts = ctx.service_opts
       full_key = prefixed_key(key, ctx)
       method = Keyword.get(opts, :direct_upload_method, :put)
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+      algorithm = if match?({:md5, _}, request.checksum), do: :md5
 
       with {:ok, {access_key_id, secret_access_key}} <-
              credentials(ctx, :direct_upload, key) do
@@ -234,23 +275,43 @@ if Code.ensure_loaded?(ReqS3) do
             key: full_key,
             region: Keyword.get(opts, :region, "us-east-1"),
             access_key_id: access_key_id,
-            secret_access_key: secret_access_key
+            secret_access_key: secret_access_key,
+            datetime: now
           ]
           |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
 
         case method do
           :put ->
-            url = ReqS3.presign_url(Keyword.put(presign_base, :method, :put))
-            {:ok, %{url: url, method: :put}}
+            expires = 86_400
+            url = ReqS3.presign_url(presign_base ++ [method: :put, expires: expires])
+
+            {:ok,
+             %AshStorage.DirectUpload.Target{
+               url: url,
+               method: :put,
+               expires_at: DateTime.add(now, expires),
+               checksum_algorithm: algorithm
+             }}
 
           :post ->
+            expires = 3600
+
             presign_opts =
               presign_base
               |> maybe_put(:content_type, Keyword.get(opts, :content_type))
               |> maybe_put(:max_size, Keyword.get(opts, :max_size))
+              |> Keyword.put(:expires_in, expires * 1000)
 
             form = ReqS3.presign_form(presign_opts)
-            {:ok, %{url: form.url, method: :post, fields: form.fields}}
+
+            {:ok,
+             %AshStorage.DirectUpload.Target{
+               url: form.url,
+               method: :post,
+               fields: Map.new(form.fields),
+               expires_at: DateTime.add(now, expires),
+               checksum_algorithm: algorithm
+             }}
         end
       end
     end

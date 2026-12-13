@@ -35,12 +35,14 @@ defmodule AshStorage.BlobResource.Verifiers.ValidateServices do
           problem <- AshStorage.Service.Mirror.problems(name, opts, names, module_of),
           do: problem
 
-    # A Mirror's options on another service would be ignored
+    # A Mirror's options on another service would be ignored, as would an
+    # option a bundled service no longer reads
     stray =
       for %{name: name, definition: {service_module, opts}} <- services,
           is_list(opts),
           problem <-
-            AshStorage.Service.Mirror.stray_option_problems(name, service_module, opts),
+            AshStorage.Service.Mirror.stray_option_problems(name, service_module, opts) ++
+              AshStorage.Services.removed_option_problems(name, service_module, opts),
           do: problem
 
     problems = mirror_problems ++ stray

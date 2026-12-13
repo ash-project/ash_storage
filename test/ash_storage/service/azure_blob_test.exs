@@ -1,34 +1,36 @@
 defmodule AshStorage.Service.AzureBlobTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, read: 3, url!: 3, url!: 4]
 
+  alias AshStorage.Error.Invalid
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
+  alias AshStorage.Service.UrlOptions
 
   @account "myaccount"
   @container "uploads"
   @account_key Base.encode64("test account key")
 
-  describe "url/2" do
+  describe "url/3" do
     test "generates an unsigned public URL" do
       ctx = Context.new(account: @account, container: @container)
 
-      assert AzureBlob.url("folder/my file.txt", ctx) ==
+      assert url!(AzureBlob, "folder/my file.txt", ctx) ==
                "https://myaccount.blob.core.windows.net/uploads/folder/my%20file.txt"
     end
 
     test "applies prefixes before encoding URLs" do
       ctx = Context.new(account: @account, container: @container, prefix: "tenant one/")
 
-      assert AzureBlob.url("folder/my file.txt", ctx) ==
+      assert url!(AzureBlob, "folder/my file.txt", ctx) ==
                "https://myaccount.blob.core.windows.net/uploads/tenant%20one/folder/my%20file.txt"
     end
 
     test "treats an empty prefix as no prefix" do
       ctx = Context.new(account: @account, container: @container, prefix: "")
 
-      assert AzureBlob.url("folder/blob.txt", ctx) ==
+      assert url!(AzureBlob, "folder/blob.txt", ctx) ==
                "https://myaccount.blob.core.windows.net/uploads/folder/blob.txt"
     end
 
@@ -40,7 +42,7 @@ defmodule AshStorage.Service.AzureBlobTest do
           endpoint_url: "http://127.0.0.1:10000/devstoreaccount1"
         )
 
-      assert AzureBlob.url("folder/blob.txt", ctx) ==
+      assert url!(AzureBlob, "folder/blob.txt", ctx) ==
                "http://127.0.0.1:10000/devstoreaccount1/uploads/folder/blob.txt"
     end
 
@@ -52,7 +54,7 @@ defmodule AshStorage.Service.AzureBlobTest do
           endpoint_url: "http://127.0.0.1:10000/devstoreaccount1/"
         )
 
-      assert AzureBlob.url("folder/blob.txt", ctx) ==
+      assert url!(AzureBlob, "folder/blob.txt", ctx) ==
                "http://127.0.0.1:10000/devstoreaccount1/uploads/folder/blob.txt"
     end
 
@@ -67,7 +69,7 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       called_from = DateTime.utc_now() |> DateTime.truncate(:second)
-      url = AzureBlob.url("folder/my file.txt", ctx)
+      url = url!(AzureBlob, "folder/my file.txt", ctx)
       called_until = DateTime.utc_now()
       uri = URI.parse(url)
       params = URI.decode_query(uri.query)
@@ -94,19 +96,22 @@ defmodule AshStorage.Service.AzureBlobTest do
                )
     end
 
-    test "includes response header overrides in SAS signatures" do
+    test "includes the URL options' response headers in SAS signatures" do
       ctx =
         Context.new(
           account: @account,
           container: @container,
           account_key: @account_key,
-          presigned: true,
+          presigned: true
+        )
+
+      url =
+        url!(AzureBlob, "photo.png", ctx,
           content_type: "image/png",
           disposition: :attachment,
           filename: "photo.png"
         )
 
-      url = AzureBlob.url("photo.png", ctx)
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
 
       assert params["rsct"] == "image/png"
@@ -131,21 +136,60 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert AzureBlob.url("blob.txt", ctx) ==
+      assert url!(AzureBlob, "blob.txt", ctx) ==
                "https://myaccount.blob.core.windows.net/uploads/blob.txt?sv=2020-12-06&sp=r&sig=abc123"
     end
 
-    test "raises a helpful error when a presigned URL lacks credentials" do
-      ctx = Context.new(account: @account, container: @container, presigned: true)
+    test "a forced download replaces a configured :content_disposition" do
+      ctx =
+        Context.new(
+          account: @account,
+          container: @container,
+          account_key: @account_key,
+          presigned: true,
+          content_disposition: "inline"
+        )
 
-      assert_raise ArgumentError,
-                   ~r/could not generate Azure Blob SAS URL: :missing_credentials/,
-                   fn ->
-                     AzureBlob.url("blob.txt", ctx)
-                   end
+      params =
+        AzureBlob
+        |> url!("photo.png", ctx, disposition: :attachment, filename: "photo.png")
+        |> URI.parse()
+        |> Map.fetch!(:query)
+        |> URI.decode_query()
+
+      assert params["rscd"] == ~s(attachment; filename="photo.png")
     end
 
-    test "raises a helpful error when the configured account key is not valid base64" do
+    test "URL options without a disposition are hints and leave the configured headers" do
+      ctx =
+        Context.new(
+          account: @account,
+          container: @container,
+          account_key: @account_key,
+          presigned: true,
+          content_disposition: "inline",
+          content_type: "text/plain"
+        )
+
+      params =
+        AzureBlob
+        |> url!("photo.png", ctx, filename: "other.png", content_type: "image/png")
+        |> URI.parse()
+        |> Map.fetch!(:query)
+        |> URI.decode_query()
+
+      assert params["rscd"] == "inline"
+      assert params["rsct"] == "text/plain"
+    end
+
+    test "is Invalid when a presigned URL lacks credentials" do
+      ctx = Context.new(account: @account, container: @container, presigned: true)
+
+      assert {:error, %Invalid{operation: :url, key: "blob.txt", reason: :missing_credentials}} =
+               AzureBlob.url("blob.txt", ctx, %UrlOptions{})
+    end
+
+    test "is Invalid when the configured account key is not valid base64" do
       ctx =
         Context.new(
           account: @account,
@@ -154,11 +198,22 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert_raise ArgumentError,
-                   ~r/could not generate Azure Blob SAS URL: :invalid_account_key/,
-                   fn ->
-                     AzureBlob.url("blob.txt", ctx)
-                   end
+      assert {:error, %Invalid{operation: :url, reason: :invalid_account_key}} =
+               AzureBlob.url("blob.txt", ctx, %UrlOptions{})
+    end
+
+    test "grants :url_disposition when presigned with an account key, not with a SAS token" do
+      base = [account: @account, container: @container]
+
+      assert :url_disposition in AzureBlob.capabilities(
+               Context.new(base ++ [account_key: @account_key, presigned: true])
+             )
+
+      refute :url_disposition in AzureBlob.capabilities(Context.new(base))
+
+      refute :url_disposition in AzureBlob.capabilities(
+               Context.new(base ++ [sas_token: "?sv=2020-12-06&sp=r&sig=abc", presigned: true])
+             )
     end
 
     test "respects custom :service_version in SAS signatures" do
@@ -172,7 +227,7 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       params =
-        AzureBlob.url("blob.txt", ctx)
+        url!(AzureBlob, "blob.txt", ctx)
         |> URI.parse()
         |> Map.fetch!(:query)
         |> URI.decode_query()
@@ -191,7 +246,7 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       params =
-        AzureBlob.url("blob.txt", ctx)
+        url!(AzureBlob, "blob.txt", ctx)
         |> URI.parse()
         |> Map.fetch!(:query)
         |> URI.decode_query()
@@ -227,7 +282,7 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      url = AzureBlob.url("blob.txt", ctx)
+      url = url!(AzureBlob, "blob.txt", ctx)
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
 
       assert params["sig"] ==
@@ -245,11 +300,8 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert_raise ArgumentError,
-                   ~r/could not generate Azure Blob SAS URL: :missing_credentials/,
-                   fn ->
-                     AzureBlob.url("blob.txt", ctx)
-                   end
+      assert {:error, %Invalid{reason: :missing_credentials}} =
+               AzureBlob.url("blob.txt", ctx, %UrlOptions{})
     end
 
     test "reads :sas_token from the configured env var" do
@@ -263,7 +315,7 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert AzureBlob.url("blob.txt", ctx) =~ "sig=envtoken"
+      assert url!(AzureBlob, "blob.txt", ctx) =~ "sig=envtoken"
     end
 
     test "ignores empty env var SAS tokens and falls through to account key" do
@@ -279,7 +331,7 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       params =
-        AzureBlob.url("blob.txt", ctx)
+        url!(AzureBlob, "blob.txt", ctx)
         |> URI.parse()
         |> Map.fetch!(:query)
         |> URI.decode_query()
@@ -289,7 +341,7 @@ defmodule AshStorage.Service.AzureBlobTest do
     end
   end
 
-  describe "direct_upload/2" do
+  describe "direct_upload/3" do
     test "generates a presigned PUT URL with Azure-required headers" do
       ctx =
         Context.new(
@@ -300,7 +352,11 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       assert {:ok, %{url: url, method: :put, headers: headers}} =
-               AzureBlob.direct_upload("folder/photo.png", ctx)
+               AzureBlob.direct_upload(
+                 "folder/photo.png",
+                 ctx,
+                 %AshStorage.DirectUpload.Request{}
+               )
 
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
 
@@ -308,6 +364,33 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert params["sr"] == "b"
       assert headers["x-ms-blob-type"] == "BlockBlob"
       assert headers["content-type"] == "image/png"
+    end
+
+    test "the target expires when its SAS does, and verifies a declared MD5" do
+      ctx = Context.new(account: @account, container: @container, account_key: @account_key)
+      md5 = Base.encode64(:erlang.md5("hello"))
+      request = %AshStorage.DirectUpload.Request{checksum: {:md5, md5}}
+
+      assert {:ok,
+              %AshStorage.DirectUpload.Target{
+                url: url,
+                expires_at: %DateTime{} = expires_at,
+                checksum_algorithm: :md5
+              }} = AzureBlob.direct_upload("blob.txt", ctx, request)
+
+      params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+      assert DateTime.to_iso8601(expires_at) == params["se"]
+      assert DateTime.diff(expires_at, DateTime.utc_now()) in 890..900
+
+      assert {:ok, %AshStorage.DirectUpload.Target{checksum_algorithm: nil}} =
+               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
+    end
+
+    test "a configured SAS token without an expiry gives a target without one" do
+      ctx = Context.new(account: @account, container: @container, sas_token: "sv=1&sig=abc")
+
+      assert {:ok, %AshStorage.DirectUpload.Target{expires_at: nil}} =
+               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
     end
 
     test "uses configured SAS tokens" do
@@ -319,7 +402,7 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       assert {:ok, %{url: url, method: :put, headers: headers}} =
-               AzureBlob.direct_upload("blob.txt", ctx)
+               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
 
       assert url ==
                "https://myaccount.blob.core.windows.net/uploads/blob.txt?sv=2020-12-06&sp=cw&sig=abc123"
@@ -336,7 +419,12 @@ defmodule AshStorage.Service.AzureBlobTest do
           endpoint_url: "http://127.0.0.1:10000/devstoreaccount1"
         )
 
-      assert {:ok, %{url: url}} = AzureBlob.direct_upload("folder/photo.png", ctx)
+      assert {:ok, %{url: url}} =
+               AzureBlob.direct_upload(
+                 "folder/photo.png",
+                 ctx,
+                 %AshStorage.DirectUpload.Request{}
+               )
 
       uri = URI.parse(url)
       params = URI.decode_query(uri.query)
@@ -354,12 +442,12 @@ defmodule AshStorage.Service.AzureBlobTest do
                 operation: :direct_upload,
                 key: "blob.txt",
                 reason: :missing_credentials
-              }} = AzureBlob.direct_upload("blob.txt", ctx)
+              }} = AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
     end
   end
 
   describe "configured SAS token permissions" do
-    test "direct_upload/2 fails fast when the configured token lacks create/write" do
+    test "direct_upload/3 fails fast when the configured token lacks create/write" do
       ctx =
         Context.new(
           account: @account,
@@ -369,7 +457,7 @@ defmodule AshStorage.Service.AzureBlobTest do
 
       assert {:error,
               %AshStorage.Error.Invalid{reason: {:sas_missing_permissions, details}} = error} =
-               AzureBlob.direct_upload("blob.txt", ctx)
+               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
 
       assert details[:required] == "cw"
       assert details[:granted] == "r"
@@ -377,7 +465,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert Exception.message(error) =~ "sas_missing_permissions"
     end
 
-    test "url/2 raises a helpful error when the presign token lacks read" do
+    test "url/3 is Invalid when the presign token lacks read" do
       ctx =
         Context.new(
           account: @account,
@@ -386,9 +474,8 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert_raise ArgumentError, ~r/sas_missing_permissions/, fn ->
-        AzureBlob.url("blob.txt", ctx)
-      end
+      assert {:error, %Invalid{operation: :url, reason: {:sas_missing_permissions, _}}} =
+               AzureBlob.url("blob.txt", ctx, %UrlOptions{})
     end
 
     test "tokens with broader permissions are accepted for narrower operations" do
@@ -400,9 +487,11 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert {:ok, %{url: url}} = AzureBlob.direct_upload("blob.txt", ctx)
+      assert {:ok, %{url: url}} =
+               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
+
       assert url =~ "sp=racwdl"
-      assert AzureBlob.url("blob.txt", ctx) =~ "sp=racwdl"
+      assert url!(AzureBlob, "blob.txt", ctx) =~ "sp=racwdl"
     end
 
     test "tokens without an `sp` parameter fall through to Azure" do
@@ -414,8 +503,10 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert AzureBlob.url("blob.txt", ctx) =~ "sig=abc123"
-      assert {:ok, _} = AzureBlob.direct_upload("blob.txt", ctx)
+      assert url!(AzureBlob, "blob.txt", ctx) =~ "sig=abc123"
+
+      assert {:ok, _} =
+               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
     end
   end
 
@@ -438,12 +529,12 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert {:ok, %{byte_size: _, checksum: {:md5, ^md5}, content_type: _}} =
                AzureBlob.head(key, ctx)
 
-      assert {:ok, "hello azure"} = AzureBlob.download(key, ctx)
+      assert {:ok, "hello azure"} = read(AzureBlob, key, ctx)
       assert :ok = AzureBlob.delete(key, ctx)
       assert {:error, %AshStorage.Error.NotFound{operation: :head}} = AzureBlob.head(key, ctx)
 
-      assert {:error, %AshStorage.Error.NotFound{operation: :download, key: ^key}} =
-               AzureBlob.download(key, ctx)
+      assert {:error, %AshStorage.Error.NotFound{operation: :stream, key: ^key}} =
+               read(AzureBlob, key, ctx)
 
       [put_request, head_request, get_request, delete_request, missing_head, missing_get] =
         recorded_requests(server_state)
@@ -472,12 +563,16 @@ defmodule AshStorage.Service.AzureBlobTest do
       ctx = http_context(endpoint_url, content_type: "image/png")
 
       assert {:ok, %{url: url, method: :put, headers: headers}} =
-               AzureBlob.direct_upload("direct/photo.png", ctx)
+               AzureBlob.direct_upload(
+                 "direct/photo.png",
+                 ctx,
+                 %AshStorage.DirectUpload.Request{}
+               )
 
       assert headers["x-ms-blob-type"] == "BlockBlob"
       assert headers["content-type"] == "image/png"
       assert {:ok, %{status: 201}} = Req.put(url, body: "image data", headers: headers)
-      assert {:ok, "image data"} = AzureBlob.download("direct/photo.png", ctx)
+      assert {:ok, "image data"} = read(AzureBlob, "direct/photo.png", ctx)
     end
 
     test "sends the configured x-ms-version header on every request", %{
@@ -488,7 +583,7 @@ defmodule AshStorage.Service.AzureBlobTest do
       key = "version/blob.txt"
 
       {:ok, _} = AzureBlob.upload(key, source("data"), ctx)
-      {:ok, _} = AzureBlob.download(key, ctx)
+      {:ok, _} = read(AzureBlob, key, ctx)
       {:ok, _} = AzureBlob.head(key, ctx)
       :ok = AzureBlob.delete(key, ctx)
 
@@ -568,8 +663,8 @@ defmodule AshStorage.Service.AzureBlobTest do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
 
-      assert {:error, %AshStorage.Error.Invalid{operation: :download, reason: 400}} =
-               AzureBlob.download(key, ctx)
+      assert {:error, %AshStorage.Error.Invalid{operation: :stream, reason: 400}} =
+               read(AzureBlob, key, ctx)
     end
 
     test "surfaces unexpected delete statuses as errors", %{endpoint_url: endpoint_url} do

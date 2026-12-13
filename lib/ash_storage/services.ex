@@ -159,6 +159,18 @@ defmodule AshStorage.Services do
     end
   end
 
+  @doc false
+  # The definition of `name` as declared or configured, with `:tenant_opts`
+  # still in its options, and the name as an atom
+  @spec definition(Ash.Resource.t(), name() | String.t()) ::
+          {:ok, name(), definition()} | {:error, UnknownService.t() | Invalid.t()}
+  def definition(blob_resource, name) do
+    with {:ok, declared} <- declared(blob_resource, name),
+         {:ok, definition} <- defined(blob_resource, declared) do
+      {:ok, declared.name, definition}
+    end
+  end
+
   defp defined(blob_resource, declared) do
     case configured(blob_resource, declared.name) do
       {:ok, definition} ->
@@ -322,8 +334,8 @@ defmodule AshStorage.Services do
   - a module that does not export `capabilities/1` or `head/2`, whose
     `capabilities/1` does not return a list, that grants a capability
     outside those `AshStorage.Service` lists, or grants `:direct_upload`
-    without `direct_upload/2`; the capabilities are read once, with the
-    options the definition fixes;
+    without `direct_upload/3` or `:url` without `url/3`; the capabilities
+    are read once, with the options the definition fixes;
   - `:tenant_opts` that is not a named capture of arity 1 or `{module,
     function, extra_args}`, whose function is not exported, or on a blob
     resource without multitenancy;
@@ -428,9 +440,10 @@ defmodule AshStorage.Services do
             else: []
 
         stray =
-          name
-          |> AshStorage.Service.Mirror.stray_option_problems(module, opts)
-          |> Enum.map(&"#{inspect(blob_resource)}: #{&1}")
+          AshStorage.Service.Mirror.stray_option_problems(name, module, opts) ++
+            removed_option_problems(name, module, opts)
+
+        stray = Enum.map(stray, &"#{inspect(blob_resource)}: #{&1}")
 
         module_problems(blob_resource, name, module, opts) ++ tenant_opts ++ stray
     end
@@ -439,6 +452,23 @@ defmodule AshStorage.Services do
   defp definition_problems(blob_resource, name, _definition) do
     ["#{inspect(blob_resource)}: #{inspect(name)} is not defined as a `{module, options}` tuple"]
   end
+
+  @doc false
+  # An option a bundled service no longer reads, which would be ignored
+  @spec removed_option_problems(atom(), module(), keyword()) :: [String.t()]
+  def removed_option_problems(name, module, opts)
+      when module in [AshStorage.Service.S3, AshStorage.Service.AzureBlob] do
+    if Keyword.has_key?(opts, :decode_body) do
+      [
+        "#{inspect(name)} is defined with `:decode_body`, which #{inspect(module)} no longer " <>
+          "reads: a read always gets the stored bytes. Remove the option."
+      ]
+    else
+      []
+    end
+  end
+
+  def removed_option_problems(_name, _module, _opts), do: []
 
   # What is wrong with a service module: no `capabilities/1` or `head/2`, a
   # `capabilities/1` that does not return a list, a capability
@@ -489,7 +519,7 @@ defmodule AshStorage.Services do
       end
 
     missing =
-      for {capability, function, arity} <- [{:direct_upload, :direct_upload, 2}],
+      for {capability, function, arity} <- [{:direct_upload, :direct_upload, 3}, {:url, :url, 3}],
           capability in granted,
           not function_exported?(module, function, arity),
           do: "#{where}, which grants #{inspect(capability)} without #{function}/#{arity}"

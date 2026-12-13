@@ -34,6 +34,13 @@ defmodule AshStorage.Service.CapabilitiesTest do
     def upload(_key, _data, _ctx), do: :ok
   end
 
+  # grants :url without url/3
+  defmodule NoUrl do
+    @moduledoc false
+    def capabilities(_ctx), do: [:url]
+    def head(_key, _ctx), do: {:ok, %{byte_size: 0, checksum: nil, content_type: nil}}
+  end
+
   defmodule NotAList do
     @moduledoc false
     use AshStorage.Test.StubService
@@ -60,6 +67,7 @@ defmodule AshStorage.Service.CapabilitiesTest do
       service :none, {AshStorage.Service.CapabilitiesTest.NoCapabilities, []}
       service :headless, {AshStorage.Service.CapabilitiesTest.NoHead, []}
       service :not_a_list, {AshStorage.Service.CapabilitiesTest.NotAList, []}
+      service :no_url, {AshStorage.Service.CapabilitiesTest.NoUrl, []}
     end
 
     attributes do
@@ -93,10 +101,16 @@ defmodule AshStorage.Service.CapabilitiesTest do
   test "the bundled services grant :direct_upload where they take direct uploads" do
     ctx = Context.new([])
 
-    assert [:direct_upload, :logical_checksum] == AshStorage.Service.Test.capabilities(ctx)
-    assert [:direct_upload, :logical_checksum] == AshStorage.Service.S3.capabilities(ctx)
-    assert [:direct_upload, :logical_checksum] == AshStorage.Service.AzureBlob.capabilities(ctx)
-    assert [:logical_checksum] == AshStorage.Service.Disk.capabilities(ctx)
+    assert [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition] ==
+             AshStorage.Service.Test.capabilities(ctx)
+
+    assert [:direct_upload, :logical_checksum, :serve_by_key, :url] ==
+             AshStorage.Service.S3.capabilities(ctx)
+
+    assert [:direct_upload, :logical_checksum, :serve_by_key, :url] ==
+             AshStorage.Service.AzureBlob.capabilities(ctx)
+
+    assert [:logical_checksum, :range, :serve_by_key] == AshStorage.Service.Disk.capabilities(ctx)
     # a context without a blob resource names no children
     assert [] == AshStorage.Service.Mirror.capabilities(ctx)
   end
@@ -141,7 +155,9 @@ defmodule AshStorage.Service.CapabilitiesTest do
              ":unknown names #{inspect(GrantsUnknown)}, whose capabilities/1 grants :teleport"
 
     assert error.message =~
-             ":without names #{inspect(GrantsWithoutCallback)}, which grants :direct_upload without direct_upload/2"
+             ":without names #{inspect(GrantsWithoutCallback)}, which grants :direct_upload without direct_upload/3"
+
+    assert error.message =~ ":no_url names #{inspect(NoUrl)}, which grants :url without url/3"
 
     refute error.message =~ ":fine"
   end

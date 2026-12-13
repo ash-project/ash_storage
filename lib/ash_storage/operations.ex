@@ -20,7 +20,6 @@ defmodule AshStorage.Operations do
 
   alias AshStorage.Pipeline
   alias AshStorage.Pipeline.{Scope, SignedId}
-  alias AshStorage.Service.Context
 
   @doc """
   Attach a file to a record.
@@ -177,10 +176,20 @@ defmodule AshStorage.Operations do
                # of the library's calls; the caller authorizes beforehand
                Scope.to_opts(scope)
              ) do
-        case service_mod.direct_upload(key, ctx) do
-          {:ok, upload_info} ->
+        # the row holds a checksum that parses, so this is what it records
+        {:ok, declared} = AshStorage.Checksum.parse(blob.checksum)
+
+        request = %AshStorage.DirectUpload.Request{
+          content_type: Keyword.get(arg_opts, :content_type),
+          filename: filename,
+          byte_size: Keyword.get(arg_opts, :byte_size),
+          checksum: declared
+        }
+
+        case AshStorage.Pipeline.Service.direct_upload(service_mod, key, ctx, request) do
+          {:ok, upload_target} ->
             {:ok, signed_id, expires_at} = SignedId.sign(blob, target, scope, plan)
-            {:ok, AshStorage.DirectUpload.new(upload_info, signed_id, expires_at)}
+            {:ok, AshStorage.DirectUpload.new(upload_target, signed_id, expires_at)}
 
           # nothing will be uploaded for the row
           {:error, _} = error ->
@@ -495,22 +504,13 @@ defmodule AshStorage.Operations do
   def sweep(blob_resource, opts \\ []), do: AshStorage.Pipeline.Sweep.run(blob_resource, opts)
 
   @doc """
-  Delete a file from a storage service.
-  """
-  def delete_from_service(service_mod, %Context{} = ctx, key) do
-    service_mod.delete(key, ctx)
-  end
-
-  @doc """
   Download a blob's bytes from its storage service, verifying them against
   `blob.checksum` when one is recorded, after the download, whichever
   algorithm it names. A checksum that cannot be read fails the download with
   `{:error, {:invalid_checksum, reason, value}}`.
 
-  Internal callers (analyzers, variant generation) should use this instead of
-  calling `Service.download/2` directly so verification stays consistent.
-  External callers that don't want the integrity check can keep calling the
-  service callback themselves.
+  Analyzers and variant generation read through it, so that what they read
+  is verified. `stream_download/2` reads without the check.
 
   ## Options
   - `:actor` - the current actor
@@ -528,23 +528,25 @@ defmodule AshStorage.Operations do
   Stream a blob's bytes from its storage service.
 
   Returns `{:ok, enumerable}` where the enumerable yields binary chunks that
-  concatenate to the stored bytes. Services implementing the optional
-  `c:AshStorage.Service.stream_download/2` callback stream lazily; the rest fall
-  back to `download/2` and yield the whole body as a single in-memory chunk —
-  switching to `stream_download/2` only bounds memory use for services that
-  actually implement the callback (`AshStorage.Service.Disk`, and
-  `AshStorage.Service.Mirror` when the child it reads from does).
+  concatenate to the stored bytes, read as it is consumed, through the
+  service's `c:AshStorage.Service.stream/3`. A blob whose file is missing is
+  `{:error, %AshStorage.Error.NotFound{}}`.
 
-  Unlike `download/2`, no checksum verification happens on either path — the
-  bytes are handed to the caller before the full body is known. Use
-  `download/2` when the blob's `:checksum` must be verified.
+  Unlike `download/2`, no checksum verification happens: the bytes are
+  handed to the caller before the full body is known. Use `download/2` when
+  the blob's `:checksum` must be verified.
 
-  Enumerating the result can still fail after `{:ok, _}` is returned (e.g. the
-  underlying file is removed between the existence check and the first read).
-  Callers that have already started sending a response to a client should be
-  prepared to handle that.
+  Enumerating the result can still raise after `{:ok, _}` is returned (e.g.
+  the underlying file is removed between the existence check and the first
+  read), with one of the exceptions of `AshStorage.Error`. Callers that have
+  already started sending a response to a client should be prepared for
+  that.
 
   ## Options
+  - `:range` - `{first, last}`: only the bytes from `first` to `last`, both
+    included, counted from 0; `last` `nil` reads to the end. A service that
+    does not grant `:range` returns
+    `{:error, %AshStorage.Error.Unsupported{capability: :range}}`.
   - `:actor` - the current actor
   - `:tenant` - the current tenant
   - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
@@ -553,25 +555,7 @@ defmodule AshStorage.Operations do
   def stream_download(blob, opts \\ []) do
     with {:ok, {service_mod, ctx}} <-
            AshStorage.Pipeline.Service.for_blob(blob, Scope.from_opts(opts)) do
-      stream_download_from_service(service_mod, ctx, blob.key)
-    end
-  end
-
-  @doc """
-  Stream a file from a storage service, falling back to `download/2` for
-  services that don't implement `c:AshStorage.Service.stream_download/2`.
-
-  Callers holding a service module and key rather than a blob record (a proxy
-  plug, for instance) should go through this function so unimplemented services
-  keep working. No checksum verification happens on either path.
-  """
-  def stream_download_from_service(service_mod, %Context{} = ctx, key) do
-    if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :stream_download, 2) do
-      service_mod.stream_download(key, ctx)
-    else
-      with {:ok, data} <- service_mod.download(key, ctx) do
-        {:ok, if(data == "", do: [], else: [data])}
-      end
+      AshStorage.Pipeline.Service.stream(service_mod, blob.key, ctx, opts)
     end
   end
 

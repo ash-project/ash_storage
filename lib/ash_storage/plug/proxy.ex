@@ -14,6 +14,12 @@ defmodule AshStorage.Plug.Proxy do
       forward "/storage", AshStorage.Plug.Proxy,
         service: {AshStorage.Service.S3, bucket: "my-bucket", region: "us-east-1"}
 
+  Or on a service the blob resource declares:
+
+      forward "/storage", AshStorage.Plug.Proxy,
+        blob_resource: MyApp.Storage.Blob,
+        service: :primary
+
   With signed URL verification:
 
       forward "/storage", AshStorage.Plug.Proxy,
@@ -22,7 +28,16 @@ defmodule AshStorage.Plug.Proxy do
 
   ## Options
 
-  - `:service` - (required) the `{module, opts}` tuple for the storage service
+  - `:service` - (required) the storage service: a `{module, opts}` tuple, or
+    the name of a service that `:blob_resource` declares, resolved on each
+    request, so a definition from runtime configuration is seen. The service
+    must grant `:serve_by_key`, and its definition must not have
+    `:tenant_opts`: a request has a key and no tenant. A mount that breaks
+    one of these raises `ArgumentError`, in `init/1` where its options show
+    it, else on each request.
+  - `:blob_resource` - the blob resource that declares the service `:service`
+    names. A tuple can be given with it, for a service, such as
+    `AshStorage.Service.Mirror`, that names other services.
   - `:secret` - the secret for verifying signed URLs: a binary, a list of
     binaries (for rotation), or a zero-arity function or `{module, function, args}`
     that returns one. When set, a request without a valid `token` parameter for
@@ -64,17 +79,16 @@ defmodule AshStorage.Plug.Proxy do
 
   @behaviour Plug
 
+  alias AshStorage.Plug.KeyService
   alias AshStorage.Plug.ResponseMetadata
   alias AshStorage.Plug.SignedRequest
 
   @impl true
   def init(opts) do
-    {service_mod, service_opts} = Keyword.fetch!(opts, :service)
-
     opts
     |> ResponseMetadata.init()
     |> Map.merge(SignedRequest.init(opts))
-    |> Map.merge(%{service_mod: service_mod, service_opts: service_opts})
+    |> Map.put(:mount, KeyService.init(__MODULE__, opts))
   end
 
   @impl true
@@ -88,6 +102,7 @@ defmodule AshStorage.Plug.Proxy do
 
   # sobelow_skip ["XSS.SendResp"]
   defp serve(conn, opts) do
+    {module, ctx} = KeyService.resolve!(__MODULE__, opts.mount, [:serve_by_key])
     key = conn.path_info |> Enum.join("/")
 
     if match?({:error, _}, AshStorage.Key.validate_lookup(key)) do
@@ -95,9 +110,7 @@ defmodule AshStorage.Plug.Proxy do
     else
       case SignedRequest.verify(conn, key, opts) do
         {:ok, access} ->
-          ctx = AshStorage.Service.Context.new(opts.service_opts)
-
-          case opts.service_mod.download(key, ctx) do
+          case AshStorage.Pipeline.Service.download(module, key, ctx) do
             {:ok, data} ->
               request = ResponseMetadata.request_params(conn, access)
 

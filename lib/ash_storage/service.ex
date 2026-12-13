@@ -38,7 +38,7 @@ defmodule AshStorage.Service do
   `c:capabilities/1` lists what may be done with the service as the context
   configures it. What it does not list is refused:
 
-  - `:direct_upload` - `c:direct_upload/2` may be called, so
+  - `:direct_upload` - `c:direct_upload/3` may be called, so
     `AshStorage.Operations.prepare_direct_upload/3` works for attachments
     on the service. Without it that call returns
     `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
@@ -51,6 +51,25 @@ defmodule AshStorage.Service do
     service's `c:upload/3` gets carries the SHA-256 either way. A service
     that changes the bytes it stores, such as one that encrypts them, grants
     it only if it gives back the bytes it was given.
+  - `:range` - `c:stream/3` honours the `:range` option. Without it the
+    option is never passed, and `AshStorage.Operations.stream_download/2`
+    with `:range` returns
+    `{:error, %AshStorage.Error.Unsupported{capability: :range}}`.
+  - `:serve_by_key` - a file can be served from its key alone, with no
+    blob row and no state: `AshStorage.Plug.Proxy` and
+    `AshStorage.Plug.Redirect` serve from the service. Without it they
+    raise `ArgumentError` on each request: such a mount cannot work. A
+    service that needs a blob's state to read its files does not grant it.
+  - `:url` - `c:url/3` may be called: the URL calculations and
+    `AshStorage.Plug.Redirect` hand out the service's URLs. Without it a
+    URL calculation fails with
+    `%AshStorage.Error.Unsupported{capability: :url}`, and the plug raises
+    `ArgumentError`.
+  - `:url_disposition` - the response to the service's URL carries the
+    disposition, filename and content type of the
+    `AshStorage.Service.UrlOptions` it was made with. Without it
+    `AshStorage.Plug.Redirect` answers `403` when it has to force a
+    download, since the file could render in the browser.
 
   A name outside this list raises `ArgumentError` where the library reads
   the capabilities, and `AshStorage.Services.validate!/1` reports it. The
@@ -62,7 +81,7 @@ defmodule AshStorage.Service do
   `c:upload/3` can return a state for the blob: a map with string keys and
   JSON values, which the library writes on the blob's row when the blob is
   stored and does not look inside. Every later call for that blob gets it
-  back as `ctx.state`: `c:download/2`, `c:head/2`, `c:delete/2`, `c:url/2`.
+  back as `ctx.state`: `c:stream/3`, `c:head/2`, `c:delete/2`, `c:url/3`.
   A service that wraps another one keeps the inner service's state inside
   the state it returns and hands it on, as `AshStorage.Service.Mirror` does
   for its children; `AshStorage.Services.child/2` gives the inner context.
@@ -70,7 +89,7 @@ defmodule AshStorage.Service do
   ## Keys
 
   The key of a new file has passed `AshStorage.Key.validate/1` before `upload/3`
-  or `direct_upload/2` is called. A service must still not trust the keys it
+  or `direct_upload/3` is called. A service must still not trust the keys it
   is given. Reads and deletes pass the key stored on the blob record, which may
   be older than those rules, and the serving plugs pass keys taken from
   request paths after a looser check. Keep your own containment, as
@@ -81,8 +100,8 @@ defmodule AshStorage.Service do
   A callback that fails returns `{:error, error}` with one of the exceptions
   listed in `AshStorage.Error`, chosen by what went wrong:
 
-  - `AshStorage.Error.NotFound` - no file under the key, from a read or
-    `head/2`. `delete/2` returns `:ok` instead.
+  - `AshStorage.Error.NotFound` - no file under the key, from `stream/3`
+    or `head/2`. `delete/2` returns `:ok` instead.
   - `AshStorage.Error.Denied` - the service refused the credentials or the
     signature.
   - `AshStorage.Error.Unavailable` - the service could not be reached, or
@@ -110,9 +129,28 @@ defmodule AshStorage.Service do
           checksum: {:md5 | :sha256, String.t()} | nil,
           content_type: String.t() | nil
         }
-  @type capability :: :direct_upload | :logical_checksum
+  @type capability ::
+          :direct_upload
+          | :logical_checksum
+          | :range
+          | :serve_by_key
+          | :url
+          | :url_disposition
 
-  @capabilities [:direct_upload, :logical_checksum]
+  @typedoc """
+  An option of `c:stream/3`. `:range` is `{first, last}` in bytes, both
+  included, with `last` `nil` to read to the end.
+  """
+  @type stream_option :: {:range, {non_neg_integer(), non_neg_integer() | nil}}
+
+  @capabilities [
+    :direct_upload,
+    :logical_checksum,
+    :range,
+    :serve_by_key,
+    :url,
+    :url_disposition
+  ]
 
   @doc false
   defmacro __using__(_opts) do
@@ -158,43 +196,30 @@ defmodule AshStorage.Service do
               {:ok, %{optional(:state) => map()}} | {:error, AshStorage.Error.t()}
 
   @doc """
-  Download a file from the storage service.
+  Read a file's bytes.
 
-  Returns the file contents as raw bytes, regardless of the stored object's
-  `content-type`. Callers writing the result to disk or piping it to a client
-  get back the exact bytes that were uploaded.
+  Returns `{:ok, enumerable}`: binaries which, concatenated, are the bytes
+  stored under `key`, read as the enumerable is consumed. An error known
+  before the first byte is returned: a key that holds nothing is
+  `AshStorage.Error.NotFound`, never an empty enumerable. An error in the
+  middle of the read is raised, as one of the exceptions of
+  `AshStorage.Error`.
 
-  Services built on `Req` (S3, AzureBlob) disable Req's default `decode_body`
-  step to honor this contract — otherwise a `text/csv` object would come back
-  as parsed rows and `application/json` as an Elixir map. Services may expose
-  a `:decode_body` service option to opt back into content-type decoding when
-  that is what the caller wants.
+  Return the bytes as they were stored, whatever the object's content type:
+  services built on `Req` (S3, AzureBlob) turn off its `decode_body` step.
+
+  Options:
+
+  - `:range` - `{first, last}`: only the bytes from `first` to `last`,
+    both included, counted from 0; `last` `nil` reads to the end. Bytes
+    past the end of the file are not there: a range that starts past it
+    reads nothing. Passed only to a service that grants `:range`.
+
+  The library reads a whole file through `AshStorage.Operations.download/2`,
+  which verifies the bytes against the blob's checksum; a service does not
+  verify what it reads.
   """
-  @callback download(key(), Context.t()) ::
-              {:ok, binary()} | {:error, AshStorage.Error.t()}
-
-  @doc """
-  Stream a file's bytes from the storage service.
-
-  Returns an enumerable of binary chunks which, concatenated, are exactly the
-  bytes `download/2` would return. Lets callers forward large objects to a
-  client without holding the whole body in memory.
-
-  This callback is optional. Call
-  `AshStorage.Operations.stream_download_from_service/3` rather than invoking it
-  directly — services that don't implement it fall back to `download/2` there
-  and yield the body as a single chunk.
-
-  A stream is not verified: the body cannot be hashed before the caller has
-  seen part of it. `AshStorage.Operations.download/2` verifies what it reads
-  against the blob's checksum.
-
-  `{:ok, enumerable}` means the object was confirmed to exist at call time, not
-  that every chunk is guaranteed to arrive — enumeration can still raise if the
-  object is removed mid-stream. Callers that have already begun writing a
-  response should be prepared for that.
-  """
-  @callback stream_download(key(), Context.t()) ::
+  @callback stream(key(), Context.t(), [stream_option()]) ::
               {:ok, Enumerable.t()} | {:error, AshStorage.Error.t()}
 
   @doc """
@@ -207,35 +232,35 @@ defmodule AshStorage.Service do
   @callback delete(key(), Context.t()) :: :ok | {:error, AshStorage.Error.t()}
 
   @doc """
-  Generate a URL for accessing a file.
+  A URL a client can fetch the file from.
 
-  Service-specific options like `:expires_in`, `:disposition`, `:filename`,
-  and `:content_type` can be passed via the context's service_opts.
+  Needed, and called, only when `c:capabilities/1` grants `:url`. The
+  options say what the response should carry (see
+  `AshStorage.Service.UrlOptions`); a service that grants
+  `:url_disposition` makes the response carry them, and one that does not
+  ignores them. Return `{:ok, url}`, or an error: missing credentials are
+  `AshStorage.Error.Invalid`, not a raise.
   """
-  @callback url(key(), Context.t()) :: String.t()
+  @callback url(key(), Context.t(), AshStorage.Service.UrlOptions.t()) ::
+              {:ok, String.t()} | {:error, AshStorage.Error.t()}
 
   @doc """
-  Generate a signed URL or form for direct client-side upload.
+  Where a client uploads the file of `key` directly: a signed URL or form.
 
   Needed, and called, only when `c:capabilities/1` grants `:direct_upload`.
 
-  Returns a map with at minimum a `:url` key. Depending on the service,
-  it may also include `:headers` (for signed PUT URLs such as S3 presigned
-  URLs or Azure SAS URLs) or `:fields` (for S3 presigned POST/form uploads).
-
-  `AshStorage.Operations.prepare_direct_upload/3` reads these keys into an
-  `AshStorage.DirectUpload`, and ignores any other:
-
-  - `:url` - (required) where the client uploads the file
-  - `:method` - `:put` or `:post` (default: `:put`)
-  - `:headers` - a map, or a list of `{name, value}` pairs (default: none)
-  - `:fields` - the form fields of a `:post` upload, a map or a list of
-    `{name, value}` pairs (default: none)
-  - `:expires_at` - a `DateTime`, when the target stops accepting the upload
-    (default: `nil`, not reported)
+  Receives what the client declared as an `AshStorage.DirectUpload.Request`
+  and returns `{:ok, %AshStorage.DirectUpload.Target{}}`: the URL, the
+  method, the headers of a signed `PUT` (such as an S3 presigned URL or an
+  Azure SAS URL) or the fields of a signed form, when the target stops
+  accepting the upload, and the algorithm in which the service verifies
+  the declared checksum. `AshStorage.Operations.prepare_direct_upload/3`
+  copies it into the `AshStorage.DirectUpload` it returns. Any other result
+  fails the call with `{:error, %ArgumentError{}}`, and the blob row made
+  for the upload is removed.
   """
-  @callback direct_upload(key(), Context.t()) ::
-              {:ok, map()} | {:error, AshStorage.Error.t()}
+  @callback direct_upload(key(), Context.t(), AshStorage.DirectUpload.Request.t()) ::
+              {:ok, AshStorage.DirectUpload.Target.t()} | {:error, AshStorage.Error.t()}
 
   @doc """
   What the service knows about a stored object, without its body.
@@ -253,5 +278,5 @@ defmodule AshStorage.Service do
   @callback head(key(), Context.t()) ::
               {:ok, head()} | {:error, AshStorage.Error.t()}
 
-  @optional_callbacks direct_upload: 2, stream_download: 2
+  @optional_callbacks direct_upload: 3, url: 3
 end

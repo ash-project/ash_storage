@@ -39,18 +39,15 @@ if Code.ensure_loaded?(Req) do
     - `:endpoint_url` - custom endpoint URL. Useful for Azurite, e.g.
       `"http://127.0.0.1:10000/devstoreaccount1"`
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
-    - `:presigned` - when `true`, `url/2` returns a read SAS URL. Otherwise it
+    - `:presigned` - when `true`, `url/3` returns a read SAS URL. Otherwise it
       returns the unsigned/public blob URL
-    - `:expires_in` - default SAS expiration for `url/2`, in seconds (default: `3600`)
+    - `:expires_in` - default SAS expiration for `url/3`, in seconds (default: `3600`)
     - `:direct_upload_expires_in` - SAS expiration for direct uploads, in seconds
       (default: `900`)
     - `:service_version` - Azure Storage service version for SAS generation
       (default: `"2020-12-06"`)
     - `:signed_protocol` - SAS protocol restriction. Defaults to `"https"`, or
       `"https,http"` for `http://` endpoints
-    - `:decode_body` - opt back into Req's content-type response decoding on
-      `download/2`. Defaults to `false`; see the `AshStorage.Service`
-      `download/2` callback docs for the raw-bytes contract.
 
     ## Azure setup
 
@@ -93,7 +90,15 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload` and `:logical_checksum`.
+    `:direct_upload`, `:logical_checksum`, `:serve_by_key` and `:url`. Not
+    `:range` yet: `stream/3` reads the whole blob.
+
+    `:url_disposition` with `presigned: true` and no configured SAS token,
+    so that the service signs each URL: the disposition, the filename and
+    the content type of the `AshStorage.Service.UrlOptions` go into the SAS
+    as `rscd` and `rsct`, which Azure returns as the response's headers. A
+    configured SAS token cannot carry them, and an unsigned URL neither.
+    Missing credentials for a SAS URL are `AshStorage.Error.Invalid`.
     """
 
     use AshStorage.Service
@@ -106,7 +111,11 @@ if Code.ensure_loaded?(Req) do
     @default_service_version "2020-12-06"
 
     @impl true
-    def capabilities(_ctx), do: [:direct_upload, :logical_checksum]
+    def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
+      if Keyword.get(opts, :presigned, false) and resolve_sas_token(opts) == :error,
+        do: [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :serve_by_key, :url]
+    end
 
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -152,26 +161,25 @@ if Code.ensure_loaded?(Req) do
       end
     end
 
+    # Azure does not grant `:range` yet: the body is read whole, in one chunk
     @impl true
-    def download(key, %AshStorage.Service.Context{} = ctx) do
+    def stream(key, %AshStorage.Service.Context{} = ctx, _opts) do
       full_key = prefixed_key(key, ctx)
 
-      decode_body? = Keyword.get(ctx.service_opts, :decode_body, false)
-
       with {:ok, url} <-
-             signed_url(full_key, ctx, :download, key, permissions: "r", expires_in: 900),
+             signed_url(full_key, ctx, :stream, key, permissions: "r", expires_in: 900),
            {:ok, %{status: 200, body: body}} <-
-             Req.get(url, headers: base_headers(ctx), decode_body: decode_body?) do
-        {:ok, body}
+             Req.get(url, headers: base_headers(ctx), decode_body: false) do
+        {:ok, if(body == "", do: [], else: [body])}
       else
         {:ok, %{status: _} = response} ->
-          {:error, response_error(ctx, :download, key, response)}
+          {:error, response_error(ctx, :stream, key, response)}
 
         {:error, %Error.Invalid{} = error} ->
           {:error, error}
 
         {:error, exception} ->
-          {:error, HttpErrors.from_transport(ctx.service, :download, key, exception)}
+          {:error, HttpErrors.from_transport(ctx.service, :stream, key, exception)}
       end
     end
 
@@ -222,34 +230,55 @@ if Code.ensure_loaded?(Req) do
     end
 
     @impl true
-    def url(key, %AshStorage.Service.Context{} = ctx) do
+    def url(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.Service.UrlOptions{} = options
+        ) do
       full_key = prefixed_key(key, ctx)
 
       if Keyword.get(ctx.service_opts, :presigned, false) do
-        case signed_blob_url(full_key, ctx,
-               permissions: "r",
-               expires_in: Keyword.get(ctx.service_opts, :expires_in, 3600),
-               response_headers: response_headers(ctx.service_opts)
-             ) do
-          {:ok, url} ->
-            url
-
-          {:error, reason} ->
-            raise ArgumentError, "could not generate Azure Blob SAS URL: #{inspect(reason)}"
-        end
+        signed_url(full_key, ctx, :url, key,
+          permissions: "r",
+          expires_in: Keyword.get(ctx.service_opts, :expires_in, 3600),
+          response_headers: response_headers(url_opts(ctx.service_opts, options))
+        )
       else
-        blob_url(full_key, ctx)
+        {:ok, blob_url(full_key, ctx)}
       end
     end
 
+    # A value of the URL options wins over the option of the same name; with
+    # no disposition they are hints, and the options stay as configured
+    defp url_opts(opts, %{disposition: nil}), do: opts
+
+    defp url_opts(opts, options) do
+      opts
+      |> Keyword.delete(:content_disposition)
+      |> Keyword.put(:disposition, options.disposition)
+      |> maybe_put_opt(:filename, options.filename)
+      |> maybe_put_opt(:content_type, options.content_type)
+    end
+
+    defp maybe_put_opt(opts, _key, nil), do: opts
+    defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
     @doc """
-    Generate a SAS-signed PUT URL for direct client-side upload.
+    A SAS-signed `PUT` URL for a direct client-side upload.
 
     Azure Blob Storage direct uploads require the `x-ms-blob-type: BlockBlob`
-    header. The returned map includes this header.
+    header, which the target's headers include, with `content-type` when the
+    service has a `:content_type` option. The target expires when the SAS
+    does. A declared MD5 is verified when the upload is attached, against
+    the blob's `Content-MD5`: the target's `:checksum_algorithm` is then
+    `:md5`.
     """
     @impl true
-    def direct_upload(key, %AshStorage.Service.Context{} = ctx) do
+    def direct_upload(
+          key,
+          %AshStorage.Service.Context{} = ctx,
+          %AshStorage.DirectUpload.Request{} = request
+        ) do
       full_key = prefixed_key(key, ctx)
 
       with {:ok, url} <-
@@ -261,7 +290,14 @@ if Code.ensure_loaded?(Req) do
           %{"x-ms-blob-type" => "BlockBlob"}
           |> maybe_put("content-type", Keyword.get(ctx.service_opts, :content_type))
 
-        {:ok, %{url: url, method: :put, headers: headers}}
+        {:ok,
+         %AshStorage.DirectUpload.Target{
+           url: url,
+           method: :put,
+           headers: headers,
+           expires_at: sas_expiry(url),
+           checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+         }}
       end
     end
 
@@ -282,6 +318,17 @@ if Code.ensure_loaded?(Req) do
              expected: expected,
              actual: actual
            }}
+      end
+    end
+
+    # The `se` of a SAS URL, or `nil` when it has none that reads as a time
+    defp sas_expiry(url) do
+      with %URI{query: query} when is_binary(query) <- URI.parse(url),
+           %{"se" => se} <- URI.decode_query(query),
+           {:ok, expires_at, _offset} <- DateTime.from_iso8601(se) do
+        expires_at
+      else
+        _ -> nil
       end
     end
 
