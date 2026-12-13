@@ -85,7 +85,11 @@ if Code.ensure_loaded?(ReqS3) do
       # with the object. Multipart uploads need a checksum per part and a
       # different completion check; see documentation/topics/checksum-verification.md.
       put_opts =
-        [url: "/#{full_key}", body: data, headers: [{"x-amz-checksum-sha256", sha256}]]
+        [
+          url: "/#{encode_key(full_key)}",
+          body: data,
+          headers: [{"x-amz-checksum-sha256", sha256}]
+        ]
         |> maybe_put_content_type(source)
 
       with {:ok, request} <- req(ctx, :upload, key) do
@@ -119,7 +123,7 @@ if Code.ensure_loaded?(ReqS3) do
 
       with {:ok, request} <- req(ctx, :stream, key),
            {:ok, %{status: 200, body: body}} <-
-             Req.get(request, url: "/#{full_key}", decode_body: false) do
+             Req.get(request, url: "/#{encode_key(full_key)}", decode_body: false) do
         {:ok, if(body == "", do: [], else: [body])}
       else
         {:ok, %{status: status, body: body}} ->
@@ -136,7 +140,7 @@ if Code.ensure_loaded?(ReqS3) do
       full_key = prefixed_key(key, ctx)
 
       with {:ok, request} <- req(ctx, :delete, key) do
-        case Req.delete(request, url: "/#{full_key}") do
+        case Req.delete(request, url: "/#{encode_key(full_key)}") do
           {:ok, %{status: status}} when status in [200, 204] ->
             :ok
 
@@ -160,7 +164,7 @@ if Code.ensure_loaded?(ReqS3) do
       with {:ok, request} <- req(ctx, :head, key) do
         # S3 reports the SHA-256 it stored only when asked for it
         case Req.head(request,
-               url: "/#{full_key}",
+               url: "/#{encode_key(full_key)}",
                headers: [{"x-amz-checksum-mode", "ENABLED"}]
              ) do
           {:ok, %{status: 200, headers: headers}} ->
@@ -194,7 +198,7 @@ if Code.ensure_loaded?(ReqS3) do
           presign_opts =
             [
               bucket: Keyword.fetch!(opts, :bucket),
-              key: full_key,
+              key: encode_key(full_key),
               region: Keyword.get(opts, :region, "us-east-1"),
               access_key_id: access_key_id,
               secret_access_key: secret_access_key
@@ -210,10 +214,10 @@ if Code.ensure_loaded?(ReqS3) do
           base_url when base_url in [nil, ""] ->
             bucket = Keyword.fetch!(opts, :bucket)
             endpoint = endpoint_url(opts)
-            {:ok, "#{endpoint}/#{bucket}/#{full_key}"}
+            {:ok, "#{endpoint}/#{bucket}/#{encode_key(full_key)}"}
 
           base_url ->
-            {:ok, "#{String.trim_trailing(base_url, "/")}/#{full_key}"}
+            {:ok, "#{String.trim_trailing(base_url, "/")}/#{encode_key(full_key)}"}
         end
       end
     end
@@ -283,7 +287,12 @@ if Code.ensure_loaded?(ReqS3) do
         case method do
           :put ->
             expires = 86_400
-            url = ReqS3.presign_url(presign_base ++ [method: :put, expires: expires])
+
+            url =
+              presign_base
+              |> Keyword.put(:key, encode_key(full_key))
+              |> Kernel.++(method: :put, expires: expires)
+              |> ReqS3.presign_url()
 
             {:ok,
              %AshStorage.DirectUpload.Target{
@@ -296,6 +305,7 @@ if Code.ensure_loaded?(ReqS3) do
           :post ->
             expires = 3600
 
+            # a form field holds the key as it is
             presign_opts =
               presign_base
               |> maybe_put(:content_type, Keyword.get(opts, :content_type))
@@ -355,6 +365,11 @@ if Code.ensure_loaded?(ReqS3) do
          )}
       end
     end
+
+    # A key in a URL or a request path, each segment percent-encoded, so that
+    # a space, text outside ASCII, `%`, `?` and `#` name the object as they
+    # are. The signer decodes the path once and encodes it again.
+    defp encode_key(key), do: URI.encode(key, &(&1 == ?/ or URI.char_unreserved?(&1)))
 
     defp endpoint_url(opts) do
       Keyword.get(opts, :endpoint_url) ||

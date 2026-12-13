@@ -193,7 +193,9 @@ Who this affects:
   which now return `{:ok, key}` or `{:error, error}` instead of the key.
 
 Files that are already stored keep their keys. The keys are not checked again,
-and the files can still be read, served and purged as before.
+and the files can still be read, served and purged as before, except on S3
+for a key that holds `%`, `?` or `#`: see "S3 requests carry the key
+percent-encoded".
 
 What to do: make the `path` function return a valid key. Leave values that come
 from a user out of it, or make them safe first; see
@@ -2548,6 +2550,38 @@ def capabilities(_ctx), do: [:logical_checksum, :serve_by_key, :url]
 ```
 
 See [Serving files](serving.md#the-plugs).
+
+## S3 requests carry the key percent-encoded
+
+What changed: `AshStorage.Service.S3` percent-encodes the key in every
+request path and URL it builds. Before, it sent the key as it was, and the
+server stored the file under another name: the key cut at its first `?` or
+`#`, then percent-decoded. A key with `%XX`, `?` or `#` now names the
+object of that exact name, so a file stored under it before is not found.
+
+| Key on the row | Object the file was stored as |
+| --- | --- |
+| `a%41b` | `aAb` |
+| `a%2Fb` | `a/b` |
+| `q?x=1` | `q` |
+| `h#x` | `h` |
+
+Keys with a space or a `+`, keys of only the characters
+`AshStorage.Key.validate/1` allows, and keys the library generates are
+not affected. This was observed on an S3-compatible server, not on AWS.
+
+Who this affects: applications on S3 with rows from before keys were
+validated, where a `path` function or the service's `:prefix` put `%`, `?`
+or `#` into the name of an object.
+
+What to do: before the upgrade, find the blob rows whose `key` matches
+`key ~ '[%?#]'` and whose `service_name` is one of your S3 services, and
+set each `key` to the name of its object by the rule above. Two keys that
+differ only after a `?` or `#` were one object, which holds the file
+written last; only one of those rows has its file. Under a `:prefix` that
+holds `%XX`, every object was stored under the decoded prefix: set
+`:prefix` to that form. Under a `:prefix` with `?` or `#`, every file was
+written to one object.
 
 ## Custom services
 

@@ -203,6 +203,28 @@ defmodule AshStorage.Service.S3Test do
       assert DateTime.diff(expires_at, DateTime.utc_now()) in 3590..3600
     end
 
+    test "a PUT target carries the key percent-encoded, a POST form's key field as it is" do
+      for {key, path} <- [
+            {"a b/#{"été"}.txt", "a%20b/%C3%A9t%C3%A9.txt"},
+            {"p/q?x#y%41", "p/q%3Fx%23y%2541"}
+          ] do
+        assert {:ok, %AshStorage.DirectUpload.Target{url: url}} =
+                 S3.direct_upload(key, s3_ctx([]), %AshStorage.DirectUpload.Request{})
+
+        # the bucket is in the host name
+        assert URI.parse(url).path == "/" <> path
+
+        assert {:ok, %AshStorage.DirectUpload.Target{fields: fields}} =
+                 S3.direct_upload(
+                   key,
+                   s3_ctx(direct_upload_method: :post),
+                   %AshStorage.DirectUpload.Request{}
+                 )
+
+        assert fields["key"] == key
+      end
+    end
+
     test "verifies no checksum when none, or no MD5, is declared" do
       for request <- [
             %AshStorage.DirectUpload.Request{},
@@ -322,6 +344,34 @@ defmodule AshStorage.Service.S3Test do
       assert {:ok, _} = S3.head("k", answering(200))
       assert_receive {:fixed_http_request, "HEAD " <> _ = head}
       assert head =~ ~r/\r\nx-amz-checksum-mode: ENABLED(\r\n|$)/i
+    end
+
+    # Keys that a URL would read otherwise, and the path each is sent as
+    @odd_keys [
+      {"a b/#{"été"}.txt", "a%20b/%C3%A9t%C3%A9.txt"},
+      {"p/a%41b", "p/a%2541b"},
+      {"p/q?x=1", "p/q%3Fx%3D1"},
+      {"p/h#x", "p/h%23x"}
+    ]
+
+    test "upload, read, head and delete send the key percent-encoded" do
+      for {key, path} <- @odd_keys do
+        assert {:ok, %{}} = S3.upload(key, source("data"), answering(200))
+        assert_receive {:fixed_http_request, "PUT /b/" <> rest}
+        assert String.starts_with?(rest, path <> " HTTP")
+
+        assert {:ok, "data"} = read(S3, key, answering(200, "data"))
+        assert_receive {:fixed_http_request, "GET /b/" <> rest}
+        assert String.starts_with?(rest, path <> " HTTP")
+
+        assert {:ok, _} = S3.head(key, answering(200))
+        assert_receive {:fixed_http_request, "HEAD /b/" <> rest}
+        assert String.starts_with?(rest, path <> " HTTP")
+
+        assert :ok = S3.delete(key, answering(204))
+        assert_receive {:fixed_http_request, "DELETE /b/" <> rest}
+        assert String.starts_with?(rest, path <> " HTTP")
+      end
     end
 
     test "head/2 reports no checksum for a multipart ETag" do
