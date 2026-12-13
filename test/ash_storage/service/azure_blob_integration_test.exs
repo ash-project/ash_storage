@@ -36,6 +36,11 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     endpoint_url: @endpoint_url
   ]
 
+  use AshStorage.Service.Conformance,
+    service: {AzureBlob, Keyword.put(@service_opts, :presigned, true)},
+    fetch: &__MODULE__.fetch/1,
+    tags: [:azure_integration]
+
   setup_all do
     previous_account_key = System.get_env(@account_key_env)
     System.put_env(@account_key_env, @account_key)
@@ -64,6 +69,14 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
   defp ctx(extra_opts \\ []) do
     Context.new(Keyword.merge(@service_opts, extra_opts))
+  end
+
+  # The conformance suite's `fetch`: a URL's status, headers and raw body
+  def fetch(url) do
+    with {:ok, response} <- Req.get(url, decode_body: false, retry: false) do
+      headers = for {name, values} <- response.headers, value <- values, do: {name, value}
+      {:ok, %{status: response.status, headers: headers, body: response.body}}
+    end
   end
 
   defp start_azurite do

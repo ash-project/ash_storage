@@ -23,6 +23,35 @@ defmodule AshStorage.Test.Helpers do
   end
 
   @doc """
+  Fetches a URL of `AshStorage.Service.Test` whose `:base_url` is
+  `http://test.local/<table>`, as the conformance suite's `:fetch`: the
+  bytes from the table, and the headers the query asks for.
+  """
+  def fetch_test_url("http://test.local/" <> rest) do
+    [path | query] = String.split(rest, "?", parts: 2)
+    [table, key] = String.split(path, "/", parts: 2)
+    query = URI.decode_query(List.first(query) || "")
+    ctx = AshStorage.Service.Context.new(name: String.to_existing_atom(table))
+
+    case read(Store, key, ctx) do
+      {:ok, body} -> {:ok, %{status: 200, headers: test_url_headers(query), body: body}}
+      {:error, %AshStorage.Error.NotFound{}} -> {:ok, %{status: 404, headers: [], body: ""}}
+    end
+  end
+
+  defp test_url_headers(%{"disposition" => disposition} = query) do
+    disposition = String.to_existing_atom(disposition)
+
+    [
+      {"content-disposition",
+       AshStorage.Plug.ResponseMetadata.content_disposition(disposition, query["filename"])}
+      | if(query["content_type"], do: [{"content-type", query["content_type"]}], else: [])
+    ]
+  end
+
+  defp test_url_headers(_query), do: []
+
+  @doc """
   The URL `module.url/3` gives for `key`, with `options` (keyword) as its
   `AshStorage.Service.UrlOptions`; fails the test on an error.
   """

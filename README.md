@@ -246,7 +246,8 @@ Soft destroy actions (where `action.soft?` is true) skip dependent attachment ha
 ## Configuring the storage service
 
 Services are declared, with a name, on the blob resource, and a host names
-the one it uses. See `AshStorage.Services`.
+the one it uses. See the [Services](documentation/topics/services.md) guide
+and `AshStorage.Services`.
 
 ### Declaring services (DSL)
 
@@ -338,7 +339,9 @@ AshStorage ships with:
 - `AshStorage.Service.AzureBlob` — Azure Blob Storage (requires [`req`](https://hex.pm/packages/req))
 - `AshStorage.Service.Mirror` — Keeps a file in several registered services of a blob resource, for redundancy
 
-Implement the `AshStorage.Service` behaviour to add custom backends.
+`use AshStorage.Service` to add a custom backend, and check it with
+`AshStorage.Service.Conformance`; see
+[Writing a service](documentation/topics/services.md#writing-a-service).
 
 ### Public S3 URLs
 

@@ -33,6 +33,9 @@ defmodule AshStorage.Service do
   `@behaviour AshStorage.Service`: a later version can give an optional
   callback a default through it without breaking your service.
 
+  `AshStorage.Service.Conformance` is a test suite that checks a service
+  against the rules of this module.
+
   ## Capabilities
 
   `c:capabilities/1` lists what may be done with the service as the context

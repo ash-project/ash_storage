@@ -1,0 +1,498 @@
+# Services
+
+A storage service is where the files of a blob resource live: a folder on
+disk, an S3 bucket, an Azure container. This guide covers declaring
+services and naming them, configuring them, taking options from the
+tenant, keeping several copies with a Mirror, and writing a service.
+
+## Declaring services and naming them
+
+A blob resource declares its services in its `services` section, each
+under a name. A definition is a `{module, options}` tuple; it can be
+given there, or left to the configuration:
+
+```elixir
+defmodule MyApp.Storage.Blob do
+  use Ash.Resource,
+    otp_app: :my_app,
+    domain: MyApp.Storage,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage.BlobResource]
+
+  services do
+    service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"}
+    service :primary
+  end
+
+  attributes do
+    uuid_primary_key :id
+  end
+
+  # ...
+end
+```
+
+A host names one of them in its `storage` section, with `service
+:primary`, and an attachment can name another with the `service` option
+of its declaration. A blob's row stores the name of the service its file
+is in, and every operation on the blob resolves that name again: an
+upload, a read, a URL, a purge that starts from the row.
+
+## Configuration
+
+A name without a definition in the `services` section is defined in the
+application's configuration, under the blob resource's `otp_app`. A
+definition there replaces the one in the section whole:
+
+```elixir
+config :my_app, MyApp.Storage.Blob,
+  services: [
+    primary: {AshStorage.Service.S3, bucket: "acme", region: "eu-west-1"}
+  ]
+```
+
+The configuration is read on each call, so a value set in
+`config/runtime.exs` is the one used. Check the definitions when the
+application starts, so that a missing or wrong one fails the boot instead
+of the first upload:
+
+```elixir
+defmodule MyApp.Application do
+  use Application
+
+  @impl true
+  def start(_type, _args) do
+    AshStorage.Services.validate!(MyApp.Storage.Blob)
+
+    Supervisor.start_link([], strategy: :one_for_one, name: MyApp.Supervisor)
+  end
+end
+```
+
+`AshStorage.Services.validate!/1` raises for a declared name without a
+definition, a module that is not a service, a capability it does not
+know, a Mirror whose children are wrong, options that only a Mirror reads,
+and a configuration key the blob resource does not declare.
+
+## A name keeps reaching its files
+
+A blob's row holds the name, not the options, so the definition under a
+name must keep reaching the files stored under it for as long as they
+exist. Changing a bucket's credentials or endpoint is fine; pointing the
+name at another bucket strands every file stored before. To put new files
+elsewhere, declare a new name, name it on the host, and keep the old name
+declared until its blobs are gone or moved.
+
+Do not give two names the same place, such as one bucket with the same
+prefix. A key is unique per name, so two blobs could be given one file,
+and purging one would remove the other's.
+
+## Options from the tenant
+
+A definition's options can come in part from a function of the tenant,
+under the reserved key `:tenant_opts`. The function receives the tenant
+and returns a keyword list, which is merged over the fixed options:
+
+```elixir
+defmodule MyApp.Storage.TenantBlob do
+  use Ash.Resource,
+    otp_app: :my_app,
+    domain: MyApp.Storage,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage.BlobResource]
+
+  multitenancy do
+    strategy :context
+  end
+
+  services do
+    service :primary,
+            {AshStorage.Service.S3,
+             region: "eu-west-1", tenant_opts: &MyApp.Storage.TenantOptions.s3/1}
+  end
+
+  attributes do
+    uuid_primary_key :id
+  end
+
+  # ...
+end
+
+defmodule MyApp.Storage.TenantOptions do
+  def s3(tenant), do: [bucket: "acme-#{tenant}"]
+end
+```
+
+In the configuration, write the function as `{module, function,
+extra_args}`, which a release can write to its configuration file. Its
+limits:
+
+- the blob resource must be multitenant, so that a purge that starts from
+  a row knows the tenant;
+- a call without a tenant fails with `AshStorage.Error.Invalid` and the
+  reason `:tenant_required`;
+- the function is called on every resolution, so it must be cheap and
+  must not raise;
+- it must give the same answer for a tenant for as long as files are
+  stored under the name, as any definition must;
+- `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` cannot serve a
+  name with `:tenant_opts`: a request has a key and no tenant.
+
+See "Options from the tenant" in `AshStorage.Services`.
+
+## Mirror
+
+`AshStorage.Service.Mirror` keeps each file in several services of the
+same blob resource. It names its children:
+
+```elixir
+defmodule MyApp.Storage.MirroredBlob do
+  use Ash.Resource,
+    otp_app: :my_app,
+    domain: MyApp.Storage,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage.BlobResource]
+
+  services do
+    service :primary, {AshStorage.Service.S3, bucket: "primary"}
+    service :backup, {AshStorage.Service.S3, bucket: "backup", region: "eu-west-1"}
+    service :durable, {AshStorage.Service.Mirror, primary: :primary, mirrors: [:backup]}
+  end
+
+  attributes do
+    uuid_primary_key :id
+  end
+
+  # ...
+end
+```
+
+An upload goes to the primary, then to each mirror; a read goes to the
+primary and falls through to the next child when the file is not there;
+a delete goes to every child. A Mirror grants what every child grants,
+and URLs from the primary. It takes no direct uploads. See
+`AshStorage.Service.Mirror`.
+
+## Writing a service
+
+A service is a module that `use`s `AshStorage.Service` and implements its
+callbacks. This one keeps files in a folder:
+
+```elixir
+defmodule MyApp.Storage.FolderService do
+  use AshStorage.Service
+
+  alias AshStorage.Error
+  alias AshStorage.Service.Source
+
+  @impl true
+  def capabilities(_ctx), do: [:logical_checksum, :range, :serve_by_key]
+
+  @impl true
+  def upload(key, %Source{} = source, ctx) do
+    data = Source.binary(source)
+    {:sha256, expected} = Source.checksum(source, :sha256)
+    actual = sha256(data)
+
+    with {:ok, path} <- path(key, ctx, :upload) do
+      cond do
+        actual != expected ->
+          {:error,
+           %Error.ChecksumMismatch{
+             service: ctx.service,
+             operation: :upload,
+             key: key,
+             algorithm: :sha256,
+             expected: expected,
+             actual: actual
+           }}
+
+        :ok == File.mkdir_p(Path.dirname(path)) and :ok == File.write(path, data) ->
+          {:ok, %{}}
+
+        true ->
+          {:error, %Error.Unavailable{service: ctx.service, operation: :upload, key: key}}
+      end
+    end
+  end
+
+  @impl true
+  def stream(key, ctx, opts) do
+    with {:ok, path} <- path(key, ctx, :stream),
+         {:ok, data} <- read(path, key, ctx, :stream) do
+      {:ok, [slice(data, Keyword.get(opts, :range))]}
+    end
+  end
+
+  @impl true
+  def head(key, ctx) do
+    with {:ok, path} <- path(key, ctx, :head),
+         {:ok, data} <- read(path, key, ctx, :head) do
+      {:ok, %{byte_size: byte_size(data), checksum: {:sha256, sha256(data)}, content_type: nil}}
+    end
+  end
+
+  @impl true
+  def delete(key, ctx) do
+    with {:ok, path} <- path(key, ctx, :delete) do
+      case File.rm(path) do
+        result when result in [:ok, {:error, :enoent}] ->
+          :ok
+
+        {:error, _} ->
+          {:error, %Error.Unavailable{service: ctx.service, operation: :delete, key: key}}
+      end
+    end
+  end
+
+  # A key is not trusted: one that leaves the root is refused
+  defp path(key, ctx, operation) do
+    case Path.safe_relative(key) do
+      {:ok, relative} -> {:ok, Path.join(Keyword.fetch!(ctx.service_opts, :root), relative)}
+      :error -> {:error, %Error.Invalid{service: ctx.service, operation: operation, key: key}}
+    end
+  end
+
+  defp read(path, key, ctx, operation) do
+    case File.read(path) do
+      {:ok, data} ->
+        {:ok, data}
+
+      {:error, _} ->
+        {:error, %Error.NotFound{service: ctx.service, operation: operation, key: key}}
+    end
+  end
+
+  defp slice(data, nil), do: data
+  defp slice(data, {first, _last}) when first >= byte_size(data), do: ""
+  defp slice(data, {first, nil}), do: binary_part(data, first, byte_size(data) - first)
+
+  defp slice(data, {first, last}),
+    do: binary_part(data, first, min(last, byte_size(data) - 1) - first + 1)
+
+  defp sha256(data), do: :sha256 |> :crypto.hash(data) |> Base.encode64()
+end
+```
+
+It is declared as any other: `service :files, {MyApp.Storage.FolderService,
+root: "/var/files"}`.
+
+### The callbacks
+
+- `capabilities/1` lists what may be done with the service as its context
+  configures it. Ask for what it lists and nothing else: `:url` needs
+  `url/3`, `:direct_upload` needs `direct_upload/3`. See "Capabilities" in
+  `AshStorage.Service`.
+- `upload/3` stores an `AshStorage.Service.Source` under a key and returns
+  `{:ok, %{}}`, or `{:ok, %{state: map}}` for what the service must
+  remember about the file.
+- `stream/3` returns `{:ok, enumerable}` of binaries, with the bytes of
+  `range: {first, last}` when it grants `:range`.
+- `head/2` reports the size, a checksum of the bytes as `{:sha256,
+  base64}` or `{:md5, base64}` or `nil`, and a content type or `nil`.
+- `delete/2` returns `:ok`, also for a key that holds no file.
+- `url/3` and `direct_upload/3`, when the service grants `:url` and
+  `:direct_upload`.
+
+### Errors
+
+Every error is `{:error, exception}` with one of the exceptions of
+`AshStorage.Error`: `NotFound` for a key without a file, `Denied` for
+refused credentials, `Unavailable` when the service failed or could not be
+reached, `Invalid` for a request that cannot succeed, `ChecksumMismatch`
+for bytes that do not match their checksum. Fill in `:service`,
+`:operation` and `:key`, and never put a response body or an option value
+in an error.
+
+### State
+
+What `upload/3` returns under `:state`, a map with string keys and JSON
+values, is stored on the blob's row and handed back in `ctx.state` to
+every later call for that file. Keep it to what the service cannot find
+again from the key, such as a version id. A service that needs its state
+to read a file does not grant `:serve_by_key`, since the serving plugs
+have a key and no row. A service that wraps another one, as below, hands
+the inner service its state.
+
+### The source and checksums
+
+The source carries the bytes, their size, and their SHA-256 as `{:sha256,
+base64}`. A service checks the bytes against the checksum on their way
+in, as the example does, and refuses them with `ChecksumMismatch`, storing
+nothing, when they differ. `AshStorage.Service.Source.checksum/2` gives
+the MD5 too, for a provider that verifies an MD5. A service that grants
+`:logical_checksum` lets the blob's row keep the checksum of the bytes the
+caller gave, which the library compares when the file is read back; a
+service that changes the bytes it stores grants it only if it gives back
+the bytes it was given.
+
+### Wrapping another service
+
+A service can store through another one. This one encrypts the bytes with
+`MyApp.Cipher`, which stands for the encryption you use, and stores them in
+the service its `:inner` option names, declared beside it:
+
+```elixir
+defmodule MyApp.Storage.EncryptedBlob do
+  use Ash.Resource,
+    otp_app: :my_app,
+    domain: MyApp.Storage,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshStorage.BlobResource]
+
+  services do
+    service :files, {MyApp.Storage.FolderService, root: "priv/encrypted"}
+    service :encrypted, {MyApp.Storage.EncryptedService, inner: :files}
+  end
+
+  attributes do
+    uuid_primary_key :id
+  end
+
+  # ...
+end
+```
+
+It resolves the name with `AshStorage.Services.child/2`, as a Mirror
+resolves its children, so the inner service is the one the configuration
+gives. It returns the inner service's state under `"inner"` and hands that
+entry back to the inner service on each call:
+
+```elixir
+defmodule MyApp.Storage.EncryptedService do
+  use AshStorage.Service
+
+  alias AshStorage.Error
+  alias AshStorage.Service.Source
+  alias AshStorage.Services
+
+  # No :range or :url: the inner service holds ciphertext
+  @impl true
+  def capabilities(ctx) do
+    case inner(ctx) do
+      {:ok, {inner, inner_ctx}} ->
+        [:logical_checksum | Enum.filter(inner.capabilities(inner_ctx), &(&1 == :serve_by_key))]
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  @impl true
+  def upload(key, %Source{} = source, ctx) do
+    plaintext = Source.binary(source)
+    {:sha256, expected} = Source.checksum(source, :sha256)
+    actual = :sha256 |> :crypto.hash(plaintext) |> Base.encode64()
+
+    # The inner service checks the ciphertext; this checks what the caller gave
+    with :ok <- verify(key, ctx, expected, actual),
+         {:ok, {inner, inner_ctx}} <- inner(ctx),
+         {:ok, result} <-
+           inner.upload(key, Source.new(MyApp.Cipher.encrypt(plaintext)), inner_ctx) do
+      case result do
+        %{state: state} when state != nil -> {:ok, %{state: %{"inner" => state}}}
+        _ -> {:ok, %{}}
+      end
+    end
+  end
+
+  @impl true
+  def stream(key, ctx, _opts) do
+    with {:ok, {inner, inner_ctx}} <- inner(ctx),
+         {:ok, chunks} <- inner.stream(key, inner_ctx, []) do
+      {:ok, [chunks |> Enum.join() |> MyApp.Cipher.decrypt()]}
+    end
+  end
+
+  # The inner checksum is of the ciphertext, so none is reported
+  @impl true
+  def head(key, ctx) do
+    with {:ok, {inner, inner_ctx}} <- inner(ctx),
+         {:ok, head} <- inner.head(key, inner_ctx) do
+      {:ok, %{head | byte_size: MyApp.Cipher.plaintext_size(head.byte_size), checksum: nil}}
+    end
+  end
+
+  @impl true
+  def delete(key, ctx) do
+    with {:ok, {inner, inner_ctx}} <- inner(ctx), do: inner.delete(key, inner_ctx)
+  end
+
+  defp verify(_key, _ctx, checksum, checksum), do: :ok
+
+  defp verify(key, ctx, expected, actual) do
+    {:error,
+     %Error.ChecksumMismatch{
+       service: ctx.service,
+       operation: :upload,
+       key: key,
+       algorithm: :sha256,
+       expected: expected,
+       actual: actual
+     }}
+  end
+
+  # The service :inner names, with its entry of this service's state
+  defp inner(ctx) do
+    with {:ok, {module, inner_ctx}} <-
+           Services.child(ctx, Keyword.fetch!(ctx.service_opts, :inner)) do
+      {:ok, {module, %{inner_ctx | state: Map.get(ctx.state || %{}, "inner")}}}
+    end
+  end
+end
+```
+
+## Testing a service
+
+`AshStorage.Service.Conformance` checks a service against the rules
+above. Each check needs the capability it tests, and passes without
+running when the service does not grant it:
+
+```elixir
+defmodule MyApp.Storage.FolderServiceTest do
+  use AshStorage.Service.Conformance,
+    tags: [:tmp_dir],
+    service: fn %{tmp_dir: root} -> {MyApp.Storage.FolderService, root: root} end
+end
+```
+
+`service:` can be a function, called in each test; a function of one
+argument receives the test's context, for a root or a bucket that `setup`
+makes. A service that resolves others by name is tested under its name on
+the blob resource that declares it:
+
+```elixir
+defmodule MyApp.Storage.EncryptedServiceTest do
+  use AshStorage.Service.Conformance,
+    tags: [:tmp_dir],
+    blob_resource: MyApp.Storage.EncryptedBlob,
+    name: :encrypted,
+    service: fn %{tmp_dir: root} ->
+      # The inner service is resolved by name: configure it to the test's folder
+      Application.put_env(:my_app, MyApp.Storage.EncryptedBlob,
+        services: [files: {MyApp.Storage.FolderService, root: root}]
+      )
+
+      {MyApp.Storage.EncryptedService, inner: :files}
+    end
+end
+```
+
+Give `fetch:` a function that fetches a URL, and the suite compares the
+bytes behind the URLs the service gives. A service that cannot check the
+bytes against their checksum on their way in leaves that check out with
+`verifies_in_transit: false`. See `AshStorage.Service.Conformance`.
+
+## Reserved
+
+Two capabilities are reserved, with the shapes their callbacks will have,
+so that a service does not use the names for something else:
+
+- `:copy`, with `copy(source_key, destination_key, ctx)` returning `:ok` or
+  `{:error, error}`, a copy inside one service;
+- `:list`, with `list(prefix, ctx, opts)` returning `{:ok, enumerable}` of
+  `%{key: key, byte_size: size, last_modified: datetime}`, lazily, or
+  `{:error, error}`.
+
+Neither is a callback yet. A service that `use`s `AshStorage.Service`
+gets them as optional callbacks without a change when they arrive.
