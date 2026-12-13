@@ -78,7 +78,7 @@ defmodule AshStorage.VariantTest do
       assert data == "HELLO WORLD"
     end
 
-    test "the service's upload/3 receives the variant's content_type and filename" do
+    test "the service's upload/3 receives the variant's content_type and filename in the source" do
       Application.put_env(:ash_storage, AshStorage.Test.Blob,
         services: [variant: {AshStorage.Test.ContextCapturingService, []}]
       )
@@ -90,9 +90,9 @@ defmodule AshStorage.VariantTest do
       eager = Enum.find(blob.variants, &(&1.variant_name == "eager_uppercase"))
 
       ctx = AshStorage.Test.ContextCapturingService.captured_context(eager.key)
-      assert ctx != nil
-      assert ctx.content_type == "text/plain"
-      assert ctx.filename == "eager_uppercase_test.txt"
+      source = AshStorage.Test.ContextCapturingService.captured_source(eager.key)
+      assert source.content_type == "text/plain"
+      assert source.filename == "eager_uppercase_test.txt"
       # the call is for the variant's row, not the source's
       assert ctx.blob.id == eager.id
     end

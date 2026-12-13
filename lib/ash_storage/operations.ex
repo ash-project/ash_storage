@@ -118,7 +118,7 @@ defmodule AshStorage.Operations do
   - `:checksum` - the checksum the client declares: a base64 MD5, bare as
     before or as `"md5:<base64>"` (default: none). A `"sha256:<base64>"` is
     refused with `{:error, :checksum_unverifiable}` and no blob is created:
-    the attach confirms the upload against the MD5 the service reports.
+    a direct upload binds an MD5.
   - `:metadata` - additional metadata map
   - `:expires_in` - seconds the signed blob id is valid, a positive integer
     (default: a day, or the blob resource's grace period when that is shorter)
@@ -250,8 +250,9 @@ defmodule AshStorage.Operations do
     end
   end
 
-  # The attach confirms a direct upload against the MD5 the service reports,
-  # so a declared SHA-256 could only fail there, after the client uploaded
+  # Nothing binds a declared SHA-256 to the presigned request yet, so the
+  # service would not hold the client to it, and the attach could only
+  # refuse it after the client uploaded
   defp confirmable_checksum(checksum) do
     case AshStorage.Checksum.parse(checksum) do
       {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
@@ -502,8 +503,8 @@ defmodule AshStorage.Operations do
 
   @doc """
   Download a blob's bytes from its storage service, verifying them against
-  `blob.checksum` when one is recorded: an MD5 by the service, a SHA-256
-  after the download. A checksum that cannot be read fails the download with
+  `blob.checksum` when one is recorded, after the download, whichever
+  algorithm it names. A checksum that cannot be read fails the download with
   `{:error, {:invalid_checksum, reason, value}}`.
 
   Internal callers (analyzers, variant generation) should use this instead of
@@ -562,12 +563,9 @@ defmodule AshStorage.Operations do
 
   Callers holding a service module and key rather than a blob record (a proxy
   plug, for instance) should go through this function so unimplemented services
-  keep working. No checksum verification happens on either path, regardless of
-  whether the context carries an `:expected_md5`.
+  keep working. No checksum verification happens on either path.
   """
   def stream_download_from_service(service_mod, %Context{} = ctx, key) do
-    ctx = Context.put_expected_md5(ctx, nil)
-
     if Code.ensure_loaded?(service_mod) and function_exported?(service_mod, :stream_download, 2) do
       service_mod.stream_download(key, ctx)
     else

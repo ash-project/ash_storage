@@ -4,7 +4,7 @@ defmodule AshStorage.Pipeline.SourceTest do
   alias AshStorage.Pipeline.Source
 
   @content "hello\nworld\n"
-  @md5 "md5:" <> Base.encode64(:crypto.hash(:md5, @content))
+  @sha256 "sha256:" <> Base.encode64(:crypto.hash(:sha256, @content))
 
   setup do
     path =
@@ -19,33 +19,33 @@ defmodule AshStorage.Pipeline.SourceTest do
 
   describe "new/2 reads the input once" do
     test "a binary, with no path" do
-      assert %Source{data: @content, byte_size: 12, checksum: @md5, path: nil} =
+      assert %Source{data: @content, byte_size: 12, checksum: @sha256, path: nil} =
                Source.new(@content)
     end
 
     test "iodata, with no path" do
-      assert %Source{data: @content, checksum: @md5, path: nil} =
+      assert %Source{data: @content, checksum: @sha256, path: nil} =
                Source.new(["hello", ?\n, ["world", "\n"]])
     end
 
     test "a File.Stream", %{path: path} do
-      assert %Source{data: @content, checksum: @md5, path: ^path} =
+      assert %Source{data: @content, checksum: @sha256, path: ^path} =
                Source.new(File.stream!(path, [], 4))
     end
 
     test "an Ash.Type.File from a path", %{path: path} do
-      assert %Source{data: @content, checksum: @md5, path: ^path} =
+      assert %Source{data: @content, checksum: @sha256, path: ^path} =
                Source.new(Ash.Type.File.from_path(path))
     end
 
     test "an Ash.Type.File from a Plug.Upload", %{path: path} do
       {:ok, file} = Ash.Type.cast_input(Ash.Type.File, upload(path))
 
-      assert %Source{data: @content, checksum: @md5, path: ^path} = Source.new(file)
+      assert %Source{data: @content, checksum: @sha256, path: ^path} = Source.new(file)
     end
 
     test "a raw Plug.Upload reads the file, not its path", %{path: path} do
-      assert %Source{data: @content, byte_size: 12, checksum: @md5, path: ^path} =
+      assert %Source{data: @content, byte_size: 12, checksum: @sha256, path: ^path} =
                Source.new(upload(path))
     end
   end

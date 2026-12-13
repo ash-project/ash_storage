@@ -1,7 +1,7 @@
 defmodule AshStorage.Service.TestServiceTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1]
 
   alias AshStorage.Service.Context
   alias AshStorage.Service.Test, as: TestService
@@ -36,6 +36,30 @@ defmodule AshStorage.Service.TestServiceTest do
       TestService.upload("key", source("first"), ctx)
       TestService.upload("key", source("second"), ctx)
       assert {:ok, "second"} = TestService.download("key", ctx)
+    end
+
+    test "refuses a source whose checksum does not match, and keeps the file the key held",
+         %{ctx: ctx} do
+      TestService.upload("key", source("first"), ctx)
+
+      assert {:error,
+              %AshStorage.Error.ChecksumMismatch{
+                operation: :upload,
+                key: "key",
+                algorithm: :sha256
+              }} = TestService.upload("key", mismatched_source("second"), ctx)
+
+      assert {:ok, "first"} = TestService.download("key", ctx)
+    end
+  end
+
+  describe "head/2" do
+    test "reports the size and the MD5, as S3 does for a direct upload", %{ctx: ctx} do
+      TestService.upload("key", source("hello"), ctx)
+      md5 = Base.encode64(:crypto.hash(:md5, "hello"))
+
+      assert {:ok, %{byte_size: 5, checksum: {:md5, ^md5}, content_type: nil}} =
+               TestService.head("key", ctx)
     end
   end
 

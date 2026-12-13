@@ -34,7 +34,9 @@ defmodule AshStorage.Test.ServiceConformance do
     capabilities: "capabilities/1 grants known names, with the callbacks for them",
     round_trip: "upload then download gives the bytes back",
     state: "upload/3 returns a state or none; the state survives JSON and reads with it",
-    head: "head/2 reports the stored size",
+    head: "head/2 reports the stored size, a checksum of the bytes or none, and a content type",
+    transit:
+      "upload/3 refuses a source whose checksum does not match its bytes, and stores nothing",
     missing: "a missing key is NotFound from download/2 and head/2, and :ok from delete/2",
     delete: "delete/2 removes the file, and a second delete is :ok",
     direct_upload: "direct_upload/2 returns a URL, a method and string headers"
@@ -168,12 +170,45 @@ defmodule AshStorage.Test.ServiceConformance do
            {:ok, info} <- module.head(key, ctx) |> error_check(:head) do
         _ = module.delete(key, ctx)
 
-        case info do
-          %{byte_size: 12} -> :ok
-          other -> {:error, "head/2 of #{inspect(key)} reported #{inspect(other)}"}
-        end
+        if head_shape?(info, "twelve bytes"),
+          do: :ok,
+          else: {:error, "head/2 of #{inspect(key)} reported #{inspect(info)}"}
       end
     end)
+  end
+
+  defp head_shape?(%{byte_size: size, checksum: checksum, content_type: type} = head, data)
+       when map_size(head) == 3 do
+    size == byte_size(data) and (is_nil(type) or is_binary(type)) and
+      case checksum do
+        nil -> true
+        {algorithm, base64} when algorithm in [:md5, :sha256] -> hash(algorithm, data) == base64
+        _ -> false
+      end
+  end
+
+  defp head_shape?(_head, _data), do: false
+
+  defp hash(algorithm, data), do: algorithm |> :crypto.hash(data) |> Base.encode64()
+
+  @doc false
+  def transit(module, ctx) do
+    if :logical_checksum in module.capabilities(ctx) do
+      all(@keys, fn key ->
+        source = %{Source.new("changed") | checksum: {:sha256, hash(:sha256, "original")}}
+
+        case module.upload(key, source, ctx) do
+          {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload}} ->
+            not_found(module.head(key, ctx), :head)
+
+          other ->
+            _ = module.delete(key, ctx)
+            {:error, "upload/3 of a source that does not match returned #{inspect(other)}"}
+        end
+      end)
+    else
+      {:skip, :logical_checksum}
+    end
   end
 
   @doc false

@@ -69,6 +69,11 @@ defmodule AshStorage.Pipeline.Service do
       "which is not a capability; the capabilities are #{Enum.map_join(known, ", ", &inspect/1)}"
   end
 
+  @doc "Whether `module` grants `capability` as `ctx` configures it."
+  @spec granted?(module(), Context.t(), AshStorage.Service.capability()) :: boolean()
+  def granted?(module, %Context{} = ctx, capability),
+    do: capability in capabilities(module, ctx)
+
   @doc """
   `:ok` when `module` grants `capability` as `ctx` configures it, else
   `AshStorage.Error.Unsupported` for `operation`.
@@ -76,7 +81,7 @@ defmodule AshStorage.Pipeline.Service do
   @spec check_grant(module(), Context.t(), AshStorage.Service.capability(), atom()) ::
           :ok | {:error, AshStorage.Error.Unsupported.t()}
   def check_grant(module, %Context{} = ctx, capability, operation) do
-    if capability in capabilities(module, ctx) do
+    if granted?(module, ctx, capability) do
       :ok
     else
       {:error,

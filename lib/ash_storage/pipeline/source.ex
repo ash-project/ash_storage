@@ -9,6 +9,9 @@ defmodule AshStorage.Pipeline.Source do
   #     `:path` string would be taken for the bytes.
   #   * binary             - the bytes themselves, not a path.
   #   * iodata             - flattened into a binary.
+  #
+  # `checksum` is the blob's checksum, the SHA-256 in its stored form;
+  # `sha256` is the base64 digest.
 
   defstruct [
     :data,
@@ -44,12 +47,13 @@ defmodule AshStorage.Pipeline.Source do
   def new(io, opts \\ []) do
     data = read(io)
     {filename, content_type} = name_and_type(io)
+    sha256 = Base.encode64(:crypto.hash(:sha256, data))
 
     %__MODULE__{
       data: data,
       byte_size: byte_size(data),
-      checksum: AshStorage.Checksum.compute(:md5, data),
-      sha256: Base.encode64(:crypto.hash(:sha256, data)),
+      checksum: AshStorage.Checksum.tag(:sha256, sha256),
+      sha256: sha256,
       filename: opts[:filename] || filename,
       content_type: opts[:content_type] || content_type,
       metadata: opts[:metadata] || %{},

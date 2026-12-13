@@ -16,13 +16,14 @@ defmodule AshStorage.Test.StatefulService do
   def upload(key, source, ctx) do
     record(:upload, key, ctx)
     :ets.insert(table(), {{:source, key}, source})
-    {:ok, %{}} = AshStorage.Service.Test.upload(key, source, ctx)
-
-    case AshStorage.Service.Source.binary(source) do
-      "STATELESS" -> {:ok, %{}}
-      "VANISH" -> vanish(key, ctx)
-      "ATTRIBUTES" -> {:ok, %{state: %{"stored_as" => key}, metadata: %{"from" => "service"}}}
-      _ -> {:ok, %{state: %{"stored_as" => key}}}
+    # the test service refuses a source whose checksum does not match
+    with {:ok, %{}} <- AshStorage.Service.Test.upload(key, source, ctx) do
+      case AshStorage.Service.Source.binary(source) do
+        "STATELESS" -> {:ok, %{}}
+        "VANISH" -> vanish(key, ctx)
+        "ATTRIBUTES" -> {:ok, %{state: %{"stored_as" => key}, metadata: %{"from" => "service"}}}
+        _ -> {:ok, %{state: %{"stored_as" => key}}}
+      end
     end
   end
 

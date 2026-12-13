@@ -9,7 +9,7 @@ defmodule AshStorage.Service.S3IntegrationTest do
   """
   use ExUnit.Case, async: false
 
-  import AshStorage.Test.Helpers, only: [source: 1]
+  import AshStorage.Test.Helpers, only: [source: 1, source: 2, mismatched_source: 1]
 
   alias AshStorage.Service.Context
   alias AshStorage.Service.S3
@@ -116,43 +116,52 @@ defmodule AshStorage.Service.S3IntegrationTest do
                S3.download(key, ctx(decode_body: true))
     end
 
-    test "accepts upload when ctx expected_md5 matches the body" do
+    test "accepts an upload whose source's SHA-256 matches the body, and head/2 reports it" do
       key = unique_key()
       data = "checksum-verified payload"
-      ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, data)))
+      sha256 = Base.encode64(:crypto.hash(:sha256, data))
 
-      assert {:ok, %{}} = S3.upload(key, source(data), ctx)
+      assert {:ok, %{}} = S3.upload(key, source(data), ctx())
       assert {:ok, ^data} = S3.download(key, ctx())
+
+      size = byte_size(data)
+
+      assert {:ok, %{byte_size: ^size, checksum: {:sha256, ^sha256}}} = S3.head(key, ctx())
     end
 
-    test "rejects upload when ctx expected_md5 doesn't match the body" do
+    test "rejects an upload whose source's SHA-256 doesn't match the body, and stores nothing" do
       key = unique_key()
-      ctx = Context.put_expected_md5(ctx(), Base.encode64(:crypto.hash(:md5, "other")))
 
-      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :md5}} =
-               S3.upload(key, source("actual"), ctx)
+      assert {:error, %AshStorage.Error.ChecksumMismatch{operation: :upload, algorithm: :sha256}} =
+               S3.upload(key, mismatched_source("actual"), ctx())
 
       assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
     end
 
-    test "records ctx.content_type on the stored object" do
+    test "head/2 reports the MD5 of an object stored without a SHA-256" do
+      key = unique_key()
+      csv = "Name,Score\n"
+
+      :ok = raw_put_with_content_type(key, csv, "text/csv")
+      md5 = Base.encode64(:crypto.hash(:md5, csv))
+
+      assert {:ok, %{checksum: {:md5, ^md5}, content_type: "text/csv"}} = S3.head(key, ctx())
+    end
+
+    test "records the source's content type on the stored object" do
       # Regression: prior to forwarding Content-Type on PUT, S3-compatible
       # stores recorded `binary/octet-stream` on every object regardless
       # of what the caller passed.
       key = unique_key()
 
-      ctx =
-        ctx()
-        |> Context.put_blob_metadata(content_type: "image/jpeg", filename: "x.jpg")
+      source = source("fake jpeg bytes", content_type: "image/jpeg", filename: "x.jpg")
+      assert {:ok, %{}} = S3.upload(key, source, ctx())
 
-      assert {:ok, %{}} = S3.upload(key, source("fake jpeg bytes"), ctx)
-
-      # The server answers HEAD with the stored Content-Type. Read it directly
-      # off the wire — `S3.head/2` only surfaces size + checksums.
       assert head_content_type(key) == "image/jpeg"
+      assert {:ok, %{content_type: "image/jpeg"}} = S3.head(key, ctx())
     end
 
-    test "omits Content-Type header when ctx.content_type is nil" do
+    test "omits Content-Type header when the source has no content type" do
       # Strictly additive: a Context with no content_type should produce
       # the same wire request as before the change. The stored object
       # falls back to the service default (`application/octet-stream` on

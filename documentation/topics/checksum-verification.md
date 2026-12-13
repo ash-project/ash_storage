@@ -1,94 +1,105 @@
 # Checksum verification
 
-AshStorage verifies file integrity using base64-encoded MD5 checksums. The
-strategy differs by upload path and storage service. This page is the
-single source of truth for what is verified, when, and what's still planned.
+AshStorage keeps two checksums apart:
 
-A blob's `checksum` names its algorithm: `"md5:<base64>"`. A value without a
-tag, written before the tag existed, is read as an MD5. A `"sha256:<base64>"`
-value is read too, and checked after a download. The library computes MD5
-only. A value with any other tag cannot be read: a download of that
-blob fails with `{:error, {:invalid_checksum, :unknown_algorithm, value}}` rather than skip the
-check.
+- **The logical checksum** is of the bytes the application handed over.
+  The library computes it, a SHA-256, stores it on the blob's row as
+  `"sha256:<base64>"`, and verifies a download against it.
+- **The transfer checksum** is how one upload is verified on its way into
+  a service. The service picks the algorithm; the library gives it the
+  source of the upload, which carries the SHA-256 and computes an MD5 on
+  request (`AshStorage.Service.Source.checksum/2`).
 
-## Today's guarantees
+This page says what is verified, when, and what is still planned.
 
-### Server-side uploads (`Operations.attach`, file arguments, variants)
+## The checksum on the row
 
-The library computes the body's MD5 locally, sets it on the service context
-as `:expected_md5`, and the service sends it as `Content-MD5` on PUT. If the
-service-side hash disagrees, S3 returns `400 BadDigest` and Azure returns
-`400 Md5Mismatch`. The upload aborts and no blob row is created.
+A blob's `checksum` names its algorithm: `"sha256:<base64>"` or
+`"md5:<base64>"`. For a file the library uploads, from an attach, a file
+argument or a variant, it is the SHA-256 the library computes from the
+bytes it was given. A direct upload's is the MD5 the client declared, or
+what the service reported when the upload was confirmed. A value without a
+tag, written before the tag existed, is read as an MD5, and rows written
+before keep their value. A value with any other tag cannot be read: a
+download of that blob fails with `{:error, {:invalid_checksum,
+:unknown_algorithm, value}}` rather than skip the check.
 
-For Azure, the same value is also sent as `x-ms-blob-content-md5`, which
-*persists* the MD5 as a blob property — Azure echoes it on every subsequent
-`Get Blob` / `HEAD Blob` response.
+### Services that do not grant `:logical_checksum`
 
-S3 needs no analogous header: the single-PUT ETag is the body's MD5,
-already persisted server-side.
+The library stores a checksum only for a service that grants the
+`:logical_checksum` capability; the bundled services do, and a Mirror does
+when every child does. For any other service the blob's row holds no
+checksum: not after an upload, not after the confirmation of a direct
+upload, which still checks a declared checksum against the service, and
+not for the blob's variants. Its downloads are not verified by the
+library. The source the service's `upload/3` gets carries the SHA-256
+either way.
 
-### Direct uploads (client → S3/Azure)
+## Uploads the library makes
+
+`Operations.attach`, file arguments and variants hand the service an
+`AshStorage.Service.Source`. Each bundled service checks the bytes on
+their way in with the algorithm it supports, and refuses an upload that
+does not match with `AshStorage.Error.ChecksumMismatch`, storing nothing:
+
+| Service | In transit, at `upload/3` | Refusal | `head/2` reports |
+|---|---|---|---|
+| S3 | `x-amz-checksum-sha256` from the source, on the single `PUT` | S3 answers `400 BadDigest` | the object's SHA-256 when S3 holds one for the whole object; else the MD5 of an ETag of 32 hex digits; else none |
+| AzureBlob | `Content-MD5` of the bytes, after checking them against the source's SHA-256 | Azure answers `400 Md5Mismatch` | the blob's `Content-MD5` as an MD5, or none |
+| Disk | writes to a temporary file, hashing what it writes, and renames it over the key on a match | the temporary file is removed | the SHA-256, by reading the file |
+| Test | compares the SHA-256 of what it would store | nothing is stored | the MD5, as S3 does for an object a client uploaded |
+| Mirror | each child its way | the child's error | what the first child that has the key reports |
+
+For Azure the MD5 is also sent as `x-ms-blob-content-md5`, which keeps it
+as a blob property, so that `head/2` reports it later.
+
+## Direct uploads
 
 `AshStorage.Operations.prepare_direct_upload/3` creates a blob row with the
-caller-provided expected `:checksum` (or none), stored tagged: a bare base64
-MD5 is taken as `"md5:<base64>"`. A declared `"sha256:<base64>"` is refused
-there with `{:error, :checksum_unverifiable}`, before the client uploads,
-since the attach could not confirm it. The
-client uploads to the signed URL, then includes the signed blob id in a
-normal create/update action. `AshStorage.Changes.AttachBlob` performs an
-auto-confirm step before linking:
+caller's `:checksum` (or none), stored tagged: a bare base64 MD5 is taken
+as `"md5:<base64>"`. A declared `"sha256:<base64>"` is refused there with
+`{:error, :checksum_unverifiable}`, before the client uploads: the bundled
+services that take direct uploads report an MD5 for what a client put.
+The client uploads to the signed URL, then passes the signed blob id to a
+create or update action, which confirms the upload with `head/2` before it
+attaches the blob:
 
-1. Calls `Service.head(key, ctx)` to read integrity metadata without
-   downloading the body.
-2. Compares the service-reported MD5 against `blob.checksum`. A SHA-256 on
-   a pending row, which `prepare_direct_upload/3` no longer writes, cannot be
-   compared with it and fails with `:checksum_unverifiable`.
-3. If `blob.checksum` was empty, populates it from the service value, as
-   `"md5:<base64>"`, so future downloads can verify.
-4. On mismatch, fails with `AshStorage.Error.ChecksumMismatch`. No
-   attachment is created.
+| Declared on the row | `head/2` reports | Result |
+|---|---|---|
+| nothing | nothing | stored, no checksum |
+| nothing | a checksum | stored with it, tagged |
+| algorithm A | A, equal | stored |
+| algorithm A | A, different | `AshStorage.Error.ChecksumMismatch`, nothing attached |
+| algorithm A | another algorithm, or nothing | `{:error, :checksum_unverifiable}`, nothing attached |
 
-### Downloads
+A blob that is stored already, attached to a second record, was confirmed
+when it became stored. It is compared again where the service reports its
+algorithm, so a file replaced since is refused, and passes where the
+service reports another algorithm or none: a blob the library stored on
+Azure, or a row written before 1.0 with an MD5 on Disk.
 
-`AshStorage.Operations.download/2` populates `:expected_md5` from an MD5
-`blob.checksum` before invoking the service. The service hashes the
-downloaded bytes and returns `{:error, %AshStorage.Error.ChecksumMismatch{}}`
-if they disagree. A SHA-256 is checked by the library after the download, with the
-same error. Internal callers (analyzers, variant generation) use this
-helper. External callers can call `Service.download/2` directly to skip
-verification.
+Two real-world cases give a `head/2` with no checksum:
+
+- **S3 multipart objects.** The ETag has a `-N` suffix (`"abc123-2"`): it
+  is `md5(concat(part_md5s)) + "-N"`, not the body's MD5.
+- **Azure blobs uploaded externally** without `x-ms-blob-content-md5`.
+  Azure returns `Content-MD5` only when the property was set at upload.
+
+## Downloads
+
+`AshStorage.Operations.download/2` checks the bytes the service returns
+against `blob.checksum`, in the algorithm it names, and returns
+`{:error, %AshStorage.Error.ChecksumMismatch{}}` if they disagree. Internal
+callers (analyzers, variant generation) use it. A service's `download/2`
+does not verify.
 
 `AshStorage.Plug.Proxy` deliberately does NOT verify. The plug streams
 bytes back to a client mid-response; a checksum-mismatch error after the
 body has begun would surface as a 502 with a partial body, worse than
 serving the bytes uncheckable.
 
-`AshStorage.Operations.stream_download/2` deliberately does not set
-`:expected_md5` either — a chunked body cannot be hashed before the caller
-has seen part of it, for the same reason the proxy plug doesn't verify.
-
-## When `head/2` returns no usable checksum
-
-Two real-world cases produce a `head/2` response with `content_md5: nil`:
-
-- **S3 multipart objects.** The ETag has a `-N` suffix
-  (`"abc123-2"`). S3's multipart ETag is `md5(concat(part_md5s)) + "-N"`,
-  not the body's MD5. AttachBlob detects the suffix and reports
-  `content_md5: nil`.
-- **Azure blobs uploaded externally** without `x-ms-blob-content-md5`.
-  Older AshStorage versions or third-party tools may not have set the
-  property. Azure returns `Content-MD5` in the response only when the
-  property was set at upload.
-
-When `head/2` returns no MD5, AttachBlob falls back to a tier-3 decision:
-
-- If `blob.checksum` is set (caller asked for verification),
-  the attach fails with `:checksum_unverifiable_no_service_checksum`.
-- If `blob.checksum` is empty, the attach succeeds and a
-  `Logger.warning/1` is emitted so operators see the gap.
-
-Every service implements `head/2`, so every direct upload is confirmed
-this way before it is attached.
+`AshStorage.Operations.stream_download/2` does not verify either: a
+chunked body cannot be hashed before the caller has seen part of it.
 
 ## Multipart / block-based uploads (planned)
 
@@ -105,10 +116,8 @@ locked in so the implementation can follow it directly.
   independently and rejects with `400 BadDigest` on any mismatch.
 - **On `CompleteMultipartUpload`**, locally recompute the expected
   multipart ETag: `md5(concat(part_md5_raw_bytes)) + "-N"` where N is
-  the part count. Compare to the response ETag. Or, alternatively, use
-  S3 "additional checksums" (`x-amz-checksum-sha256` etc.) which survive
-  multipart natively but are SHA-256, not MD5 — a separate column on the
-  blob would be needed.
+  the part count. Compare to the response ETag. Or use S3's additional
+  checksums (`x-amz-checksum-sha256` per part), as the single `PUT` does.
 
 ### Azure block uploads
 
@@ -143,7 +152,7 @@ or single-PUT-ing too-large bodies.
 
 If you're attaching pre-existing S3 blobs (uploaded before this library
 got involved) and some are multipart, the auto-confirm logic above will
-either fail or warn-and-attach depending on whether you provided an
-expected checksum. This is by design — silently linking unverifiable
+either fail or attach with no checksum depending on whether you provided
+an expected checksum. This is by design — silently linking unverifiable
 blobs would be worse. The code comment near `lib/ash_storage/service/s3.ex`
 flags the single-PUT-only assumption explicitly.

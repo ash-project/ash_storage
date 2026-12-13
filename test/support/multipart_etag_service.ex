@@ -1,13 +1,12 @@
 defmodule AshStorage.Test.MultipartEtagService do
   @moduledoc false
-  # Simulates an S3 multipart blob: `head/2` returns an ETag with the `-N`
-  # suffix and no `content_md5`. AttachBlob's tier-3 logic is exercised against
-  # this: verification falls back to fail-loud (when `blob.checksum` is set)
-  # or warn-and-pass (when empty).
+  # Simulates an S3 multipart object: `head/2` reports no checksum, since a
+  # multipart ETag is not the body's MD5. Confirmation then fails loud when
+  # the blob declares a checksum and passes when it declares none.
   use AshStorage.Test.DelegatingService
 
   @impl true
   def head(_key, _ctx) do
-    {:ok, %{etag: "abc-2", content_md5: nil, byte_size: nil}}
+    {:ok, %{byte_size: nil, checksum: nil, content_type: nil}}
   end
 end

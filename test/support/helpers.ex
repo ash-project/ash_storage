@@ -11,6 +11,14 @@ defmodule AshStorage.Test.Helpers do
   @doc "An `AshStorage.Service.Source` of `data`, for a service's `upload/3`."
   def source(data, opts \\ []), do: AshStorage.Service.Source.new(data, opts)
 
+  @doc """
+  A source of `data` whose checksum is the SHA-256 of other bytes, as when
+  the bytes were changed on their way to the service.
+  """
+  def mismatched_source(data) do
+    %{source(data) | checksum: {:sha256, Base.encode64(:crypto.hash(:sha256, "other bytes"))}}
+  end
+
   @doc "A path named `name` in the test's temporary directory."
   def tmp_path(name), do: Path.join(Process.get(:ash_storage_tmp_dir), name)
 

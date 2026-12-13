@@ -31,7 +31,6 @@ defmodule AshStorage.VariantGenerator do
   require Ash.Query
 
   alias AshStorage.Pipeline.{BlobKey, Lock, Rows, Scope, State, Target}
-  alias AshStorage.Service.Context
   alias AshStorage.VariantDefinition
 
   @max_error_length 500
@@ -433,10 +432,7 @@ defmodule AshStorage.VariantGenerator do
     end
   end
 
-  # sobelow_skip ["Crypto.WeakHash"]
   defp upload(source_blob, claimed, transform_metadata, variant_data, service_mod, ctx) do
-    checksum = AshStorage.Checksum.compute(:md5, variant_data)
-
     content_type = Map.get(transform_metadata, :content_type, source_blob.content_type)
 
     filename =
@@ -449,16 +445,18 @@ defmodule AshStorage.VariantGenerator do
         extra -> %{"transform" => State.stringify_keys(extra)}
       end
 
-    # Services that forward the content type and filename onto the object
-    # (AshStorage.Service.S3 sets the Content-Type header) need them here
     # the call is for the variant's row, which has no state yet
-    ctx =
-      %{ctx | blob: claimed, state: nil}
-      |> Context.put_expected_md5(AshStorage.Checksum.md5(checksum))
-      |> Context.put_blob_metadata(content_type: content_type, filename: filename)
+    ctx = %{ctx | blob: claimed, state: nil}
 
     source =
       AshStorage.Service.Source.new(variant_data, content_type: content_type, filename: filename)
+
+    # stored through the source's service, which decides whether it keeps one
+    {:sha256, sha256} = source.checksum
+
+    checksum =
+      if AshStorage.Pipeline.logical_checksum?(service_mod, ctx),
+        do: AshStorage.Checksum.tag(:sha256, sha256)
 
     case upload_file(service_mod, claimed.key, source, ctx) do
       {:ok, service_state} ->
