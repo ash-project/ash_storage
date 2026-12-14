@@ -463,7 +463,10 @@ defmodule AshStorage.Services do
           "which the attachment's `max_size` limits"
     ],
     AshStorage.Service.AzureBlob => [
-      decode_body: "a read always gets the stored bytes"
+      decode_body: "a read always gets the stored bytes",
+      direct_upload_expires_in:
+        "a direct upload's target lives as long as `:upload_expires_in` of " <>
+          "`AshStorage.Operations.prepare_direct_upload/3` says, 900 seconds by default"
     ]
   }
 

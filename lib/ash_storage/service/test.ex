@@ -247,8 +247,8 @@ defmodule AshStorage.Service.Test do
   refused, and nothing is stored, when:
 
   - `:used` — a body was stored for this target already. This is stricter
-    than S3 and Azure, whose targets take another upload while they are
-    valid;
+    than S3, whose targets take another upload while they are valid; on
+    Azurite, an Azure target refuses a second upload as well;
   - `:expired` — the target's `:expires_at` has passed;
   - `:byte_size` — its size is not the declared size;
   - `:content_type` — the `content-type` header is not the declared type;

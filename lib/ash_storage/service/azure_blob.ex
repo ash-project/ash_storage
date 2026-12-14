@@ -42,8 +42,8 @@ if Code.ensure_loaded?(Req) do
     - `:presigned` - when `true`, `url/3` returns a read SAS URL. Otherwise it
       returns the unsigned/public blob URL
     - `:expires_in` - default SAS expiration for `url/3`, in seconds (default: `3600`)
-    - `:direct_upload_expires_in` - SAS expiration for direct uploads, in seconds
-      (default: `900`)
+    - `:content_type` - the content type of the blobs `upload/3` stores; a
+      direct upload's target names the type the upload declares instead
     - `:service_version` - Azure Storage service version for SAS generation
       (default: `"2020-12-06"`)
     - `:signed_protocol` - SAS protocol restriction. Defaults to `"https"`, or
@@ -68,8 +68,8 @@ if Code.ensure_loaded?(Req) do
     delegation SAS generation.
 
     For browser direct uploads, configure CORS on the storage account to allow your
-    application origin, the `PUT`/`OPTIONS` methods, and the request headers your
-    client sends, including `x-ms-blob-type` and `content-type`.
+    application origin, the `PUT`/`OPTIONS` methods, and the request headers of
+    the target, `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`.
 
     ## Limits
 
@@ -77,16 +77,6 @@ if Code.ensure_loaded?(Req) do
     request and recommends keeping under 256 MiB. Block-based uploads
     (`Put Block` / `Put Block List`) for larger or resumable uploads are tracked
     on the roadmap.
-
-    ## Per-call Content-Type
-
-    `:content_type` listed below is read from `service_opts` (i.e. set on the
-    storage configuration), not from per-call attach or `prepare_direct_upload/3`
-    options. To pin a specific Content-Type to direct uploads from a single
-    attachment, configure the service for that attachment with `:content_type`
-    set. Browsers performing direct uploads typically set their own
-    `Content-Type` request header, so the SAS-signed override is only needed
-    when you want it pinned server-side.
 
     ## Capabilities
 
@@ -264,14 +254,26 @@ if Code.ensure_loaded?(Req) do
     defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
 
     @doc """
-    A SAS-signed `PUT` URL for a direct client-side upload.
+    A SAS-signed `PUT` URL for a direct client-side upload, valid for the
+    request's `:expires_in` seconds.
 
-    Azure Blob Storage direct uploads require the `x-ms-blob-type: BlockBlob`
-    header, which the target's headers include, with `content-type` when the
-    service has a `:content_type` option. The target expires when the SAS
-    does. A declared MD5 is verified when the upload is attached, against
-    the blob's `Content-MD5`: the target's `:checksum_algorithm` is then
-    `:md5`.
+    The SAS is signed for one blob with create permission only (`sp=c`),
+    for a single `Put Blob` request; a client that uploads in blocks is not
+    served by it. The target's headers, which the client sends as they are
+    given: `x-ms-blob-type: BlockBlob`, `x-ms-blob-content-type` with the
+    declared type, and for a declared MD5 `content-md5`, which Azure checks
+    the body against. The SAS binds neither the size nor the type: what the
+    client sends is stored. A declared MD5 is also compared with the blob's
+    `Content-MD5` property when the upload is attached, and the target's
+    `:checksum_algorithm` is then `:md5`; a client that stores a page or an
+    append blob instead sets that property itself. A declared SHA-256 is
+    not accepted.
+
+    Run against Azurite, the Azure Storage emulator, and not against Azure:
+    with this SAS, `Put Block List`, a second `Put Blob` to the same blob
+    and setting the blob's properties are refused.
+
+    The target expires when the SAS does.
     """
     @impl true
     def direct_upload(
@@ -283,12 +285,13 @@ if Code.ensure_loaded?(Req) do
 
       with {:ok, url} <-
              signed_url(full_key, ctx, :direct_upload, key,
-               permissions: "cw",
-               expires_in: Keyword.get(ctx.service_opts, :direct_upload_expires_in, 900)
+               permissions: "c",
+               expires_in: request.expires_in || 900
              ) do
         headers =
           %{"x-ms-blob-type" => "BlockBlob"}
-          |> maybe_put("content-type", Keyword.get(ctx.service_opts, :content_type))
+          |> maybe_put("x-ms-blob-content-type", request.content_type)
+          |> maybe_put("content-md5", declared_md5(request.checksum))
 
         {:ok,
          %AshStorage.DirectUpload.Target{
@@ -300,6 +303,9 @@ if Code.ensure_loaded?(Req) do
          }}
       end
     end
+
+    defp declared_md5({:md5, md5}), do: md5
+    defp declared_md5(_checksum), do: nil
 
     # -- Private helpers --
 

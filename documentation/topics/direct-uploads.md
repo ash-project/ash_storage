@@ -81,7 +81,9 @@ Use at least 32 random bytes, for example from
 `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`. A list of secrets
 signs with the first and verifies with all of them, for rotating the secret.
 
-Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns.
+Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns, with `x-ms-blob-content-type`, the declared type, which the blob is stored with when the client sends it as given, and `content-md5` for a declared MD5, against which Azure checks the body. The SAS binds neither the size nor the type: Azure stores the bytes and the `x-ms-blob-content-type` the client sends. A declared SHA-256 is refused with `{:error, :checksum_unverifiable}`.
+
+The target's SAS is signed for one blob with create permission only: it takes one `Put Blob` of the whole file, while it is valid. A second upload to the same blob, uploads in blocks (`Put Block` and `Put Block List`) and setting the blob's properties are refused, so a client that uploads in blocks is not served by this target; uploads in blocks and multipart uploads are not part of direct uploads. A client that retries an upload whose response it did not get, after the blob arrived, gets 403 for the retry, while the blob is stored and the attach passes: on a 403 for a retry, attach the signed blob id before preparing the upload again. This was run against Azurite, the Azure Storage emulator, and not against Azure.
 
 Azure terminology note: Azure SAS URLs can be handed to clients for a specific blob,
 so they cover AshStorage's single-blob read and direct `Put Blob` upload flows. They
@@ -92,7 +94,7 @@ or Azure AD/user-delegation SAS generation.
 Azure-specific checklist:
 
 - Create the blob container before uploads begin; the service creates blobs, not containers.
-- Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers your client sends, including `x-ms-blob-type` and `content-type`.
+- Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers of the target: `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`.
 - Prefer `:account_key_env` or `:sas_token_env` over literal secrets in source. Literal `:account_key` and `:sas_token` values, set in `config/runtime.exs` for example, work as well: a blob's row holds only the name of its service, so every operation uses the definition as it is configured then.
 - If shared-key access is disabled on the storage account, configure a pre-generated SAS with `:sas_token_env` for now; managed identity / Azure AD user-delegation SAS support is not implemented yet.
 - If you provide a static SAS token via `:sas_token`/`:sas_token_env`, it is reused for every Azure operation. Use a container/account SAS with the needed permissions: read (`r`) for URLs/downloads/existence checks, create/write (`c`, `w`) for uploads/direct uploads, and delete (`d`) for purges.
@@ -147,7 +149,8 @@ The size is required, in bytes, and is the exact size of the bytes the
 client will send: a browser sends `Content-Length` itself, from the file,
 and a script cannot set it. A file of no bytes is declared with
 `byte_size: 0`. Run against RustFS, an S3-compatible server, such a file
-was taken by `PUT`, and refused in a `POST` form. A client that changes
+was taken by `PUT`, and refused in a `POST` form; run against Azurite,
+the Azure Storage emulator, it was taken by an Azure target. A client that changes
 the file before it sends it, such as a resized image or a compressed
 video, declares the size of what it sends.
 In a browser the size is `file.size`; in a LiveView external upload,
@@ -195,10 +198,11 @@ the bundled services:
 - a declared MD5 is accepted, and compared with the MD5 the service
   reports when the upload is attached; S3 by `PUT` also signs it into the
   target, so that S3 checks the body against it;
-- on Azure that is the blob's `Content-MD5` property, which a client that
-  uploads in blocks, or as a page or append blob, sets itself: the
-  comparison holds a client that sends the file in one `Put Blob`, not
-  one that does not;
+- on Azure that is the blob's `Content-MD5` property, and the target
+  names `content-md5`, which Azure checks the body against when the
+  client sends it. The target's SAS refuses uploads in blocks, but a
+  client that stores a page or an append blob instead sets the property
+  itself, and passes the comparison (run against Azurite);
 - a declared SHA-256 is accepted by S3 by `PUT` and by the Test service,
   and refused by S3 by `POST` and by Azure.
 
@@ -321,8 +325,9 @@ post
 only if it is what was declared: it returns `{:error, :byte_size}`,
 `{:error, :content_type}` or `{:error, :checksum}` for a file that is not,
 `{:error, :expired}` after the target's `:expires_at`, and `{:error, :used}`
-for a second file to the same target. That last is stricter than S3 and
-Azure, whose targets take another upload while they are valid. To test what a client that sends
+for a second file to the same target. That last is stricter than S3,
+whose targets take another upload while they are valid; on Azurite, an
+Azure target refuses a second upload as well. To test what a client that sends
 another type gets, change the `"content-type"` header in the target's
 headers before the call.
 

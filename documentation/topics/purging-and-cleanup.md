@@ -125,8 +125,7 @@ that follows an upload:
 
 | | valid for |
 |---|---|
-| S3 direct upload, by `PUT` or `POST` form | 900 seconds by default, `:upload_expires_in` of `prepare_direct_upload/3` |
-| Azure Blob Storage direct upload | 900 seconds by default, `:direct_upload_expires_in` |
+| S3 and Azure Blob Storage direct upload | 900 seconds by default, `:upload_expires_in` of `prepare_direct_upload/3` |
 | Signed blob id | a day by default, never longer than the grace period |
 
 A signed blob id cannot be issued for longer than the grace period: a

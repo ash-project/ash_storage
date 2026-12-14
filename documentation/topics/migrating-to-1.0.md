@@ -2643,7 +2643,8 @@ What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
   `{:error, :checksum_unverifiable}` otherwise. The bundled services
   accept an MD5, which is compared at the attach with the MD5 the service
   reports; on Azure that is the blob's `Content-MD5` property, which a
-  client that does not send the file in one `Put Blob` can set itself.
+  client that stores a page or an append blob instead of the block blob
+  the target names sets itself (run against Azurite).
   S3 by `PUT` also accepts a SHA-256 (see "S3 upload targets hold the
   client to what was declared"), which was refused before; the others
   refuse it.
@@ -2746,21 +2747,77 @@ See [Direct uploads](direct-uploads.md#what-an-s3-target-holds-the-client-to).
 What changed: the target of a direct upload accepts the upload for 900
 seconds, or for the `:upload_expires_in` option of
 `AshStorage.Operations.prepare_direct_upload/3`, on every bundled
-service. Before, an S3 `PUT` URL was valid for a day and an S3 `POST`
-form for an hour. `:upload_expires_in` may not be longer than the signed
-blob id lives.
+service. Before, an S3 `PUT` URL was valid for a day, an S3 `POST` form
+for an hour, and an Azure SAS for the service's
+`:direct_upload_expires_in` option, 900 seconds by default.
+`:upload_expires_in` may not be longer than the signed blob id lives.
+Azure's `:direct_upload_expires_in` is no longer read;
+`AshStorage.Services.validate!/1` and the blob resource's verifier report
+it.
 
 Who this affects: clients that prepare an upload when the file is chosen
-and send it later, or that retry an upload over a long time.
+and send it later, or that retry an upload over a long time; Azure
+services defined with `:direct_upload_expires_in`.
 
 What to do: prepare the upload just before it is sent, or pass a longer
-`:upload_expires_in`.
+`:upload_expires_in`. Move a `:direct_upload_expires_in` of an Azure
+service to that option.
 
 ```elixir
 AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
   filename: filename,
   byte_size: byte_size,
   upload_expires_in: 3_600
+)
+```
+
+## Azure upload targets name the declared type
+
+What changed in `AshStorage.Service.AzureBlob` (#117): the headers of a
+direct upload's target are `x-ms-blob-type: BlockBlob`,
+`x-ms-blob-content-type` with the declared content type, and
+`content-md5` with a declared MD5. A client that sends them as given
+gets the blob stored with the declared type, and a body that does not
+match the `content-md5` is refused. The SAS binds neither the size nor
+the type: a client that sends another `x-ms-blob-content-type`, or
+another number of bytes, gets that stored, and the attach compares the
+checksum only. Before, the target had a `content-type` header taken from
+the service's `:content_type` option. The service's `:content_type`
+option now applies to `upload/3` only. A declared SHA-256 is refused, as
+it was before.
+
+The SAS is now signed with create permission only (`sp=c`, before
+`sp=cw`): it takes one `Put Blob` of a blob that does not exist yet. A
+client that uploaded in blocks (`Put Block` and `Put Block List`)
+through the target, uploaded a second time to it, or set the blob's
+properties with it, is refused. Uploads in blocks and multipart uploads
+are not part of direct uploads.
+
+This was run against Azurite, the Azure Storage emulator, and not
+against Azure.
+
+Who this affects: clients that upload to an Azure target, in particular
+ones that upload in blocks, and Azure services that set `:content_type`
+for their direct uploads.
+
+What to do: send the target's headers as they are given, in one `PUT`
+of the whole file, and allow `x-ms-blob-content-type` and `content-md5`
+in the storage account's CORS rules. Pass the content type to
+`prepare_direct_upload/3` instead of the service's option.
+
+```elixir
+# before
+service :uploads,
+        {AshStorage.Service.AzureBlob,
+         account: "myaccount", container: "uploads", content_type: "image/png"}
+
+# after
+service :uploads, {AshStorage.Service.AzureBlob, account: "myaccount", container: "uploads"}
+
+AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+  filename: filename,
+  content_type: "image/png",
+  byte_size: byte_size
 )
 ```
 

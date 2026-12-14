@@ -558,16 +558,20 @@ defmodule AshStorage.Service.MirrorTest do
                  ":configured is defined with `:decode_body`, which #{inspect(service)} no longer"
       end
 
-      for option <- [content_type: "text/plain", max_size: 10] do
+      for {service, option} <- [
+            {AshStorage.Service.S3, {:content_type, "text/plain"}},
+            {AshStorage.Service.S3, {:max_size, 10}},
+            {AshStorage.Service.AzureBlob, {:direct_upload_expires_in, 60}}
+          ] do
         Application.put_env(:ash_storage, module,
-          services: [configured: {AshStorage.Service.S3, [{:bucket, "b"}, option]}]
+          services: [configured: {service, [{:bucket, "b"}, option]}]
         )
 
         error = assert_raise ArgumentError, fn -> AshStorage.Services.validate!(module) end
 
         assert error.message =~
                  ":configured is defined with `#{inspect(elem(option, 0))}`, " <>
-                   "which AshStorage.Service.S3 no longer reads"
+                   "which #{inspect(service)} no longer reads"
       end
 
       Application.put_env(:ash_storage, module, services: [configured: {Mirror, primary: :one}])

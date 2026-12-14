@@ -366,24 +366,128 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   end
 
   describe "direct_upload/3" do
-    test "generates a presigned PUT URL that accepts a browser-style upload" do
+    defp direct_target(request_opts) do
       key = unique_key()
 
-      assert {:ok, %{url: upload_url, method: :put, headers: headers}} =
-               AzureBlob.direct_upload(
-                 key,
-                 ctx(content_type: "text/plain"),
-                 %AshStorage.DirectUpload.Request{}
-               )
+      request =
+        struct!(
+          %AshStorage.DirectUpload.Request{
+            filename: "f.txt",
+            content_type: "text/plain",
+            byte_size: 5,
+            expires_in: 900
+          },
+          request_opts
+        )
 
-      assert headers["x-ms-blob-type"] == "BlockBlob"
-      assert headers["content-type"] == "text/plain"
+      {:ok, target} = AzureBlob.direct_upload(key, ctx(), request)
+      {key, target}
+    end
 
-      assert {:ok, %{status: status}} =
-               Req.put(upload_url, body: "direct content", headers: headers)
+    defp put_direct(target, body) do
+      {:ok, %{status: status}} =
+        Req.put(target.url, body: body, headers: target.headers, retry: false)
+
+      status
+    end
+
+    test "generates a presigned PUT URL that accepts a browser-style upload" do
+      {key, target} = direct_target([])
+
+      assert target.headers == %{
+               "x-ms-blob-type" => "BlockBlob",
+               "x-ms-blob-content-type" => "text/plain"
+             }
+
+      assert put_direct(target, "hello") in 200..299
+      assert {:ok, "hello"} = read(AzureBlob, key, ctx())
+    end
+
+    test "the blob is stored with the declared content type" do
+      {key, target} = direct_target(content_type: "image/png")
+
+      {:ok, %{status: status}} =
+        Req.put(target.url,
+          body: "hello",
+          headers: Map.put(target.headers, "content-type", "text/html"),
+          retry: false
+        )
 
       assert status in 200..299
-      assert {:ok, "direct content"} = read(AzureBlob, key, ctx())
+      assert {:ok, %{content_type: "image/png"}} = AzureBlob.head(key, ctx())
+    end
+
+    test "a body that does not match the declared MD5 is refused, and nothing is stored" do
+      md5 = Base.encode64(:erlang.md5("hello"))
+      {key, target} = direct_target(checksum: {:md5, md5})
+
+      assert target.headers["content-md5"] == md5
+      assert put_direct(target, "jello") == 400
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, ctx())
+
+      assert put_direct(target, "hello") in 200..299
+      assert {:ok, %{checksum: {:md5, ^md5}}} = AzureBlob.head(key, ctx())
+    end
+
+    test "another x-ms-blob-content-type is stored as sent: the SAS binds no type" do
+      {key, target} = direct_target(content_type: "image/png")
+
+      {:ok, %{status: status}} =
+        Req.put(target.url,
+          body: "hello",
+          headers: Map.put(target.headers, "x-ms-blob-content-type", "text/html"),
+          retry: false
+        )
+
+      assert status in 200..299
+      assert {:ok, %{content_type: "text/html"}} = AzureBlob.head(key, ctx())
+    end
+
+    test "the SAS takes one Put Blob: a block list, a second upload and properties are refused" do
+      md5 = Base.encode64(:erlang.md5("hello"))
+      {key, target} = direct_target(checksum: {:md5, md5})
+      version = %{"x-ms-version" => @service_version}
+      block_id = Base.encode64("block-0001")
+
+      # blocks, the way into a blob whose MD5 property the client sets
+      assert {:ok, %{status: 403}} =
+               Req.put(target.url <> "&comp=block&blockid=#{URI.encode_www_form(block_id)}",
+                 body: "jello",
+                 headers: version,
+                 retry: false
+               )
+
+      assert {:ok, %{status: 403}} =
+               Req.put(target.url <> "&comp=blocklist",
+                 body:
+                   ~s(<?xml version="1.0" encoding="utf-8"?><BlockList><Latest>#{block_id}</Latest></BlockList>),
+                 headers: Map.put(version, "x-ms-blob-content-md5", md5),
+                 retry: false
+               )
+
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(key, ctx())
+
+      assert put_direct(target, "hello") in 200..299
+
+      # a second upload over the first, and new properties, are refused
+      assert put_direct(target, "jello") == 403
+
+      assert {:ok, %{status: 403}} =
+               Req.put(target.url <> "&comp=properties",
+                 headers: Map.put(version, "x-ms-blob-content-md5", md5),
+                 retry: false
+               )
+
+      assert {:ok, "hello"} = read(AzureBlob, key, ctx())
+      assert {:ok, %{checksum: {:md5, ^md5}}} = AzureBlob.head(key, ctx())
+    end
+
+    # Azure binds no size: the attach is what compares it
+    test "another size than the declared one is stored" do
+      {key, target} = direct_target(byte_size: 5)
+
+      assert put_direct(target, "hello, and more") in 200..299
+      assert {:ok, %{byte_size: 15}} = AzureBlob.head(key, ctx())
     end
   end
 
