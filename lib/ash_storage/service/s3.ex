@@ -65,6 +65,9 @@ if Code.ensure_loaded?(ReqS3) do
     # sent with it
     @checksum_codes ["BadDigest", "InvalidDigest", "XAmzContentSHA256Mismatch"]
 
+    # The lifetime of an upload target when the request names none
+    @default_upload_expires_in 900
+
     @default_access_key_id_env "AWS_ACCESS_KEY_ID"
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
 
@@ -245,19 +248,26 @@ if Code.ensure_loaded?(ReqS3) do
     end
 
     @doc """
-    A presigned URL or form for a direct client-side upload.
+    A presigned URL or form for a direct client-side upload, signed for
+    what the request declares and valid for its `:expires_in` seconds.
 
-    By default a presigned `PUT` URL, valid for a day. Set
-    `direct_upload_method: :post` in the service options for a presigned
-    `POST` form, valid for an hour, with the `:content_type` and `:max_size`
-    options as its conditions. A declared MD5 is verified when the upload is
-    attached, against the object's ETag: the target's `:checksum_algorithm`
-    is then `:md5`.
+    By default a presigned `PUT` URL. It signs the headers of the target,
+    which the client sends as they are given: `content-type` with the
+    declared type, `content-length` with the declared size, and for a
+    declared checksum `content-md5` (MD5) or `x-amz-checksum-sha256`
+    (SHA-256). S3 refuses a request whose signed headers differ, and a body
+    that does not match a declared checksum. A browser sets
+    `content-length` itself, from the body.
 
-    Note: this currently returns no `:headers`. If you add request headers that
-    SigV4 signs (any `x-amz-*` header, e.g. SSE or `x-amz-meta-*`), they must be
-    included at presign time — clients sending them post-hoc will get a signature
-    mismatch.
+    Set `direct_upload_method: :post` in the service options for a
+    presigned `POST` form instead. Its policy holds the key, the declared
+    type as `Content-Type`, and a `content-length-range` from the declared
+    size to the declared size. A declared MD5 is not in the form; it is
+    compared with the object's ETag when the upload is attached. A form
+    verifies no SHA-256, so a declared SHA-256 is not accepted by `POST`.
+
+    The target's `:checksum_algorithm` names the declared checksum's
+    algorithm when the upload is verified against it.
     """
     @impl true
     def direct_upload(
@@ -269,60 +279,144 @@ if Code.ensure_loaded?(ReqS3) do
       full_key = prefixed_key(key, ctx)
       method = Keyword.get(opts, :direct_upload_method, :put)
       now = DateTime.utc_now() |> DateTime.truncate(:second)
-      algorithm = if match?({:md5, _}, request.checksum), do: :md5
+      expires = request.expires_in || @default_upload_expires_in
 
       with {:ok, {access_key_id, secret_access_key}} <-
              credentials(ctx, :direct_upload, key) do
-        presign_base =
-          [
-            bucket: Keyword.fetch!(opts, :bucket),
-            key: full_key,
-            region: Keyword.get(opts, :region, "us-east-1"),
-            access_key_id: access_key_id,
-            secret_access_key: secret_access_key,
-            datetime: now
-          ]
-          |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
+        signer = %{
+          access_key_id: access_key_id,
+          secret_access_key: secret_access_key,
+          region: Keyword.get(opts, :region, "us-east-1"),
+          now: now,
+          expires: expires
+        }
 
         case method do
-          :put ->
-            expires = 86_400
-
-            url =
-              presign_base
-              |> Keyword.put(:key, encode_key(full_key))
-              |> Kernel.++(method: :put, expires: expires)
-              |> ReqS3.presign_url()
-
-            {:ok,
-             %AshStorage.DirectUpload.Target{
-               url: url,
-               method: :put,
-               expires_at: DateTime.add(now, expires),
-               checksum_algorithm: algorithm
-             }}
-
-          :post ->
-            expires = 3600
-
-            # a form field holds the key as it is
-            presign_opts =
-              presign_base
-              |> maybe_put(:content_type, Keyword.get(opts, :content_type))
-              |> maybe_put(:max_size, Keyword.get(opts, :max_size))
-              |> Keyword.put(:expires_in, expires * 1000)
-
-            form = ReqS3.presign_form(presign_opts)
-
-            {:ok,
-             %AshStorage.DirectUpload.Target{
-               url: form.url,
-               method: :post,
-               fields: Map.new(form.fields),
-               expires_at: DateTime.add(now, expires),
-               checksum_algorithm: algorithm
-             }}
+          :put -> put_target(opts, full_key, request, signer)
+          :post -> post_target(opts, full_key, request, signer)
         end
+      end
+    end
+
+    defp put_target(opts, full_key, request, signer) do
+      headers =
+        [
+          {"content-type", request.content_type},
+          {"content-length", request.byte_size && Integer.to_string(request.byte_size)}
+        ] ++ checksum_header(request.checksum)
+
+      headers = Enum.reject(headers, &is_nil(elem(&1, 1)))
+
+      url =
+        [
+          bucket: Keyword.fetch!(opts, :bucket),
+          key: encode_key(full_key),
+          region: signer.region,
+          access_key_id: signer.access_key_id,
+          secret_access_key: signer.secret_access_key,
+          datetime: signer.now,
+          method: :put,
+          expires: signer.expires,
+          headers: headers
+        ]
+        |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
+        |> ReqS3.presign_url()
+
+      {:ok,
+       %AshStorage.DirectUpload.Target{
+         url: url,
+         method: :put,
+         headers: Map.new(headers),
+         expires_at: DateTime.add(signer.now, signer.expires),
+         checksum_algorithm: checksum_algorithm(request.checksum)
+       }}
+    end
+
+    defp checksum_header({:md5, md5}), do: [{"content-md5", md5}]
+    defp checksum_header({:sha256, sha256}), do: [{"x-amz-checksum-sha256", sha256}]
+    defp checksum_header(nil), do: []
+
+    defp checksum_algorithm({algorithm, _}) when algorithm in [:md5, :sha256], do: algorithm
+    defp checksum_algorithm(nil), do: nil
+
+    # The policy of a `POST` form, built here and signed with SigV4: the
+    # date of the form is the time of signing, and the policy expires with
+    # the target. A form field holds the key as it is.
+    defp post_target(opts, full_key, request, signer) do
+      bucket = Keyword.fetch!(opts, :bucket)
+      datetime = DateTime.to_iso8601(signer.now, :basic)
+      date = binary_part(datetime, 0, 8)
+      credential = "#{signer.access_key_id}/#{date}/#{signer.region}/s3/aws4_request"
+      expires_at = DateTime.add(signer.now, signer.expires)
+
+      amz_fields = [
+        {"x-amz-algorithm", "AWS4-HMAC-SHA256"},
+        {"x-amz-credential", credential},
+        {"x-amz-date", datetime}
+      ]
+
+      conditions =
+        [%{"bucket" => bucket}, ["eq", "$key", full_key]] ++
+          type_condition(request.content_type) ++
+          size_condition(request.byte_size, request.max_size) ++
+          Enum.map(amz_fields, fn {name, value} -> %{name => value} end)
+
+      policy =
+        %{"expiration" => DateTime.to_iso8601(expires_at), "conditions" => conditions}
+        |> Jason.encode!()
+        |> Base.encode64()
+
+      fields =
+        Map.new(
+          [
+            {"key", full_key},
+            {"policy", policy},
+            {"x-amz-signature", sign_policy(policy, date, signer)}
+          ] ++ amz_fields
+        )
+
+      fields =
+        if request.content_type,
+          do: Map.put(fields, "Content-Type", request.content_type),
+          else: fields
+
+      {:ok,
+       %AshStorage.DirectUpload.Target{
+         url: form_url(opts, bucket),
+         method: :post,
+         fields: fields,
+         expires_at: expires_at,
+         checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+       }}
+    end
+
+    defp type_condition(nil), do: []
+    defp type_condition(type), do: [["eq", "$Content-Type", type]]
+
+    defp size_condition(nil, nil), do: []
+    defp size_condition(nil, max_size), do: [["content-length-range", 0, max_size]]
+    defp size_condition(size, _max_size), do: [["content-length-range", size, size]]
+
+    # SigV4: the signing key is derived from the secret by four HMACs, of
+    # the date, the region, the service and the request type, and signs
+    # the encoded policy
+    defp sign_policy(policy, date, signer) do
+      ["AWS4", signer.secret_access_key]
+      |> hmac(date)
+      |> hmac(signer.region)
+      |> hmac("s3")
+      |> hmac("aws4_request")
+      |> hmac(policy)
+      |> Base.encode16(case: :lower)
+    end
+
+    defp hmac(key, data), do: :crypto.mac(:hmac, :sha256, key, data)
+
+    # as the S3 library gives the URL of a form
+    defp form_url(opts, bucket) do
+      case Keyword.get(opts, :endpoint_url) || System.get_env("AWS_ENDPOINT_URL_S3") do
+        nil -> "https://#{bucket}.s3.amazonaws.com"
+        endpoint_url -> "#{String.trim_trailing(endpoint_url, "/")}/#{bucket}"
       end
     end
 

@@ -142,10 +142,25 @@ defmodule AshStorage.Service.S3Test do
   end
 
   describe "direct_upload/3" do
+    @md5 Base.encode64(:erlang.md5("hello"))
+    @sha256 Base.encode64(:crypto.hash(:sha256, "hello"))
+
     @md5_request %AshStorage.DirectUpload.Request{
       filename: "a.txt",
-      checksum: {:md5, Base.encode64(:erlang.md5("hello"))}
+      content_type: "text/plain",
+      byte_size: 5,
+      checksum: {:md5, @md5},
+      expires_in: 600,
+      max_size: 10
     }
+
+    defp signed_at(datetime) do
+      <<y::binary-4, mo::binary-2, d::binary-2, "T", h::binary-2, mi::binary-2, s::binary-2, "Z">> =
+        datetime
+
+      {:ok, signed_at, 0} = DateTime.from_iso8601("#{y}-#{mo}-#{d}T#{h}:#{mi}:#{s}Z")
+      signed_at
+    end
 
     defp s3_ctx(opts) do
       Context.new(
@@ -159,48 +174,104 @@ defmodule AshStorage.Service.S3Test do
       )
     end
 
-    test "a presigned PUT expires a day after it was signed, and verifies a declared MD5" do
+    test "a presigned PUT signs the declared headers and lives as long as the request says" do
       assert {:ok,
               %AshStorage.DirectUpload.Target{
                 url: url,
                 method: :put,
-                headers: %{},
+                headers: headers,
                 fields: %{},
                 expires_at: expires_at,
                 checksum_algorithm: :md5
               }} = S3.direct_upload("k", s3_ctx([]), @md5_request)
 
+      assert headers == %{
+               "content-type" => "text/plain",
+               "content-length" => "5",
+               "content-md5" => @md5
+             }
+
       params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
-      # X-Amz-Date is the basic ISO 8601 form, 20300102T030405Z
-      <<y::binary-4, mo::binary-2, d::binary-2, "T", h::binary-2, mi::binary-2, s::binary-2, "Z">> =
-        params["X-Amz-Date"]
-
-      {:ok, signed_at, 0} = DateTime.from_iso8601("#{y}-#{mo}-#{d}T#{h}:#{mi}:#{s}Z")
-
-      assert params["X-Amz-Expires"] == "86400"
-      assert DateTime.diff(expires_at, signed_at) == 86_400
+      assert params["X-Amz-SignedHeaders"] == "content-length;content-md5;content-type;host"
+      assert params["X-Amz-Expires"] == "600"
+      assert DateTime.diff(expires_at, signed_at(params["X-Amz-Date"])) == 600
     end
 
-    test "a presigned POST form has string fields and the expiry of its policy" do
-      ctx = s3_ctx(direct_upload_method: :post, content_type: "text/plain", max_size: 10)
+    test "a presigned PUT signs a declared SHA-256, and lives 900 seconds by default" do
+      request = %{@md5_request | checksum: {:sha256, @sha256}, expires_in: nil}
+
+      assert {:ok, %{url: url, headers: headers, checksum_algorithm: :sha256}} =
+               S3.direct_upload("k", s3_ctx([]), request)
+
+      assert headers["x-amz-checksum-sha256"] == @sha256
+      refute Map.has_key?(headers, "content-md5")
+
+      params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+      assert params["X-Amz-SignedHeaders"] ==
+               "content-length;content-type;host;x-amz-checksum-sha256"
+
+      assert params["X-Amz-Expires"] == "900"
+    end
+
+    test "a presigned POST form's policy holds the key, the type and the exact size" do
+      ctx = s3_ctx(direct_upload_method: :post)
 
       assert {:ok,
               %AshStorage.DirectUpload.Target{
+                url: "https://test-bucket.s3.amazonaws.com",
                 method: :post,
+                headers: %{},
                 fields: fields,
                 expires_at: expires_at,
                 checksum_algorithm: :md5
               }} = S3.direct_upload("k", ctx, @md5_request)
 
-      assert is_map(fields)
-      assert Enum.all?(fields, fn {k, v} -> is_binary(k) and is_binary(v) end)
+      assert Map.keys(fields) |> Enum.sort() ==
+               ~w(Content-Type key policy x-amz-algorithm x-amz-credential x-amz-date x-amz-signature)
+
       assert fields["key"] == "k"
-      assert fields["content-type"] == "text/plain"
+      assert fields["Content-Type"] == "text/plain"
+      assert fields["x-amz-algorithm"] == "AWS4-HMAC-SHA256"
+
+      # the form is dated when it was signed, and expires with the target
+      signed_at = signed_at(fields["x-amz-date"])
+      assert DateTime.diff(DateTime.utc_now(), signed_at) in 0..2
+      assert DateTime.diff(expires_at, signed_at) == 600
+
+      date = binary_part(fields["x-amz-date"], 0, 8)
+      assert fields["x-amz-credential"] == "AKIA/#{date}/us-east-1/s3/aws4_request"
 
       policy = fields["policy"] |> Base.decode64!() |> Jason.decode!()
       {:ok, policy_expiry, _} = DateTime.from_iso8601(policy["expiration"])
       assert DateTime.compare(expires_at, policy_expiry) == :eq
-      assert DateTime.diff(expires_at, DateTime.utc_now()) in 3590..3600
+
+      assert policy["conditions"] == [
+               %{"bucket" => "test-bucket"},
+               ["eq", "$key", "k"],
+               ["eq", "$Content-Type", "text/plain"],
+               ["content-length-range", 5, 5],
+               %{"x-amz-algorithm" => "AWS4-HMAC-SHA256"},
+               %{"x-amz-credential" => fields["x-amz-credential"]},
+               %{"x-amz-date" => fields["x-amz-date"]}
+             ]
+
+      # signed with SigV4, as the S3 library signs one
+      assert fields["x-amz-signature"] ==
+               Req.Utils.aws_sigv4(fields["policy"], date, "us-east-1", "s3", "s")
+    end
+
+    test "a POST form goes to the endpoint, and limits the size when none is declared" do
+      ctx = s3_ctx(direct_upload_method: :post, endpoint_url: "http://localhost:9000")
+      request = %{@md5_request | byte_size: nil, content_type: nil}
+
+      assert {:ok, %{url: "http://localhost:9000/test-bucket", fields: fields}} =
+               S3.direct_upload("k", ctx, request)
+
+      refute Map.has_key?(fields, "Content-Type")
+      conditions = (fields["policy"] |> Base.decode64!() |> Jason.decode!())["conditions"]
+      assert ["content-length-range", 0, 10] in conditions
+      refute Enum.any?(conditions, &match?(["eq", "$Content-Type", _], &1))
     end
 
     test "a PUT target carries the key percent-encoded, a POST form's key field as it is" do
@@ -225,14 +296,16 @@ defmodule AshStorage.Service.S3Test do
       end
     end
 
-    test "verifies no checksum when none, or no MD5, is declared" do
-      for request <- [
-            %AshStorage.DirectUpload.Request{},
-            %AshStorage.DirectUpload.Request{checksum: {:sha256, "x"}}
-          ] do
-        assert {:ok, %AshStorage.DirectUpload.Target{checksum_algorithm: nil}} =
-                 S3.direct_upload("k", s3_ctx([]), request)
-      end
+    test "verifies no checksum when none is declared, nor a SHA-256 by POST" do
+      assert {:ok, %AshStorage.DirectUpload.Target{checksum_algorithm: nil}} =
+               S3.direct_upload("k", s3_ctx([]), %AshStorage.DirectUpload.Request{})
+
+      sha256_request = %{@md5_request | checksum: {:sha256, @sha256}}
+
+      assert {:ok, %AshStorage.DirectUpload.Target{fields: fields, checksum_algorithm: nil}} =
+               S3.direct_upload("k", s3_ctx(direct_upload_method: :post), sha256_request)
+
+      refute fields["policy"] |> Base.decode64!() =~ @sha256
     end
   end
 

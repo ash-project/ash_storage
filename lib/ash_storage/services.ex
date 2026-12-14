@@ -453,22 +453,30 @@ defmodule AshStorage.Services do
     ["#{inspect(blob_resource)}: #{inspect(name)} is not defined as a `{module, options}` tuple"]
   end
 
+  # The options a bundled service no longer reads, and why
+  @removed_options %{
+    AshStorage.Service.S3 => [
+      decode_body: "a read always gets the stored bytes",
+      content_type: "a direct upload's target is signed for the content type the upload declares",
+      max_size:
+        "a direct upload's target is signed for the size the upload declares, " <>
+          "which the attachment's `max_size` limits"
+    ],
+    AshStorage.Service.AzureBlob => [
+      decode_body: "a read always gets the stored bytes"
+    ]
+  }
+
   @doc false
   # An option a bundled service no longer reads, which would be ignored
   @spec removed_option_problems(atom(), module(), keyword()) :: [String.t()]
-  def removed_option_problems(name, module, opts)
-      when module in [AshStorage.Service.S3, AshStorage.Service.AzureBlob] do
-    if Keyword.has_key?(opts, :decode_body) do
-      [
-        "#{inspect(name)} is defined with `:decode_body`, which #{inspect(module)} no longer " <>
-          "reads: a read always gets the stored bytes. Remove the option."
-      ]
-    else
-      []
+  def removed_option_problems(name, module, opts) do
+    for {option, reason} <- Map.get(@removed_options, module, []),
+        Keyword.has_key?(opts, option) do
+      "#{inspect(name)} is defined with `#{inspect(option)}`, which #{inspect(module)} " <>
+        "no longer reads: #{reason}. Remove the option."
     end
   end
-
-  def removed_option_problems(_name, _module, _opts), do: []
 
   # What is wrong with a service module: no `capabilities/1` or `head/2`, a
   # `capabilities/1` that does not return a list, a capability

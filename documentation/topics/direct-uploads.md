@@ -146,8 +146,10 @@ example with `Ash.can?/3` against the action that will attach the blob. See
 The size is required, in bytes, and is the exact size of the bytes the
 client will send: a browser sends `Content-Length` itself, from the file,
 and a script cannot set it. A file of no bytes is declared with
-`byte_size: 0`. A client that changes the file before it sends it, such as
-a resized image or a compressed video, declares the size of what it sends.
+`byte_size: 0`. Run against RustFS, an S3-compatible server, such a file
+was taken by `PUT`, and refused in a `POST` form. A client that changes
+the file before it sends it, such as a resized image or a compressed
+video, declares the size of what it sends.
 In a browser the size is `file.size`; in a LiveView external upload,
 `entry.client_size`. A content type that is not given is recorded as
 `"application/octet-stream"`.
@@ -191,12 +193,14 @@ algorithm; otherwise the result is `{:error, :checksum_unverifiable}`. At
 the bundled services:
 
 - a declared MD5 is accepted, and compared with the MD5 the service
-  reports when the upload is attached;
+  reports when the upload is attached; S3 by `PUT` also signs it into the
+  target, so that S3 checks the body against it;
 - on Azure that is the blob's `Content-MD5` property, which a client that
   uploads in blocks, or as a page or append blob, sets itself: the
   comparison holds a client that sends the file in one `Put Blob`, not
   one that does not;
-- a declared SHA-256 is refused, except by the Test service.
+- a declared SHA-256 is accepted by S3 by `PUT` and by the Test service,
+  and refused by S3 by `POST` and by Azure.
 
 No blob record is written until the service has returned a target. A
 refusal, by an option, a rule, the key or the service, leaves none, and a
@@ -208,9 +212,18 @@ resource's grace period (48 hours by default) has passed. The grace period
 has to outlast the signed URL and the attach that follows it, and no signed
 blob id lives longer; see [Purging and cleanup](purging-and-cleanup.md).
 
-### Presigned PUT vs POST
+### What an S3 target holds the client to
 
-By default, S3 uses presigned PUT URLs. To use presigned POST forms instead:
+By default, S3 takes a presigned `PUT` URL. It is signed for the
+target's `:headers`: `content-type` with the declared type,
+`content-length` with the declared size, and `content-md5` or
+`x-amz-checksum-sha256` for a declared checksum. The client sends them
+as they are given and adds no other header that S3 signs. A request
+with another type, another size, or bytes that do not match the declared
+checksum is refused by S3, and nothing is stored. A browser sets
+`content-length` itself, from the file it sends.
+
+To use presigned `POST` forms instead:
 
 ```elixir
 service :uploads,
@@ -219,21 +232,44 @@ service :uploads,
          direct_upload_method: :post}
 ```
 
-The JS example below is for presigned PUT. For presigned POST, build a `FormData` with the returned `:fields` (each as a form field), append the file last, and `POST` it as `multipart/form-data` — do not set `Content-Type` manually or send the raw file as the body.
+The form's policy holds the key, the declared type as `Content-Type`, and
+the declared size as both ends of its `content-length-range`. A form
+cannot carry a checksum that S3 verifies: a declared MD5 is compared with
+the stored object when the upload is attached, and a declared SHA-256 is
+refused with `{:error, :checksum_unverifiable}`. Build a `FormData` with
+the returned `:fields`, each as a form field, append the file last, and
+`POST` it as `multipart/form-data`: do not set `Content-Type` on the
+request or send the raw file as the body.
+
+Both were run against RustFS, an S3-compatible server, and not against
+AWS. A browser that sends these headers needs the bucket's CORS rules to
+allow them.
+
+The target is valid for 900 seconds by default, or for
+`:upload_expires_in`; a client that prepares the upload when the file is
+chosen and sends it later may need a longer value.
+
+A target can be used again while it is valid, also after the upload has
+been attached. Run against RustFS: a second `PUT` to the same URL
+replaces the object with other bytes of the same size and type when no
+checksum was declared, and only with the same bytes when one was; a
+second `POST` of the form replaces it with other bytes of the same size
+and type, whether an MD5 was declared or not. The lifetime bounds this.
+An application that reads a file after it is attached, to check or
+process it, declares a checksum and uploads by `PUT`, or keeps
+`:upload_expires_in` short.
 
 ## Step 2: Client uploads and attaches
 
 Send the signed URL and the signed blob id to your client. The client uploads directly to storage, then includes the signed blob id in a normal create or update:
 
 ```javascript
-// 1. Upload directly to storage
-const uploadHeaders = new Headers(prepareResponse.headers || {});
-uploadHeaders.set("Content-Type", file.type);
-
+// 1. Upload directly to storage, with the target's headers as they are
+//    (a PUT target; a POST form is sent as FormData, as above)
 await fetch(prepareResponse.url, {
-  method: prepareResponse.method || "PUT",
+  method: "PUT",
   body: file,
-  headers: uploadHeaders
+  headers: prepareResponse.headers
 });
 
 // 2. Create the record with the blob attached

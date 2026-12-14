@@ -2644,7 +2644,9 @@ What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
   accept an MD5, which is compared at the attach with the MD5 the service
   reports; on Azure that is the blob's `Content-MD5` property, which a
   client that does not send the file in one `Put Blob` can set itself.
-  A SHA-256 is refused, as it was before.
+  S3 by `PUT` also accepts a SHA-256 (see "S3 upload targets hold the
+  client to what was declared"), which was refused before; the others
+  refuse it.
 - `:upload_expires_in` is new: the seconds the target accepts the upload,
   900 by default, at most the signed blob id's lifetime. A longer one is
   `{:error, {:upload_expires_in_exceeds_expires_in, seconds}}`.
@@ -2673,6 +2675,94 @@ AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
 In a browser the size is `file.size`; in a LiveView external upload,
 `entry.client_size`. See
 [Direct uploads](direct-uploads.md#step-1-prepare-the-upload).
+
+## S3 upload targets hold the client to what was declared
+
+What changed in `AshStorage.Service.S3` (#117):
+
+- A presigned `PUT` URL is signed for the target's `:headers`:
+  `content-type` with the declared type, `content-length` with the
+  declared size, and `content-md5` or `x-amz-checksum-sha256` for a
+  declared checksum. Before, nothing but the host was signed, the target
+  had no headers, and whatever type and size the client sent was stored.
+  A request with another type or size, or bytes that do not match a
+  declared checksum, is now refused by S3.
+- A declared SHA-256 is accepted by a `PUT` target. Before, it was
+  refused.
+- A presigned `POST` form is built from the request: its policy holds
+  the key, the declared type as `Content-Type`, and a
+  `content-length-range` from the declared size to the declared size. It
+  is dated when it is signed. Its fields are `key`, `Content-Type`,
+  `policy`, `x-amz-algorithm`, `x-amz-credential`, `x-amz-date` and
+  `x-amz-signature`. Before, its conditions came from the service's
+  `:content_type` and `:max_size` options, it was dated at its expiry and
+  it carried `x-amz-server-side-encryption: AES256`; RustFS refused that
+  form. A declared SHA-256 is refused by a `POST` form.
+- The service options `:content_type` and `:max_size` are no longer read;
+  `AshStorage.Services.validate!/1` and the blob resource's verifier
+  report them.
+
+This was run against RustFS, an S3-compatible server, and not against
+AWS.
+
+Who this affects: clients that upload to an S3 target, and services
+defined with `:content_type` or `:max_size`.
+
+What to do: send the target's headers as they are given, and no other
+`Content-Type`; allow them in the bucket's CORS
+rules. Remove `:content_type` and `:max_size` from the service's
+options; declare `max_size` and `content_types` on the attachment
+instead.
+
+```javascript
+// before
+const headers = new Headers(upload.headers || {});
+headers.set("Content-Type", file.type);
+await fetch(upload.url, { method: "PUT", body: file, headers });
+
+// after
+await fetch(upload.url, { method: "PUT", body: file, headers: upload.headers });
+```
+
+```elixir
+# before
+service :uploads,
+        {AshStorage.Service.S3,
+         bucket: "uploads",
+         direct_upload_method: :post,
+         content_type: "image/png",
+         max_size: 10_000_000}
+
+# after
+service :uploads, {AshStorage.Service.S3, bucket: "uploads", direct_upload_method: :post}
+
+has_one_attached :cover_image, max_size: {10, :megabyte}, content_types: ["image/png"]
+```
+
+See [Direct uploads](direct-uploads.md#what-an-s3-target-holds-the-client-to).
+
+## An upload target is valid for 15 minutes
+
+What changed: the target of a direct upload accepts the upload for 900
+seconds, or for the `:upload_expires_in` option of
+`AshStorage.Operations.prepare_direct_upload/3`, on every bundled
+service. Before, an S3 `PUT` URL was valid for a day and an S3 `POST`
+form for an hour. `:upload_expires_in` may not be longer than the signed
+blob id lives.
+
+Who this affects: clients that prepare an upload when the file is chosen
+and send it later, or that retry an upload over a long time.
+
+What to do: prepare the upload just before it is sent, or pass a longer
+`:upload_expires_in`.
+
+```elixir
+AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+  filename: filename,
+  byte_size: byte_size,
+  upload_expires_in: 3_600
+)
+```
 
 ## Custom services
 
@@ -3232,9 +3322,8 @@ what the client declared to `AshStorage.Operations.prepare_direct_upload/3`
 `:checksum_algorithm` names the algorithm of the declared checksum when
 the upload will be verified against it, `nil` when it will not be. Any
 other result fails `prepare_direct_upload/3` with
-`{:error, %ArgumentError{}}`, and no blob row is written. S3 and Azure now report `:expires_at`: a day after
-signing for an S3 `PUT`, an hour for an S3 `POST` form, and the expiry of
-the SAS for Azure.
+`{:error, %ArgumentError{}}`, and no blob row is written. S3 and Azure now
+report `:expires_at` (see "An upload target is valid for 15 minutes").
 
 Who this affects: custom services that grant `:direct_upload`, and code
 that calls `direct_upload/2` of a bundled service.
