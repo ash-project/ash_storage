@@ -200,7 +200,11 @@ defmodule AshStorage.Pipeline do
   # attachment it comes to, which can be stricter than the ones it was
   # stored under
   defp check_rules(%{state: :stored} = blob, target),
-    do: AshStorage.Pipeline.Rules.check(target.attachment, %{byte_size: blob.byte_size})
+    do:
+      AshStorage.Pipeline.Rules.check(target.attachment, %{
+        byte_size: blob.byte_size,
+        content_type: blob.content_type
+      })
 
   defp check_rules(_blob, _target), do: :ok
 

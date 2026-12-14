@@ -11,8 +11,11 @@ defmodule AshStorage.Pipeline.Rules do
 
   @units [byte: 1, kilobyte: 1_000, megabyte: 1_000_000, gigabyte: 1_000_000_000]
 
+  # A media type, `type/subtype`, of the characters RFC 6838 allows in a name
+  @media_type ~r{\A[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*\z}
+
   @typedoc "A rule a file breaks, with what the error reports."
-  @type broken :: {:upload_rule, :max_size, keyword()}
+  @type broken :: {:upload_rule, :max_size | :content_types, keyword()}
 
   @doc """
   A size limit as the attachment's `max_size` and the `:default_max_size`
@@ -62,12 +65,95 @@ defmodule AshStorage.Pipeline.Rules do
   end
 
   @doc """
-  Checks what is known of a file against the attachment's rules. `facts`
-  holds the `:byte_size`, when it is known.
+  A content type as it is compared: trimmed, lower-cased, and without its
+  parameters, so that `"Text/Plain; charset=utf-8"` is `"text/plain"`.
+  """
+  @spec normalize_type(String.t()) :: String.t()
+  def normalize_type(content_type) do
+    content_type
+    |> String.split(";", parts: 2)
+    |> hd()
+    |> String.trim()
+    |> String.downcase()
+  end
+
+  @doc """
+  The attachment's `content_types` as declared: a list of media types, each
+  `type/subtype`. Returns them normalized, or an error that names the first
+  one that is not a media type.
+  """
+  @spec content_types(term()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def content_types([]),
+    do:
+      {:error,
+       "content_types must list at least one media type, got: []; " <>
+         "leave the option out to take any type"}
+
+  def content_types(types) when is_list(types) do
+    Enum.reduce_while(types, {:ok, []}, fn type, {:ok, acc} ->
+      case content_type(type) do
+        {:ok, type} -> {:cont, {:ok, acc ++ [type]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  def content_types(other),
+    do: {:error, "content_types must be a list of media types, got: #{inspect(other)}"}
+
+  defp content_type(type) when is_binary(type) do
+    normalized = normalize_type(type)
+
+    cond do
+      String.contains?(normalized, "*") ->
+        {:error,
+         "content_types does not support wildcards, got: #{inspect(type)}; " <>
+           "list each type, such as \"image/png\""}
+
+      Regex.match?(@media_type, normalized) and normalized == String.downcase(String.trim(type)) ->
+        {:ok, normalized}
+
+      true ->
+        {:error,
+         "content_types must hold media types written type/subtype, without parameters, " <>
+           "got: #{inspect(type)}"}
+    end
+  end
+
+  defp content_type(other),
+    do: {:error, "content_types must hold strings, got: #{inspect(other)}"}
+
+  @doc """
+  Checks what is known of a file against the attachment's rules, the size
+  first. `facts` holds the `:byte_size` and the `:content_type`, each when
+  it is known; a `:content_type` of `nil` is `application/octet-stream`.
   """
   @spec check(AttachmentDefinition.t(), map()) :: :ok | {:error, broken()}
   def check(%AttachmentDefinition{} = attachment, facts) do
-    check_size(max_size(attachment), Map.get(facts, :byte_size))
+    with :ok <- check_size(max_size(attachment), Map.get(facts, :byte_size)) do
+      check_type(attachment.content_types, facts)
+    end
+  end
+
+  # A type not yet known is not checked; a known file without one, such
+  # as a row written without it, is `application/octet-stream`
+  defp check_type(nil, _facts), do: :ok
+
+  defp check_type(allowed, facts) do
+    case Map.fetch(facts, :content_type) do
+      :error -> :ok
+      {:ok, nil} -> compare_type(allowed, "application/octet-stream")
+      {:ok, content_type} -> compare_type(allowed, content_type)
+    end
+  end
+
+  defp compare_type(allowed, content_type) do
+    if normalize_type(content_type) in allowed,
+      do: :ok,
+      else:
+        {:error,
+         {:upload_rule, :content_types,
+          [allowed: Enum.join(allowed, ", "), content_type: content_type]}}
   end
 
   defp check_size(:infinity, _byte_size), do: :ok
@@ -84,6 +170,14 @@ defmodule AshStorage.Pipeline.Rules do
       field: field,
       message: "must be at most %{max} bytes",
       vars: [rule: :max_size] ++ vars
+    )
+  end
+
+  def error({:upload_rule, :content_types, vars}, field) do
+    Ash.Error.Changes.InvalidArgument.exception(
+      field: field,
+      message: "must be one of the content types %{allowed}",
+      vars: [rule: :content_types] ++ vars
     )
   end
 end

@@ -1,7 +1,8 @@
 defmodule AshStorage.UploadRulesTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [plug_upload: 2, signed_id: 3, tmp_path: 1]
+  import AshStorage.Test.Helpers,
+    only: [plug_upload: 2, plug_upload: 3, signed_id: 3, tmp_path: 1]
 
   alias AshStorage.Operations
 
@@ -32,6 +33,8 @@ defmodule AshStorage.UploadRulesTest do
       has_one_attached :kilo, max_size: {2, :kilobyte}
       has_many_attached :unlimited, max_size: :infinity
       has_one_attached :plain
+      has_one_attached :images, content_types: ["image/png", "IMAGE/JPEG"]
+      has_one_attached :both, max_size: 3, content_types: ["image/png"]
     end
 
     attributes do
@@ -44,6 +47,17 @@ defmodule AshStorage.UploadRulesTest do
       create :create_with_small do
         argument :small, :file, allow_nil?: true
         change attach_file(:small)
+      end
+
+      create :create_with_images do
+        argument :images, :file, allow_nil?: true
+        change attach_file(:images)
+      end
+
+      update :attach_images_blob do
+        require_atomic? false
+        argument :images_blob_id, :string, allow_nil?: true
+        change attach_blob(:images, argument: :images_blob_id)
       end
 
       update :attach_small_blob do
@@ -259,6 +273,187 @@ defmodule AshStorage.UploadRulesTest do
         )
 
       refute inspect(error) =~ "secret"
+    end
+  end
+
+  defp compile_attachment(options) do
+    module = Module.concat(__MODULE__, "Bad#{System.unique_integer([:positive])}")
+
+    assert_raise Spark.Error.DslError, fn ->
+      Code.compile_string("""
+      defmodule #{inspect(module)} do
+        use Ash.Resource,
+          domain: AshStorage.Test.OpenDomain,
+          data_layer: Ash.DataLayer.Ets,
+          extensions: [AshStorage]
+
+        storage do
+          service :test
+          blob_resource AshStorage.Test.Blob
+          attachment_resource AshStorage.UploadRulesTest.Storage.Attachment
+          has_one_attached :file, #{options}
+        end
+
+        attributes do
+          uuid_primary_key :id
+        end
+      end
+      """)
+    end
+  end
+
+  describe "content_types" do
+    test "is kept as lower-case media types" do
+      assert attachment(:images).content_types == ["image/png", "image/jpeg"]
+      assert attachment(:plain).content_types == nil
+    end
+
+    test "a wildcard is refused when the resource compiles, saying it is not supported" do
+      for type <- ["image/*", "*/*"] do
+        error = compile_attachment(~s(content_types: ["#{type}"]))
+        assert Exception.message(error) =~ "content_types does not support wildcards"
+      end
+    end
+
+    test "an empty list is refused when the resource compiles, saying what to write" do
+      error = compile_attachment("content_types: []")
+      assert Exception.message(error) =~ "content_types must list at least one media type"
+      assert Exception.message(error) =~ "leave the option out to take any type"
+    end
+
+    test "anything but a list of type/subtype is refused when the resource compiles" do
+      for value <- [~s(["png"]), ~s(["text/plain; charset=utf-8"]), ~s("image/png"), "[:png]"] do
+        error = compile_attachment("content_types: #{value}")
+        assert Exception.message(error) =~ "content_types must"
+      end
+    end
+
+    test "a type is compared without case, spaces and parameters" do
+      for type <- ["image/png", "Image/PNG", " image/jpeg ", "image/png; foo=bar"] do
+        assert {:ok, _} =
+                 Operations.attach(host!(), :images, "x", filename: "a", content_type: type)
+      end
+    end
+
+    test "another type is refused, on each path, writing nothing" do
+      before = store_count()
+
+      error =
+        invalid_argument!(
+          Operations.attach(host!(), :images, "x", filename: "a", content_type: "text/html")
+        )
+
+      assert error.field == :io
+      assert error.message == "must be one of the content types %{allowed}"
+
+      assert error.vars == [
+               rule: :content_types,
+               allowed: "image/png, image/jpeg",
+               content_type: "text/html"
+             ]
+
+      assert store_count() == before
+
+      # a Plug.Upload declares its type, text/plain here
+      file = plug_upload("<p>", "page.html")
+
+      error =
+        Host
+        |> Ash.Changeset.for_create(:create_with_images, %{images: file})
+        |> Ash.create()
+        |> invalid_argument!()
+
+      assert error.field == :images
+      assert error.vars[:content_type] == "text/plain"
+      assert store_count() == before
+    end
+
+    test "a stored blob of another type is refused when attached by its signed id" do
+      {:ok, %{blob: blob}} =
+        Operations.attach(host!(), :plain, "x", filename: "a", content_type: "text/plain")
+
+      error =
+        host!()
+        |> Ash.Changeset.for_update(:attach_images_blob, %{
+          images_blob_id: signed_id(blob, Host, :images)
+        })
+        |> Ash.update()
+        |> invalid_argument!()
+
+      assert error.field == :images_blob_id
+      assert error.vars[:rule] == :content_types
+    end
+
+    test "a stored blob without a type is application/octet-stream to the rule" do
+      {:ok, %{blob: blob}} =
+        Operations.attach(host!(), :plain, "x", filename: "a", content_type: "image/png")
+
+      blob = Ash.Seed.update!(blob, %{content_type: nil})
+      assert blob.content_type == nil
+
+      error =
+        host!()
+        |> Ash.Changeset.for_update(:attach_images_blob, %{
+          images_blob_id: signed_id(blob, Host, :images)
+        })
+        |> Ash.update()
+        |> invalid_argument!()
+
+      assert error.vars[:rule] == :content_types
+      assert error.vars[:content_type] == "application/octet-stream"
+    end
+
+    test "attach/4 reads no type from a Plug.Upload; the guide's example passes it" do
+      upload = plug_upload("png", "a.png", "image/png")
+
+      # without :content_type the file is application/octet-stream
+      error = invalid_argument!(Operations.attach(host!(), :images, upload, filename: "a.png"))
+      assert error.vars[:content_type] == "application/octet-stream"
+
+      # as the upload rules guide's example calls it
+      result =
+        Operations.attach(host!(), :images, upload,
+          filename: upload.filename,
+          content_type: upload.content_type
+        )
+
+      assert {:ok, %{blob: %{content_type: "image/png"}}} = result
+
+      html = plug_upload("<p>", "a.html", "text/html")
+
+      assert {:error,
+              %Ash.Error.Invalid{errors: [%Ash.Error.Changes.InvalidArgument{vars: vars}]}} =
+               Operations.attach(host!(), :images, html,
+                 filename: html.filename,
+                 content_type: html.content_type
+               )
+
+      assert vars[:rule] == :content_types
+    end
+
+    test "a file argument takes the type of its Plug.Upload" do
+      file = plug_upload("png", "a.png", "image/png")
+
+      assert {:ok, _} =
+               Host
+               |> Ash.Changeset.for_create(:create_with_images, %{images: file})
+               |> Ash.create()
+    end
+
+    test "an attachment without content_types takes any type" do
+      for type <- ["text/html", "application/x-anything", "nonsense"] do
+        assert {:ok, _} =
+                 Operations.attach(host!(), :plain, "x", filename: "a", content_type: type)
+      end
+    end
+
+    test "with both rules broken the size is reported" do
+      error =
+        invalid_argument!(
+          Operations.attach(host!(), :both, "four", filename: "a", content_type: "text/html")
+        )
+
+      assert error.vars[:rule] == :max_size
     end
   end
 end

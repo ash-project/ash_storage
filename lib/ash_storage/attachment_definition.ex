@@ -8,6 +8,7 @@ defmodule AshStorage.AttachmentDefinition do
     :path,
     :sort,
     :max_size,
+    :content_types,
     :__spark_metadata__,
     analyzers: [],
     variants: []
@@ -42,7 +43,13 @@ defmodule AshStorage.AttachmentDefinition do
     max_size: [
       type: {:custom, __MODULE__, :validate_max_size, []},
       doc:
-        "The largest file the attachment takes: a positive integer of bytes, `{amount, unit}` with the unit `:byte`, `:kilobyte`, `:megabyte` or `:gigabyte` (steps of 1,000), or `:infinity` for no limit. Without it the limit is `config :ash_storage, default_max_size:`, read each time a file is checked, which is `{50, :megabyte}` unless configured. A larger file is refused with an `Ash.Error.Changes.InvalidArgument` before it reaches the service.",
+        "The largest file the attachment takes: a positive integer of bytes, `{amount, unit}` with the unit `:byte`, `:kilobyte`, `:megabyte` or `:gigabyte` (steps of 1,000), or `:infinity` for no limit. Without it the limit is `config :ash_storage, default_max_size:`, read each time a file is checked, which is `{50, :megabyte}` unless configured. A larger file is refused with an `Ash.Error.Changes.InvalidArgument` before it reaches the service. See the upload rules guide.",
+      required: false
+    ],
+    content_types: [
+      type: {:custom, __MODULE__, :validate_content_types, []},
+      doc:
+        "The content types the attachment takes, a list of media types such as `[\"image/png\", \"image/jpeg\"]`. A file's type is compared after trimming, lower-casing and dropping its parameters, so `\"text/plain; charset=utf-8\"` is `\"text/plain\"`. The type is the one the caller declares; the bytes are not inspected. Wildcards such as `\"image/*\"` are not supported. Without it the attachment takes any type; an empty list does not compile. A file of another type is refused with an `Ash.Error.Changes.InvalidArgument` before it reaches the service. See the upload rules guide.",
       required: false
     ]
   ]
@@ -58,6 +65,9 @@ defmodule AshStorage.AttachmentDefinition do
          "max_size must be #{AshStorage.Pipeline.Rules.size_forms()}, got: #{inspect(value)}"}
     end
   end
+
+  @doc false
+  def validate_content_types(value), do: AshStorage.Pipeline.Rules.content_types(value)
 
   @doc false
   def normalize_analyzers(analyzer_defs) do

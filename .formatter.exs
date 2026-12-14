@@ -9,6 +9,7 @@ spark_locals_without_parens = [
   belongs_to_resource: 2,
   belongs_to_resource: 3,
   blob_resource: 1,
+  content_types: 1,
   definition: 1,
   dependent: 1,
   generate: 1,

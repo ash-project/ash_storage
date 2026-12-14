@@ -215,7 +215,11 @@ defmodule AshStorage.Pipeline.Hooks do
   defp prepare_input({:upload, io, source_opts}, target, scope, changeset) do
     with :ok <- Rules.check(target.attachment, %{byte_size: Source.size_on_disk(io)}),
          source = Source.new(io, source_opts),
-         :ok <- Rules.check(target.attachment, %{byte_size: source.byte_size}),
+         :ok <-
+           Rules.check(target.attachment, %{
+             byte_size: source.byte_size,
+             content_type: source.content_type
+           }),
          {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
       with {:ok, blob} <- Pipeline.analyze(blob, source, target, scope),
            :ok <- Pipeline.generate_eager(blob, target, scope) do
