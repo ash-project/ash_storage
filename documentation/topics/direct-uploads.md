@@ -196,7 +196,7 @@ the bundled services:
   uploads in blocks, or as a page or append blob, sets itself: the
   comparison holds a client that sends the file in one `Put Blob`, not
   one that does not;
-- a declared SHA-256 is refused.
+- a declared SHA-256 is refused, except by the Test service.
 
 No blob record is written until the service has returned a target. A
 refusal, by an option, a rule, the key or the service, leaves none, and a
@@ -259,6 +259,36 @@ This happens before the action's transaction, as the upload of a file argument
 does. When the action fails after it, the blob keeps what was confirmed,
 analyzed and generated and stays unattached: the client can send the same
 signed blob id again while it is valid.
+
+## In tests
+
+With `AshStorage.Service.Test`, nothing receives the upload. A test sends
+the file with `AshStorage.Service.Test.put_direct/2`, as the client would,
+and attaches the signed blob id:
+
+```elixir
+{:ok, upload} =
+  AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+    filename: "photo.jpg",
+    content_type: "image/jpeg",
+    byte_size: byte_size(bytes)
+  )
+
+:ok = AshStorage.Service.Test.put_direct(upload, bytes)
+
+post
+|> Ash.Changeset.for_update(:update, %{cover_image_signed_id: upload.signed_blob_id})
+|> Ash.update!()
+```
+
+`put_direct/2` sends the target's headers as they are, and stores the file
+only if it is what was declared: it returns `{:error, :byte_size}`,
+`{:error, :content_type}` or `{:error, :checksum}` for a file that is not,
+`{:error, :expired}` after the target's `:expires_at`, and `{:error, :used}`
+for a second file to the same target. That last is stricter than S3 and
+Azure, whose targets take another upload while they are valid. To test what a client that sends
+another type gets, change the `"content-type"` header in the target's
+headers before the call.
 
 ## Signed blob ids
 

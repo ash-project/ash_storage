@@ -1,7 +1,7 @@
 defmodule AshStorage.BuiltinsTest do
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [tmp_path: 1, source: 1]
+  import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
   import ExUnit.CaptureIO
 
@@ -151,13 +151,11 @@ defmodule AshStorage.BuiltinsTest do
       {:ok, %{signed_blob_id: signed_id} = upload} =
         AshStorage.Operations.prepare_direct_upload(BuiltinPost, :cover,
           filename: "c.txt",
-          byte_size: 5
+          byte_size: 1
         )
 
       blob = AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)
-
-      {:ok, _} =
-        AshStorage.Service.Test.upload(blob.key, source("c"), AshStorage.Service.Context.new([]))
+      :ok = AshStorage.Service.Test.put_direct(upload, "c")
 
       assert %BuiltinPost{} = post = BuiltinPost.attach_blob!(signed_id)
       assert post.__metadata__[:cover_blob].id == blob.id

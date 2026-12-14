@@ -600,14 +600,14 @@ defmodule AshStorage.ChecksumTest do
         {:ok, upload} =
           Operations.prepare_direct_upload(Post, :cover_image,
             filename: "h.txt",
-            byte_size: 5,
+            byte_size: byte_size(@data),
             checksum: unquote(declared)
           )
 
         blob = prepared_blob!(upload, Blob)
 
         assert blob.checksum == "md5:" <> @md5
-        {:ok, _} = Store.upload(blob.key, source(@data), Context.new([]))
+        :ok = Store.put_direct(upload, @data)
 
         assert {:ok, _} =
                  Ash.create!(Post, %{title: "p"})
@@ -618,16 +618,27 @@ defmodule AshStorage.ChecksumTest do
       end
     end
 
-    test "that is a SHA-256 is refused before the upload" do
-      count = length(Ash.read!(Blob, action: :read_blobs))
+    test "that is a SHA-256 is accepted where the target verifies one, and confirmed" do
+      {:ok, upload} =
+        Operations.prepare_direct_upload(Post, :cover_image,
+          filename: "h.txt",
+          byte_size: byte_size(@data),
+          checksum: "sha256:" <> @sha256
+        )
 
-      assert Operations.prepare_direct_upload(Post, :cover_image,
-               filename: "h.txt",
-               byte_size: 5,
-               checksum: "sha256:" <> @sha256
-             ) == {:error, :checksum_unverifiable}
+      assert upload.headers["x-checksum-sha256"] == @sha256
+      blob = prepared_blob!(upload, Blob)
+      assert blob.checksum == "sha256:" <> @sha256
+      :ok = Store.put_direct(upload, @data)
 
-      assert length(Ash.read!(Blob, action: :read_blobs)) == count
+      assert {:ok, _} =
+               Ash.create!(Post, %{title: "p"})
+               |> Ash.Changeset.for_update(:attach_blob, %{
+                 cover_image_blob_id: signed_id(blob, Post, :cover_image)
+               })
+               |> Ash.update()
+
+      assert Ash.get!(Blob, blob.id, action: :read_blobs).checksum == "sha256:" <> @sha256
     end
 
     test "that is a SHA-256 on a pending row cannot be confirmed against the service" do

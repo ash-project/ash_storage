@@ -27,7 +27,8 @@ defmodule AshStorage.Service.Test do
   ## Capabilities
 
   `:direct_upload`: `direct_upload/3` returns a URL under `:base_url`, which
-  nothing receives; a test puts the bytes in with `upload/3`.
+  nothing receives, and records what the request declared; a test sends the
+  bytes to the target with `put_direct/2`, which holds them to it.
   `:logical_checksum`, `:range` and `:serve_by_key`. `:url` and
   `:url_disposition`: `url/3`
   returns `<base_url>/<key>`, and with a disposition in the URL options
@@ -38,6 +39,12 @@ defmodule AshStorage.Service.Test do
   use AshStorage.Service
 
   @default_table __MODULE__
+
+  # The direct uploads prepared, by the URL of their target, for every
+  # table: `{url, table, key, request, expires_at, :open | :used}`, and
+  # `{{:sha256, table, key}, true}` for a file `put_direct/2` stored
+  # against a declared SHA-256
+  @direct_uploads Module.concat(__MODULE__, DirectUploads)
 
   @doc """
   Start the test service. Creates the ETS table if it doesn't exist.
@@ -62,6 +69,11 @@ defmodule AshStorage.Service.Test do
 
     if :ets.whereis(table) != :undefined do
       :ets.delete_all_objects(table)
+    end
+
+    if :ets.whereis(@direct_uploads) != :undefined do
+      :ets.match_delete(@direct_uploads, {:_, table, :_, :_, :_, :_})
+      :ets.match_delete(@direct_uploads, {{:sha256, table, :_}, :_})
     end
 
     :ok
@@ -92,6 +104,7 @@ defmodule AshStorage.Service.Test do
     case sha256(data) do
       ^expected ->
         :ok = do_upload(key, data, ctx.service_opts)
+        forget_sha256(key, ctx.service_opts)
         {:ok, %{}}
 
       actual ->
@@ -134,6 +147,7 @@ defmodule AshStorage.Service.Test do
 
   @impl true
   def delete(key, %AshStorage.Service.Context{} = ctx) do
+    forget_sha256(key, ctx.service_opts)
     do_delete(key, ctx.service_opts)
   end
 
@@ -145,8 +159,9 @@ defmodule AshStorage.Service.Test do
   end
 
   # Reports the MD5, as S3 does for an object a client uploaded: a direct
-  # upload is confirmed against a declared MD5
-  # sobelow_skip ["Crypto.WeakHash"]
+  # upload is confirmed against a declared MD5. A file `put_direct/2`
+  # stored against a declared SHA-256 reports its SHA-256, so that the
+  # confirmation compares in the algorithm that was declared
   @impl true
   def head(key, %AshStorage.Service.Context{} = ctx) do
     case named(do_download(key, ctx.service_opts), ctx) do
@@ -154,7 +169,7 @@ defmodule AshStorage.Service.Test do
         {:ok,
          %{
            byte_size: byte_size(data),
-           checksum: {:md5, Base.encode64(:erlang.md5(data))},
+           checksum: reported_checksum(key, data, ctx.service_opts),
            content_type: nil
          }}
 
@@ -190,7 +205,10 @@ defmodule AshStorage.Service.Test do
     "?" <> URI.encode_query(query)
   end
 
-  # A declared MD5 is compared at confirmation with the MD5 `head/2` reports
+  # The target names what the request declared, as headers a client sends,
+  # and `put_direct/2` holds the body to it. A declared checksum is
+  # compared by `put_direct/2`, and again at confirmation with the one
+  # `head/2` reports.
   @impl true
   def direct_upload(
         key,
@@ -198,18 +216,141 @@ defmodule AshStorage.Service.Test do
         %AshStorage.DirectUpload.Request{} = request
       ) do
     base_url = Keyword.get(ctx.service_opts, :base_url, "http://test.local/storage")
+    url = "#{base_url}/direct/#{key}"
+    expires_at = if request.expires_in, do: DateTime.add(DateTime.utc_now(), request.expires_in)
+
+    ensure_direct_uploads!()
+
+    :ets.insert(
+      @direct_uploads,
+      {url, table(ctx.service_opts), key, request, expires_at, :open}
+    )
 
     {:ok,
      %AshStorage.DirectUpload.Target{
-       url: "#{base_url}/direct/#{key}",
+       url: url,
        method: :put,
-       headers: %{
-         "content-type" =>
-           Keyword.get(ctx.service_opts, :content_type, "application/octet-stream")
-       },
-       checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+       headers: direct_headers(request),
+       expires_at: expires_at,
+       checksum_algorithm: checksum_algorithm(request.checksum)
      }}
   end
+
+  @doc """
+  Sends `body` to the target of a direct upload, as a client does, and
+  stores it if it is what was prepared.
+
+  `target` is the `AshStorage.DirectUpload` that
+  `AshStorage.Operations.prepare_direct_upload/3` returned, or the
+  `AshStorage.DirectUpload.Target` of `direct_upload/3`. Its headers are
+  sent as they are; change them to send what a client would. The body is
+  refused, and nothing is stored, when:
+
+  - `:used` — a body was stored for this target already. This is stricter
+    than S3 and Azure, whose targets take another upload while they are
+    valid;
+  - `:expired` — the target's `:expires_at` has passed;
+  - `:byte_size` — its size is not the declared size;
+  - `:content_type` — the `content-type` header is not the declared type;
+  - `:checksum` — it does not match the declared checksum.
+
+  Raises `ArgumentError` for a target that `direct_upload/3` did not return.
+  """
+  @spec put_direct(
+          AshStorage.DirectUpload.t() | AshStorage.DirectUpload.Target.t(),
+          iodata()
+        ) :: :ok | {:error, :used | :expired | :byte_size | :content_type | :checksum}
+  def put_direct(%{url: url, headers: headers}, body) do
+    body = IO.iodata_to_binary(body)
+    ensure_direct_uploads!()
+
+    case :ets.lookup(@direct_uploads, url) do
+      [{^url, table, key, request, expires_at, state}] ->
+        with :ok <- unused(state),
+             :ok <- in_time(expires_at),
+             :ok <- declared_size(body, request.byte_size),
+             :ok <- declared_type(headers, request.content_type),
+             :ok <- declared_checksum(body, request.checksum) do
+          :ok = do_upload(key, body, name: table)
+          remember_checksum(table, key, request.checksum)
+          :ets.update_element(@direct_uploads, url, {6, :used})
+          :ok
+        end
+
+      [] ->
+        raise ArgumentError,
+              "no direct upload of #{inspect(__MODULE__)} was prepared for #{inspect(url)}"
+    end
+  end
+
+  defp direct_headers(request) do
+    %{"content-type" => request.content_type || "application/octet-stream"}
+    |> put_header("content-length", request.byte_size && Integer.to_string(request.byte_size))
+    |> put_header("content-md5", match?({:md5, _}, request.checksum) && elem(request.checksum, 1))
+    |> put_header(
+      "x-checksum-sha256",
+      match?({:sha256, _}, request.checksum) && elem(request.checksum, 1)
+    )
+  end
+
+  defp put_header(headers, _name, value) when value in [nil, false], do: headers
+  defp put_header(headers, name, value), do: Map.put(headers, name, value)
+
+  defp checksum_algorithm({algorithm, _}) when algorithm in [:md5, :sha256], do: algorithm
+  defp checksum_algorithm(_checksum), do: nil
+
+  defp unused(:open), do: :ok
+  defp unused(:used), do: {:error, :used}
+
+  defp in_time(nil), do: :ok
+
+  defp in_time(expires_at) do
+    if DateTime.compare(DateTime.utc_now(), expires_at) == :gt,
+      do: {:error, :expired},
+      else: :ok
+  end
+
+  defp declared_size(_body, nil), do: :ok
+  defp declared_size(body, size) when byte_size(body) == size, do: :ok
+  defp declared_size(_body, _size), do: {:error, :byte_size}
+
+  defp declared_type(headers, type) do
+    if Map.get(headers, "content-type") == (type || "application/octet-stream"),
+      do: :ok,
+      else: {:error, :content_type}
+  end
+
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp declared_checksum(body, {:md5, expected}) do
+    if Base.encode64(:erlang.md5(body)) == expected, do: :ok, else: {:error, :checksum}
+  end
+
+  defp declared_checksum(body, {:sha256, expected}) do
+    if sha256(body) == expected, do: :ok, else: {:error, :checksum}
+  end
+
+  defp declared_checksum(_body, nil), do: :ok
+
+  defp remember_checksum(table, key, {:sha256, _}),
+    do: :ets.insert(@direct_uploads, {{:sha256, table, key}, true})
+
+  defp remember_checksum(table, key, _checksum),
+    do: :ets.delete(@direct_uploads, {:sha256, table, key})
+
+  defp forget_sha256(key, opts) do
+    if :ets.whereis(@direct_uploads) != :undefined,
+      do: :ets.delete(@direct_uploads, {:sha256, table(opts), key})
+  end
+
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp reported_checksum(key, data, opts) do
+    if :ets.whereis(@direct_uploads) != :undefined and
+         :ets.member(@direct_uploads, {:sha256, table(opts), key}),
+       do: {:sha256, sha256(data)},
+       else: {:md5, Base.encode64(:erlang.md5(data))}
+  end
+
+  defp table(opts), do: Keyword.get(opts, :name, @default_table)
 
   # -- Internal helpers --
 
@@ -244,6 +385,34 @@ defmodule AshStorage.Service.Test do
     table = Keyword.get(opts, :name, @default_table)
     ensure_started!(table)
     :ets.member(table, key)
+  end
+
+  # The table of direct uploads is shared by every test, so a process that
+  # lives as long as the VM owns it, not the test that made it first
+  defp ensure_direct_uploads! do
+    if :ets.whereis(@direct_uploads) == :undefined do
+      caller = self()
+      ref = make_ref()
+
+      spawn(fn ->
+        owner? =
+          try do
+            :ets.new(@direct_uploads, [:named_table, :public, :set])
+            true
+          rescue
+            ArgumentError -> false
+          end
+
+        send(caller, ref)
+        if owner?, do: Process.sleep(:infinity)
+      end)
+
+      receive do
+        ^ref -> :ok
+      end
+    end
+
+    :ok
   end
 
   defp ensure_started!(table) do

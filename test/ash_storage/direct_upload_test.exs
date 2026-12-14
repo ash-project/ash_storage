@@ -2,7 +2,7 @@ defmodule AshStorage.DirectUploadTest do
   use AshStorage.StorageCase, async: false
 
   import AshStorage.Test.Helpers,
-    only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3, signed_id: 4, source: 1]
+    only: [direct_upload!: 4, prepared_blob!: 2, signed_id: 3, signed_id: 4]
 
   require Ash.Query
 
@@ -187,9 +187,9 @@ defmodule AshStorage.DirectUploadTest do
                signed_blob_id_expires_at: %DateTime{} = id_expires_at,
                url: "http://test.local/storage/direct/" <> _,
                method: :put,
-               headers: %{},
+               headers: %{"content-type" => "application/octet-stream", "content-length" => "5"},
                fields: %{},
-               expires_at: nil
+               expires_at: %DateTime{}
              } = result
 
       refute Map.has_key?(result, :blob)
@@ -267,14 +267,15 @@ defmodule AshStorage.DirectUploadTest do
                "signed_blob_id_expires_at" => id_expires_at,
                "url" => url,
                "method" => "put",
-               "headers" => %{},
+               "headers" => %{"content-type" => "application/octet-stream"},
                "fields" => %{},
-               "expires_at" => nil
+               "expires_at" => expires_at
              } = result |> Jason.encode!() |> Jason.decode!()
 
       assert id == result.signed_blob_id
       assert url == result.url
       assert id_expires_at == DateTime.to_iso8601(result.signed_blob_id_expires_at)
+      assert expires_at == DateTime.to_iso8601(result.expires_at)
     end
 
     test "generates a unique key for each upload" do
@@ -324,12 +325,11 @@ defmodule AshStorage.DirectUploadTest do
       {:ok, %{signed_blob_id: signed_id} = upload} =
         Operations.prepare_direct_upload(AshStorage.Test.Post, :documents,
           filename: "doc.pdf",
-          byte_size: 100
+          byte_size: 3
         )
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
-
-      AshStorage.Service.Test.upload(blob.key, source("pdf"), AshStorage.Service.Context.new([]))
+      :ok = AshStorage.Service.Test.put_direct(upload, "pdf")
 
       for _ <- 1..2 do
         post
@@ -655,7 +655,7 @@ defmodule AshStorage.DirectUploadTest do
   describe "prepare_direct_upload/3 signs the id it returns" do
     test "for the attachment, a day by default, and the id attaches" do
       {:ok, %{signed_blob_id: id} = upload} =
-        Operations.prepare_direct_upload(CountingPost, :plain, filename: "f.txt", byte_size: 5)
+        Operations.prepare_direct_upload(CountingPost, :plain, filename: "f.txt", byte_size: 1)
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
@@ -664,8 +664,7 @@ defmodule AshStorage.DirectUploadTest do
       assert r == inspect(CountingPost)
       assert e - i == 86_400
 
-      {:ok, _} =
-        AshStorage.Service.Test.upload(blob.key, source("x"), AshStorage.Service.Context.new([]))
+      :ok = AshStorage.Service.Test.put_direct(upload, "x")
 
       post = Ash.create!(CountingPost, %{})
 

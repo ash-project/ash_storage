@@ -128,14 +128,116 @@ defmodule AshStorage.Service.TestServiceTest do
       assert headers["content-type"] == "application/octet-stream"
     end
 
-    test "uses provided content_type" do
-      ctx = Context.new(name: @table, content_type: "image/png")
+    test "names the declared type, size and checksum, and expires", %{ctx: ctx} do
+      md5 = Base.encode64(:erlang.md5("hello"))
 
-      assert {:ok, %{headers: headers}} =
-               TestService.direct_upload("my-key", ctx, %AshStorage.DirectUpload.Request{})
+      assert {:ok, target} =
+               TestService.direct_upload(
+                 "named-key",
+                 ctx,
+                 request("hello", checksum: {:md5, md5})
+               )
 
-      assert headers["content-type"] == "image/png"
+      assert target.headers == %{
+               "content-type" => "text/plain",
+               "content-length" => "5",
+               "content-md5" => md5
+             }
+
+      assert target.checksum_algorithm == :md5
+      assert DateTime.diff(target.expires_at, DateTime.utc_now()) in 899..900
+
+      sha256 = Base.encode64(:crypto.hash(:sha256, "hello"))
+
+      assert {:ok, %{headers: %{"x-checksum-sha256" => ^sha256}, checksum_algorithm: :sha256}} =
+               TestService.direct_upload(
+                 "named-key",
+                 ctx,
+                 request("hello", checksum: {:sha256, sha256})
+               )
     end
+  end
+
+  describe "put_direct/2" do
+    setup %{ctx: ctx} do
+      key = "direct-#{System.unique_integer([:positive])}"
+      %{key: key, prepare: &TestService.direct_upload(key, ctx, request("hello", &1))}
+    end
+
+    test "stores the declared body once", %{ctx: ctx, key: key, prepare: prepare} do
+      md5 = Base.encode64(:erlang.md5("hello"))
+      {:ok, target} = prepare.(checksum: {:md5, md5})
+
+      assert TestService.put_direct(target, "hello") == :ok
+      assert {:ok, "hello"} = read(TestService, key, ctx)
+      assert {:ok, %{checksum: {:md5, ^md5}}} = TestService.head(key, ctx)
+
+      assert TestService.put_direct(target, "hello") == {:error, :used}
+    end
+
+    test "refuses another size, type or checksum, and stores nothing",
+         %{ctx: ctx, key: key, prepare: prepare} do
+      {:ok, target} = prepare.([])
+      assert TestService.put_direct(target, "hello!") == {:error, :byte_size}
+      assert TestService.put_direct(target, "") == {:error, :byte_size}
+
+      other_type = %{target | headers: Map.put(target.headers, "content-type", "text/html")}
+      assert TestService.put_direct(other_type, "hello") == {:error, :content_type}
+
+      {:ok, target} = prepare.(checksum: {:md5, Base.encode64(:erlang.md5("hello"))})
+      assert TestService.put_direct(target, "jello") == {:error, :checksum}
+
+      {:ok, target} =
+        prepare.(checksum: {:sha256, Base.encode64(:crypto.hash(:sha256, "hello"))})
+
+      assert TestService.put_direct(target, "jello") == {:error, :checksum}
+
+      refute TestService.exists?(key, name: @table)
+      assert ctx
+
+      # a refused body leaves the target open
+      assert TestService.put_direct(target, "hello") == :ok
+    end
+
+    test "reports the SHA-256 of a file stored against a declared one",
+         %{ctx: ctx, key: key, prepare: prepare} do
+      sha256 = Base.encode64(:crypto.hash(:sha256, "hello"))
+      {:ok, target} = prepare.(checksum: {:sha256, sha256})
+
+      assert TestService.put_direct(target, "hello") == :ok
+      assert {:ok, %{checksum: {:sha256, ^sha256}}} = TestService.head(key, ctx)
+
+      # until the file is replaced through upload/3
+      {:ok, _} = TestService.upload(key, source("hello"), ctx)
+      assert {:ok, %{checksum: {:md5, _}}} = TestService.head(key, ctx)
+    end
+
+    test "refuses a body after the target expires", %{prepare: prepare} do
+      {:ok, target} = prepare.(expires_in: 1)
+      Process.sleep(1_100)
+
+      assert TestService.put_direct(target, "hello") == {:error, :expired}
+    end
+
+    test "raises for a target it did not return" do
+      target = %AshStorage.DirectUpload.Target{url: "http://test.local/elsewhere", method: :put}
+
+      assert_raise ArgumentError, ~r/no direct upload/, fn ->
+        TestService.put_direct(target, "hello")
+      end
+    end
+  end
+
+  defp request(body, opts) do
+    struct!(
+      %AshStorage.DirectUpload.Request{
+        filename: "f.txt",
+        content_type: "text/plain",
+        byte_size: byte_size(body),
+        expires_in: 900
+      },
+      opts
+    )
   end
 
   describe "auto-start" do

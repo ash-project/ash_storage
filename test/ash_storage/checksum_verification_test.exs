@@ -76,9 +76,7 @@ defmodule AshStorage.ChecksumVerificationTest do
         )
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
-
-      {:ok, _} =
-        AshStorage.Service.Test.upload(blob.key, source(data), AshStorage.Service.Context.new([]))
+      :ok = AshStorage.Service.Test.put_direct(upload, data)
 
       post =
         AshStorage.Test.Post
@@ -136,15 +134,14 @@ defmodule AshStorage.ChecksumVerificationTest do
       {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
           filename: "f.txt",
-          byte_size: 5
+          byte_size: byte_size(data)
         )
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
       assert blob.checksum == nil
 
-      {:ok, _} =
-        AshStorage.Service.Test.upload(blob.key, source(data), AshStorage.Service.Context.new([]))
+      :ok = AshStorage.Service.Test.put_direct(upload, data)
 
       post =
         AshStorage.Test.Post
