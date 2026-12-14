@@ -2583,6 +2583,46 @@ holds `%XX`, every object was stored under the decoded prefix: set
 `:prefix` to that form. Under a `:prefix` with `?` or `#`, every file was
 written to one object.
 
+## Attached files have a size limit
+
+What changed: an attachment takes files of at most 50 MB unless it
+declares `max_size` (#119). Before, it took a file of any size. A larger
+file is refused before it reaches the service, and no blob row is
+written. The refusal is an `Ash.Error.Changes.InvalidArgument` on the
+argument the file came in (`:io` for `attach_<name>` and
+`AshStorage.Operations.attach/4`), with the message
+`"must be at most %{max} bytes"` and `vars` that hold `rule: :max_size`,
+the limit `max` and the file's `byte_size`. A file with a path, such as a
+`Plug.Upload`, is refused by its size on disk before it is read. A stored
+blob attached by its signed id is held to the limit of the attachment it
+comes to. A direct upload is not held to the limit yet: its file goes
+from the client to the service, and `prepare_direct_upload/3` does not
+know its size.
+
+Who this affects: applications that attach files larger than 50 MB.
+
+What to do: declare the limit on each attachment that takes larger
+files, or set the default for all of them. A size is a number of bytes,
+`{amount, unit}` with `:byte`, `:kilobyte`, `:megabyte` or `:gigabyte` in
+steps of 1,000, or `:infinity`. The configuration is read each time a
+file is checked, so `config/runtime.exs` can set it.
+
+```elixir
+# before
+has_one_attached :recording
+
+# after
+has_one_attached :recording, max_size: {2, :gigabyte}
+```
+
+```elixir
+# or, for every attachment without max_size
+config :ash_storage, default_max_size: {200, :megabyte}
+```
+
+`AshStorage.Info.max_size/1` gives an attachment's limit in bytes, for a
+form that checks the size before it sends the file.
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This

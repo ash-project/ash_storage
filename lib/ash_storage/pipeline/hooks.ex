@@ -10,7 +10,7 @@ defmodule AshStorage.Pipeline.Hooks do
   # the changeset from before the transaction.
 
   alias AshStorage.Pipeline
-  alias AshStorage.Pipeline.{Lock, Purge, Scope, Source, Triggers}
+  alias AshStorage.Pipeline.{Lock, Purge, Rules, Scope, Source, Triggers}
 
   @state :__ash_storage__
   @marked :__ash_storage_marked__
@@ -201,15 +201,22 @@ defmodule AshStorage.Pipeline.Hooks do
   defp input_error(:expired_signed_blob_id, {_attachment, argument}),
     do: invalid_argument(argument, "is an expired signed blob id")
 
+  defp input_error({:upload_rule, _rule, _vars} = broken, {_attachment, argument}),
+    do: Rules.error(broken, argument)
+
   defp input_error(reason, _key), do: reason
 
   defp invalid_argument(argument, message),
     do: Ash.Error.Changes.InvalidArgument.exception(field: argument, message: message)
 
+  # A file with a path is held to the rules by its size on disk before it is
+  # read, so that a file over the limit is never read; every file is held to
+  # them again once it is read
   defp prepare_input({:upload, io, source_opts}, target, scope, changeset) do
-    source = Source.new(io, source_opts)
-
-    with {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
+    with :ok <- Rules.check(target.attachment, %{byte_size: Source.size_on_disk(io)}),
+         source = Source.new(io, source_opts),
+         :ok <- Rules.check(target.attachment, %{byte_size: source.byte_size}),
+         {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
       with {:ok, blob} <- Pipeline.analyze(blob, source, target, scope),
            :ok <- Pipeline.generate_eager(blob, target, scope) do
         {:ok, blob, :stored}

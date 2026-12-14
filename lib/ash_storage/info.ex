@@ -28,6 +28,19 @@ defmodule AshStorage.Info do
   end
 
   @doc """
+  The size limit of an attachment, in bytes, or `:infinity`: its `max_size`,
+  else `config :ash_storage, default_max_size:`, else 50 MB. For a form
+  that wants the number, such as a LiveView's `allow_upload/3`.
+
+      {:ok, attachment} = AshStorage.Info.attachment(MyApp.Post, :cover_image)
+      AshStorage.Info.max_size(attachment)
+      #=> 50_000_000
+  """
+  @spec max_size(AshStorage.AttachmentDefinition.t()) :: pos_integer() | :infinity
+  def max_size(%AshStorage.AttachmentDefinition{} = attachment),
+    do: AshStorage.Pipeline.Rules.max_size(attachment)
+
+  @doc """
   The value that identifies a resource in the `record_type` attribute of a
   polymorphic attachment resource: the record type its `host` entry lists,
   for example `"post"` for `host "post", MyApp.Post`.

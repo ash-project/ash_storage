@@ -19,6 +19,7 @@ spark_locals_without_parens = [
   has_one_attached: 2,
   host: 2,
   host: 3,
+  max_size: 1,
   module: 1,
   path: 1,
   service: 1,
