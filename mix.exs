@@ -75,6 +75,7 @@ defmodule AshStorage.MixProject do
         "documentation/topics/analyzers.md",
         "documentation/topics/variants.md",
         "documentation/topics/file-arguments.md",
+        "documentation/topics/upload-rules.md",
         "documentation/topics/services.md",
         "documentation/topics/direct-uploads.md",
         "documentation/topics/storage-keys.md",

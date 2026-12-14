@@ -166,7 +166,8 @@ defmodule AshStorage.Pipeline do
   The id must have been signed for the target's attachment, in the scope's
   tenant and, when it binds one, for the scope's actor, else the result is
   `{:error, :invalid_signed_blob_id}`, or `{:error, :expired_signed_blob_id}`
-  for an id that is valid but expired. Nothing is read before the id is
+  for an id that is valid but expired. A `:stored` blob is held to the
+  attachment's rules (`AshStorage.Pipeline.Rules`). Nothing is read before the id is
   verified. The blob must be readable with `scope`, and must be neither a
   variant nor `:purging`, else the result is `:invalid_signed_blob_id` too.
   When `record` already links this blob under the target's attachment it is
@@ -185,13 +186,27 @@ defmodule AshStorage.Pipeline do
           {:ok, blob, :linked}
 
         {:ok, false} ->
-          with {:ok, blob} <- confirm(blob, target, scope), do: {:ok, blob, :adopted}
+          with :ok <- check_rules(blob, target),
+               {:ok, blob} <- confirm(blob, target, scope),
+               do: {:ok, blob, :adopted}
 
         {:error, _} = error ->
           error
       end
     end
   end
+
+  # A stored blob attached by its signed id is held to the rules of the
+  # attachment it comes to, which can be stricter than the ones it was
+  # stored under
+  defp check_rules(%{state: :stored} = blob, target),
+    do:
+      AshStorage.Pipeline.Rules.check(target.attachment, %{
+        byte_size: blob.byte_size,
+        content_type: blob.content_type
+      })
+
+  defp check_rules(_blob, _target), do: :ok
 
   defp verify_signed_id(signed_id, target, scope) do
     case SignedId.verify(signed_id, target, scope) do

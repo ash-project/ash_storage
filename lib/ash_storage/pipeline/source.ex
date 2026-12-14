@@ -62,6 +62,21 @@ defmodule AshStorage.Pipeline.Source do
   end
 
   @doc """
+  The size of the file behind `io` when it has a path, read from the file
+  system without opening it; `nil` for any other input or a path that
+  cannot be read.
+  """
+  @spec size_on_disk(term()) :: non_neg_integer() | nil
+  def size_on_disk(io) do
+    with path when is_binary(path) <- path(io),
+         {:ok, %File.Stat{size: size}} <- File.stat(path) do
+      size
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   The `AshStorage.Service.Source` a service's `upload/3` gets for `source`.
   """
   @spec to_service(t()) :: AshStorage.Service.Source.t()
