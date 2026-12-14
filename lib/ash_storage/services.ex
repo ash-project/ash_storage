@@ -344,7 +344,7 @@ defmodule AshStorage.Services do
   - `:mirrors` or `:services` on a service that is not a Mirror, which
     would ignore them;
   - `:read_pool_size` or `:read_pool_timeout` of an `AshStorage.Service.S3`
-    that is not a positive integer.
+    or an `AshStorage.Service.AzureBlob` that is not a positive integer.
 
   The message names the blob resources, the services and the modules, and
   holds no option value. It returns `:ok` when there is no problem. It calls
@@ -485,7 +485,7 @@ defmodule AshStorage.Services do
   end
 
   # The bundled services that read on a pool of `:read_pool_size`
-  @read_pool_services [AshStorage.Service.S3]
+  @read_pool_services [AshStorage.Service.S3, AshStorage.Service.AzureBlob]
 
   @doc false
   # A read pool option of a bundled service that is not a positive integer.

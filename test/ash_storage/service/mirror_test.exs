@@ -511,7 +511,10 @@ defmodule AshStorage.Service.MirrorTest do
            ":m is defined with `:read_pool_size` that is not a positive integer"},
           {"a `:read_pool_timeout` of S3 that is not a positive integer", S3ReadPoolTimeout,
            "service :m, {AshStorage.Service.S3, bucket: \"b\", read_pool_timeout: \"5\"}",
-           ":m is defined with `:read_pool_timeout` that is not a positive integer"}
+           ":m is defined with `:read_pool_timeout` that is not a positive integer"},
+          {"a `:read_pool_size` of AzureBlob that is not a positive integer", AzureReadPoolSize,
+           "service :m, {AshStorage.Service.AzureBlob, account: \"a\", read_pool_size: -1}",
+           ":m is defined with `:read_pool_size` that is not a positive integer"}
         ] do
       test "in the services section: #{title}" do
         {module, output} = compile(unquote(name), unquote(services))
@@ -553,7 +556,7 @@ defmodule AshStorage.Service.MirrorTest do
                  ":configured is defined with `#{inspect(key)}`, which AshStorage.Service.Test"
       end
 
-      for service <- [AshStorage.Service.S3],
+      for service <- [AshStorage.Service.S3, AshStorage.Service.AzureBlob],
           option <- [:read_pool_size, :read_pool_timeout] do
         Application.put_env(:ash_storage, module,
           services: [configured: {service, [{option, "pool-option-value"}]}]
