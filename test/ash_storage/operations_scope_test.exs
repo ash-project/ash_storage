@@ -41,6 +41,7 @@ defmodule AshStorage.OperationsScopeTest do
         assert {:ok, upload} =
                  Operations.prepare_direct_upload(Post, :doc,
                    filename: "a.txt",
+                   byte_size: 5,
                    scope: scopes[@kind]
                  )
 
@@ -107,6 +108,7 @@ defmodule AshStorage.OperationsScopeTest do
     {:ok, upload} =
       Operations.prepare_direct_upload(Post, :doc,
         filename: "a.txt",
+        byte_size: 5,
         scope: scopes[:struct],
         actor: other
       )

@@ -235,10 +235,11 @@ blob:
 
 ```elixir
 defmodule MyApp.Uploads do
-  def prepare_cover_image(%MyApp.Post{} = post, actor, filename) do
+  def prepare_cover_image(%MyApp.Post{} = post, actor, filename, byte_size) do
     if Ash.can?({post, :set_cover_image}, actor) do
       AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
         filename: filename,
+        byte_size: byte_size,
         actor: actor
       )
     else

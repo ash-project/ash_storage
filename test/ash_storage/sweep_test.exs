@@ -132,7 +132,9 @@ defmodule AshStorage.SweepTest do
     end
 
     test "when it was prepared for a direct upload and never attached" do
-      {:ok, upload} = Operations.prepare_direct_upload(Post, :cover, filename: "d.txt")
+      {:ok, upload} =
+        Operations.prepare_direct_upload(Post, :cover, filename: "d.txt", byte_size: 5)
+
       blob = prepared_blob!(upload, @blob)
       aged!(blob)
 

@@ -166,7 +166,9 @@ defmodule AshStorage.AttachmentHostsTest do
     test "loads rows written before 1.0, and writes the same value" do
       post = Ash.create!(LegacyPost, %{})
 
-      {:ok, upload} = Operations.prepare_direct_upload(LegacyPost, :cover, filename: "old.txt")
+      {:ok, upload} =
+        Operations.prepare_direct_upload(LegacyPost, :cover, filename: "old.txt", byte_size: 5)
+
       blob = AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)
 
       {:ok, _} =

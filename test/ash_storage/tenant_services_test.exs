@@ -5,11 +5,11 @@ defmodule AshStorage.TenantServicesTest do
   use AshStorage.StorageCase, async: false
 
   import ExUnit.CaptureIO
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 3, signed_id: 4, source: 1]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 3, signed_id: 4]
 
   alias AshStorage.Error.Invalid
   alias AshStorage.Operations
-  alias AshStorage.Service.{Context, Disk}
+  alias AshStorage.Service.Disk
 
   # The Disk options of a tenant: a root and URLs for that tenant alone
   def disk_opts(tenant) do
@@ -283,7 +283,7 @@ defmodule AshStorage.TenantServicesTest do
         assert opts == [bucket: "bucket-#{tenant}"]
 
         blob = prepared_blob!(upload, @blob, tenant: tenant)
-        {:ok, _} = AshStorage.Service.Test.upload(blob.key, source("abc"), Context.new([]))
+        :ok = AshStorage.Service.Test.put_direct(upload, "abc")
 
         @post
         |> Ash.create!(%{}, tenant: tenant)

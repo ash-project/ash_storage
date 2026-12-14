@@ -476,6 +476,7 @@ defmodule AshStorage.AuthorizationTest do
       assert {:ok, upload} =
                Operations.prepare_direct_upload(m.post, :plain,
                  filename: "scoped.txt",
+                 byte_size: 5,
                  scope: scope
                )
 

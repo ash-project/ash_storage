@@ -161,7 +161,7 @@ defmodule AshStorage.IdentitiesPgTest do
       assert Store.list_keys() == []
 
       assert {:error, {:invalid_storage_key, :taken, "fixed/pg"}} =
-               Operations.prepare_direct_upload(@post, :fixed, filename: "f")
+               Operations.prepare_direct_upload(@post, :fixed, filename: "f", byte_size: 5)
     end
   end
 

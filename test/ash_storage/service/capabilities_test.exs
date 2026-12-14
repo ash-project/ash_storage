@@ -128,7 +128,39 @@ defmodule AshStorage.Service.CapabilitiesTest do
               service: :configurable,
               operation: :direct_upload,
               capability: :direct_upload
-            }} = Operations.prepare_direct_upload(ConfigurablePost, :avatar, filename: "a.txt")
+            }} =
+             Operations.prepare_direct_upload(ConfigurablePost, :avatar,
+               filename: "a.txt",
+               byte_size: 5
+             )
+
+    assert Ash.read!(Blob, action: :read_blobs, authorize?: false) == before
+  end
+
+  test "prepare_direct_upload/3 on Azure with a configured SAS token is Unsupported and writes no row" do
+    Application.put_env(:ash_storage, Blob,
+      services: [
+        configurable:
+          {AshStorage.Service.AzureBlob,
+           account: "myaccount",
+           container: "uploads",
+           account_key: Base.encode64("key"),
+           sas_token: "sv=2020-12-06&sp=racwd&sig=abc123"}
+      ]
+    )
+
+    before = Ash.read!(Blob, action: :read_blobs, authorize?: false)
+
+    assert {:error,
+            %Unsupported{
+              service: :configurable,
+              operation: :direct_upload,
+              capability: :direct_upload
+            }} =
+             Operations.prepare_direct_upload(ConfigurablePost, :avatar,
+               filename: "a.txt",
+               byte_size: 5
+             )
 
     assert Ash.read!(Blob, action: :read_blobs, authorize?: false) == before
   end
@@ -136,7 +168,8 @@ defmodule AshStorage.Service.CapabilitiesTest do
   test "prepare_direct_upload/3 on a Mirror is Unsupported" do
     assert {:error, %Unsupported{service: :mirrored, capability: :direct_upload}} =
              Operations.prepare_direct_upload(ConfigurablePost, :mirrored_avatar,
-               filename: "a.txt"
+               filename: "a.txt",
+               byte_size: 5
              )
   end
 

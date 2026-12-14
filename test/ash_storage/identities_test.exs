@@ -439,7 +439,7 @@ defmodule AshStorage.IdentitiesTest do
       attach!(Ash.create!(KeyedPost, %{}), :fixed, "first")
 
       assert {:error, {:invalid_storage_key, :taken, "fixed/one"}} =
-               Operations.prepare_direct_upload(KeyedPost, :fixed, filename: "f")
+               Operations.prepare_direct_upload(KeyedPost, :fixed, filename: "f", byte_size: 5)
     end
 
     # The blob is read again after its create (the lock taken before it is
@@ -485,7 +485,10 @@ defmodule AshStorage.IdentitiesTest do
         assert Exception.message(error) =~ ~s({:invalid_storage_key, :taken, "fixed/one"})
 
         assert {:error, {:invalid_storage_key, :taken, "fixed/one"}} =
-                 Operations.prepare_direct_upload(@host, :fixed_elsewhere, filename: "f")
+                 Operations.prepare_direct_upload(@host, :fixed_elsewhere,
+                   filename: "f",
+                   byte_size: 5
+                 )
       end
     end
   end

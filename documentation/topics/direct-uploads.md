@@ -4,8 +4,9 @@ Direct uploads let clients upload files straight to your storage backend (S3, Mi
 
 The flow has two steps:
 
-1. **Prepare** — your server creates a blob record and returns a signed upload target
-   (for example, an S3 presigned URL or an Azure SAS URL) and a signed blob id
+1. **Prepare** — your server declares the file, gets a signed upload target
+   (for example, an S3 presigned URL or an Azure SAS URL) from the service,
+   creates a blob record, and returns the target and a signed blob id
 2. **Attach** — the client uploads to that signed target, then includes the signed
    blob id in a normal create/update action
 
@@ -15,7 +16,8 @@ Direct uploads require a storage service that can delegate client uploads via si
 `AshStorage.Service.S3` supports S3 presigned URLs/forms, and
 `AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs. A service
 takes direct uploads when it grants `:direct_upload` (see "Capabilities" in
-`AshStorage.Service`): S3, AzureBlob and the Test service do;
+`AshStorage.Service`): S3, AzureBlob with an account key and the Test
+service do; AzureBlob with a configured SAS token,
 `AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
 `AshStorage.Operations.prepare_direct_upload/3` returns
 `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}` for an
@@ -80,7 +82,9 @@ Use at least 32 random bytes, for example from
 `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`. A list of secrets
 signs with the first and verifies with all of them, for rotating the secret.
 
-Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns.
+Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns, with `x-ms-blob-content-type`, the declared type, which the blob is stored with when the client sends it as given, and `content-md5` for a declared MD5, against which Azure checks the body. The SAS binds neither the size nor the type: Azure stores the bytes and the `x-ms-blob-content-type` the client sends. A declared SHA-256 is refused with `{:error, :checksum_unverifiable}`.
+
+The target's SAS is signed for one blob with create permission only: it takes one `Put Blob` of the whole file, while it is valid. A second upload to the same blob, uploads in blocks (`Put Block` and `Put Block List`) and setting the blob's properties are refused, so a client that uploads in blocks is not served by this target; uploads in blocks and multipart uploads are not part of direct uploads. A client that retries an upload whose response it did not get, after the blob arrived, gets 403 for the retry, while the blob is stored and the attach passes: on a 403 for a retry, attach the signed blob id before preparing the upload again. This was run against Azurite, the Azure Storage emulator, and not against Azure.
 
 Azure terminology note: Azure SAS URLs can be handed to clients for a specific blob,
 so they cover AshStorage's single-blob read and direct `Put Blob` upload flows. They
@@ -91,10 +95,10 @@ or Azure AD/user-delegation SAS generation.
 Azure-specific checklist:
 
 - Create the blob container before uploads begin; the service creates blobs, not containers.
-- Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers your client sends, including `x-ms-blob-type` and `content-type`.
+- Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers of the target: `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`.
 - Prefer `:account_key_env` or `:sas_token_env` over literal secrets in source. Literal `:account_key` and `:sas_token` values, set in `config/runtime.exs` for example, work as well: a blob's row holds only the name of its service, so every operation uses the definition as it is configured then.
-- If shared-key access is disabled on the storage account, configure a pre-generated SAS with `:sas_token_env` for now; managed identity / Azure AD user-delegation SAS support is not implemented yet.
-- If you provide a static SAS token via `:sas_token`/`:sas_token_env`, it is reused for every Azure operation. Use a container/account SAS with the needed permissions: read (`r`) for URLs/downloads/existence checks, create/write (`c`, `w`) for uploads/direct uploads, and delete (`d`) for purges.
+- Direct uploads need an account key, from which the service signs a SAS for one blob. With a SAS token configured by `:sas_token` or `:sas_token_env`, the service takes no direct uploads, because the target would hand the token itself to the client, and `prepare_direct_upload/3` returns `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}` before any blob is created. Managed identity / Azure AD user-delegation SAS support is not implemented yet.
+- A static SAS token is reused for every other Azure operation. Use a container/account SAS with the needed permissions: read (`r`) for URLs/downloads/existence checks, create/write (`c`, `w`) for uploads, and delete (`d`) for purges.
 
 Add an `attach_blob/2` change to your create or update actions. The function is imported into
 every resource that uses the `AshStorage` extension; the argument defaults to the attachment's
@@ -127,8 +131,8 @@ When `cover_image_signed_id` is `nil`, the change is skipped. For `has_one_attac
 
 ## Step 1: Prepare the upload
 
-Call `prepare_direct_upload/3` to create a blob record and get a signed upload URL.
-It runs before there is a host record or a host action to authorize the caller,
+Call `prepare_direct_upload/3` with what the client declares of the file, to
+get a signed upload URL and a blob record. It runs before there is a host record or a host action to authorize the caller,
 so the code that calls it decides who may upload: check the caller first, for
 example with `Ash.can?/3` against the action that will attach the blob. See
 [Authorization and multitenancy](authorization.md#direct-uploads).
@@ -142,6 +146,23 @@ example with `Ash.can?/3` against the action that will attach the blob. See
   )
 ```
 
+The size is required, in bytes, and is the exact size of the bytes the
+client will send: a browser sends `Content-Length` itself, from the file,
+and a script cannot set it. A file of no bytes is declared with
+`byte_size: 0`. Run against RustFS, an S3-compatible server, such a file
+was taken by `PUT`, and refused in a `POST` form; run against Azurite,
+the Azure Storage emulator, it was taken by an Azure target. A client that changes
+the file before it sends it, such as a resized image or a compressed
+video, declares the size of what it sends.
+In a browser the size is `file.size`; in a LiveView external upload,
+`entry.client_size`. A content type that is not given is recorded as
+`"application/octet-stream"`.
+
+The declared size and content type are checked against the attachment's
+`max_size` and `content_types` before the service is asked, and a refusal
+is an `Ash.Error.Changes.InvalidArgument` on `:byte_size` or
+`:content_type`; see [Upload rules](upload-rules.md).
+
 The result is an `AshStorage.DirectUpload`, with:
 
 - `:signed_blob_id` — the id the client sends to the action that attaches the
@@ -154,8 +175,8 @@ The result is an `AshStorage.DirectUpload`, with:
   service requires them
 - `:fields` — a map of the form fields of an S3 presigned POST; empty for a PUT
 - `:expires_at` — when the signed URL stops accepting the upload, or `nil`
-  when the service does not report it; S3 and Azure report it, except for a
-  configured Azure SAS token without an expiry
+  when the service does not report it; S3, Azure and the Test service
+  report it
 
 The two expiries are apart: the file has to reach storage before
 `:expires_at`, and the attach has to happen before
@@ -164,13 +185,31 @@ client, and it encodes to JSON as it is. It does not hold the blob record,
 which is created but not yet attached to anything.
 
 `prepare_direct_upload/3` asks the service for the target with an
-`AshStorage.DirectUpload.Request`, which holds what the client declared:
-the filename, and the content type, size and checksum when they are given.
-The service answers with an `AshStorage.DirectUpload.Target`, whose fields
-the result copies.
+`AshStorage.DirectUpload.Request`, which holds what the client declared,
+the attachment's size limit, and how long the target should accept the
+upload: 900 seconds, or `:upload_expires_in`, which may not be longer than
+the signed blob id lives. The service answers with an
+`AshStorage.DirectUpload.Target`, whose fields the result copies.
 
-When the service refuses to sign the upload, `prepare_direct_upload/3` returns
-its error and removes the blob record again.
+A declared checksum is accepted only when the target says, in its
+`:checksum_algorithm`, that the upload will be verified against it in that
+algorithm; otherwise the result is `{:error, :checksum_unverifiable}`. At
+the bundled services:
+
+- a declared MD5 is accepted, and compared with the MD5 the service
+  reports when the upload is attached; S3 by `PUT` also signs it into the
+  target, so that S3 checks the body against it;
+- on Azure that is the blob's `Content-MD5` property, and the target
+  names `content-md5`, which Azure checks the body against when the
+  client sends it. The target's SAS refuses uploads in blocks, but a
+  client that stores a page or an append blob instead sets the property
+  itself, and passes the comparison (run against Azurite);
+- a declared SHA-256 is accepted by S3 by `PUT` and by the Test service,
+  and refused by S3 by `POST` and by Azure.
+
+No blob record is written until the service has returned a target. A
+refusal, by an option, a rule, the key or the service, leaves none, and a
+record that cannot be written returns its error and no target.
 
 A blob that is never attached, because the client gave up or its attach
 failed, stays until `AshStorage.Operations.sweep/2` purges it, once the blob
@@ -178,9 +217,18 @@ resource's grace period (48 hours by default) has passed. The grace period
 has to outlast the signed URL and the attach that follows it, and no signed
 blob id lives longer; see [Purging and cleanup](purging-and-cleanup.md).
 
-### Presigned PUT vs POST
+### What an S3 target holds the client to
 
-By default, S3 uses presigned PUT URLs. To use presigned POST forms instead:
+By default, S3 takes a presigned `PUT` URL. It is signed for the
+target's `:headers`: `content-type` with the declared type,
+`content-length` with the declared size, and `content-md5` or
+`x-amz-checksum-sha256` for a declared checksum. The client sends them
+as they are given and adds no other header that S3 signs. A request
+with another type, another size, or bytes that do not match the declared
+checksum is refused by S3, and nothing is stored. A browser sets
+`content-length` itself, from the file it sends.
+
+To use presigned `POST` forms instead:
 
 ```elixir
 service :uploads,
@@ -189,21 +237,44 @@ service :uploads,
          direct_upload_method: :post}
 ```
 
-The JS example below is for presigned PUT. For presigned POST, build a `FormData` with the returned `:fields` (each as a form field), append the file last, and `POST` it as `multipart/form-data` — do not set `Content-Type` manually or send the raw file as the body.
+The form's policy holds the key, the declared type as `Content-Type`, and
+the declared size as both ends of its `content-length-range`. A form
+cannot carry a checksum that S3 verifies: a declared MD5 is compared with
+the stored object when the upload is attached, and a declared SHA-256 is
+refused with `{:error, :checksum_unverifiable}`. Build a `FormData` with
+the returned `:fields`, each as a form field, append the file last, and
+`POST` it as `multipart/form-data`: do not set `Content-Type` on the
+request or send the raw file as the body.
+
+Both were run against RustFS, an S3-compatible server, and not against
+AWS. A browser that sends these headers needs the bucket's CORS rules to
+allow them.
+
+The target is valid for 900 seconds by default, or for
+`:upload_expires_in`; a client that prepares the upload when the file is
+chosen and sends it later may need a longer value.
+
+A target can be used again while it is valid, also after the upload has
+been attached. Run against RustFS: a second `PUT` to the same URL
+replaces the object with other bytes of the same size and type when no
+checksum was declared, and only with the same bytes when one was; a
+second `POST` of the form replaces it with other bytes of the same size
+and type, whether an MD5 was declared or not. The lifetime bounds this.
+An application that reads a file after it is attached, to check or
+process it, declares a checksum and uploads by `PUT`, or keeps
+`:upload_expires_in` short.
 
 ## Step 2: Client uploads and attaches
 
 Send the signed URL and the signed blob id to your client. The client uploads directly to storage, then includes the signed blob id in a normal create or update:
 
 ```javascript
-// 1. Upload directly to storage
-const uploadHeaders = new Headers(prepareResponse.headers || {});
-uploadHeaders.set("Content-Type", file.type);
-
+// 1. Upload directly to storage, with the target's headers as they are
+//    (a PUT target; a POST form is sent as FormData, as above)
 await fetch(prepareResponse.url, {
-  method: prepareResponse.method || "PUT",
+  method: "PUT",
   body: file,
-  headers: uploadHeaders
+  headers: prepareResponse.headers
 });
 
 // 2. Create the record with the blob attached
@@ -229,6 +300,37 @@ This happens before the action's transaction, as the upload of a file argument
 does. When the action fails after it, the blob keeps what was confirmed,
 analyzed and generated and stays unattached: the client can send the same
 signed blob id again while it is valid.
+
+## In tests
+
+With `AshStorage.Service.Test`, nothing receives the upload. A test sends
+the file with `AshStorage.Service.Test.put_direct/2`, as the client would,
+and attaches the signed blob id:
+
+```elixir
+{:ok, upload} =
+  AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+    filename: "photo.jpg",
+    content_type: "image/jpeg",
+    byte_size: byte_size(bytes)
+  )
+
+:ok = AshStorage.Service.Test.put_direct(upload, bytes)
+
+post
+|> Ash.Changeset.for_update(:update, %{cover_image_signed_id: upload.signed_blob_id})
+|> Ash.update!()
+```
+
+`put_direct/2` sends the target's headers as they are, and stores the file
+only if it is what was declared: it returns `{:error, :byte_size}`,
+`{:error, :content_type}` or `{:error, :checksum}` for a file that is not,
+`{:error, :expired}` after the target's `:expires_at`, and `{:error, :used}`
+for a second file to the same target. That last is stricter than S3,
+whose targets take another upload while they are valid; on Azurite, an
+Azure target refuses a second upload as well. To test what a client that sends
+another type gets, change the `"content-type"` header in the target's
+headers before the call.
 
 ## Signed blob ids
 
@@ -324,25 +426,43 @@ end
 defmodule MyAppWeb.PostLive.Upload do
   use MyAppWeb, :live_view
 
-  def handle_event("request_upload", %{"filename" => filename, "content_type" => type, "byte_size" => size}, socket) do
-    {:ok, info} =
-      AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
-        filename: filename,
-        content_type: type,
-        byte_size: size
-      )
+  def mount(_params, _session, socket) do
+    {:ok, attachment} = AshStorage.Info.attachment(MyApp.Post, :cover_image)
 
-    {:reply,
-     %{
-       url: info.url,
-       method: info.method,
-       headers: info.headers,
-       fields: info.fields,
-       signed_blob_id: info.signed_blob_id
-     }, socket}
+    {:ok,
+     allow_upload(socket, :cover_image,
+       accept: ~w(.jpg .jpeg .png),
+       max_file_size: AshStorage.Info.max_size(attachment),
+       external: &presign_upload/2
+     )}
   end
 
-  def handle_event("create_post", %{"title" => title, "signed_blob_id" => signed_id}, socket) do
+  defp presign_upload(entry, socket) do
+    {:ok, upload} =
+      AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+        filename: entry.client_name,
+        content_type: entry.client_type,
+        byte_size: entry.client_size
+      )
+
+    meta = %{
+      uploader: "AshStorage",
+      url: upload.url,
+      method: upload.method,
+      headers: upload.headers,
+      fields: upload.fields,
+      signed_blob_id: upload.signed_blob_id
+    }
+
+    {:ok, meta, socket}
+  end
+
+  def handle_event("save", %{"title" => title}, socket) do
+    [signed_id] =
+      consume_uploaded_entries(socket, :cover_image, fn %{signed_blob_id: id}, _entry ->
+        {:ok, id}
+      end)
+
     MyApp.Post
     |> Ash.Changeset.for_create(:create, %{title: title, cover_image_signed_id: signed_id})
     |> Ash.create!()
@@ -351,6 +471,12 @@ defmodule MyAppWeb.PostLive.Upload do
   end
 end
 ```
+
+`"AshStorage"` names an uploader in the application's JavaScript, passed
+to the `LiveSocket` in `uploaders:`, that sends the entry's file to `url`,
+as in Step 2. An
+attachment with `max_size :infinity` has no number for `max_file_size`;
+give LiveView a limit of your choice there.
 
 ## `has_many_attached`
 
@@ -372,9 +498,10 @@ end
 | Option | Required | Default | Description |
 |---|---|---|---|
 | `:filename` | yes | | Original filename |
+| `:byte_size` | yes | | The exact size of the file in bytes, a non-negative integer |
 | `:content_type` | no | `"application/octet-stream"` | MIME type |
-| `:byte_size` | no | `0` | Expected file size in bytes |
-| `:checksum` | no | none | Expected checksum: a base64 MD5, bare or `"md5:<base64>"` |
+| `:checksum` | no | none | Expected checksum: a base64 MD5, bare or `"md5:<base64>"`, or `"sha256:<base64>"`; accepted where the target verifies it |
+| `:upload_expires_in` | no | `900` | Seconds the target accepts the upload, up to the signed blob id's lifetime |
 | `:metadata` | no | `%{}` | Custom metadata to store on the blob |
 | `:expires_in` | no | a day, or the grace period when shorter | Seconds the signed blob id is valid, up to the grace period |
 | `:bind_actor?` | no | `false` | Bind the signed blob id to the actor: a record whose primary key has no `nil` or empty part, a non-empty string or an integer |
@@ -414,7 +541,7 @@ defmodule MyApp.Post do
     action :prepare_cover_image_upload, :map do
       argument :filename, :string, allow_nil?: false
       argument :content_type, :string, default: "application/octet-stream"
-      argument :byte_size, :integer, default: 0
+      argument :byte_size, :integer, allow_nil?: false
 
       run fn input, _context ->
         AshStorage.Operations.prepare_direct_upload(__MODULE__, :cover_image,
@@ -457,7 +584,7 @@ end
 
 The client flow:
 
-1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"signed_blob_id": "...", "signed_blob_id_expires_at": "...", "url": "https://...", "method": "put", "headers": {}, "fields": {}, "expires_at": "..."}` (`expires_at` is when the signed URL stops accepting the upload, `null` when the service does not report it)
+1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg", "content_type": "image/jpeg", "byte_size": 1234567}` — returns `{"signed_blob_id": "...", "signed_blob_id_expires_at": "...", "url": "https://...", "method": "put", "headers": {}, "fields": {}, "expires_at": "..."}` (`expires_at` is when the signed URL stops accepting the upload, `null` when the service does not report it)
 2. `PUT` the file directly to the signed storage URL with any returned headers
 3. `POST /posts` with `{"title": "My Post", "cover_image_signed_id": "..."}` — creates the post with the image attached
 
@@ -496,6 +623,7 @@ mutation {
   prepareCoverImageUpload(input: {
     filename: "photo.jpg"
     contentType: "image/jpeg"
+    byteSize: 1234567
   }) {
     result {
       signedBlobId

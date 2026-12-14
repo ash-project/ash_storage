@@ -499,7 +499,13 @@ defmodule AshStorage.Service.MirrorTest do
            ":m is defined with `:services`, which AshStorage.Service.Test does not read"},
           {"`:decode_body` on S3", DecodeBody,
            "service :m, {AshStorage.Service.S3, bucket: \"b\", decode_body: true}",
-           ":m is defined with `:decode_body`, which AshStorage.Service.S3 no longer reads"}
+           ":m is defined with `:decode_body`, which AshStorage.Service.S3 no longer reads"},
+          {"`:content_type` on S3", S3ContentType,
+           "service :m, {AshStorage.Service.S3, bucket: \"b\", content_type: \"text/plain\"}",
+           ":m is defined with `:content_type`, which AshStorage.Service.S3 no longer reads"},
+          {"`:max_size` on S3", S3MaxSize,
+           "service :m, {AshStorage.Service.S3, bucket: \"b\", max_size: 10}",
+           ":m is defined with `:max_size`, which AshStorage.Service.S3 no longer reads"}
         ] do
       test "in the services section: #{title}" do
         {module, output} = compile(unquote(name), unquote(services))
@@ -550,6 +556,22 @@ defmodule AshStorage.Service.MirrorTest do
 
         assert error.message =~
                  ":configured is defined with `:decode_body`, which #{inspect(service)} no longer"
+      end
+
+      for {service, option} <- [
+            {AshStorage.Service.S3, {:content_type, "text/plain"}},
+            {AshStorage.Service.S3, {:max_size, 10}},
+            {AshStorage.Service.AzureBlob, {:direct_upload_expires_in, 60}}
+          ] do
+        Application.put_env(:ash_storage, module,
+          services: [configured: {service, [{:bucket, "b"}, option]}]
+        )
+
+        error = assert_raise ArgumentError, fn -> AshStorage.Services.validate!(module) end
+
+        assert error.message =~
+                 ":configured is defined with `#{inspect(elem(option, 0))}`, " <>
+                   "which #{inspect(service)} no longer reads"
       end
 
       Application.put_env(:ash_storage, module, services: [configured: {Mirror, primary: :one}])

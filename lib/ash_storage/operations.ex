@@ -75,8 +75,9 @@ defmodule AshStorage.Operations do
   end
 
   @doc """
-  Prepare a direct upload: create a blob record and return a signed upload
-  target and a signed blob id, as an `AshStorage.DirectUpload`.
+  Prepare a direct upload: ask the service for an upload target, create a
+  blob record, and return the target and a signed blob id, as an
+  `AshStorage.DirectUpload`.
 
   The upload target is service-specific, such as an S3 presigned URL/form or an
   Azure Blob SAS URL. This stays as a standalone function since no parent record
@@ -86,39 +87,65 @@ defmodule AshStorage.Operations do
   attaches it with `AshStorage.Changes.Builtins.attach_blob/2` once the file
   is uploaded. It is signed for `resource` and `attachment_name` as
   `sign_blob_id/4` signs one, and needs the blob resource's
-  `signing_secret`. The result does not hold the blob. An `:expires_in`
-  longer than the blob
-  resource's grace period is refused with
-  `{:error, {:expires_in_exceeds_grace_period, max_seconds}}`, and
-  `bind_actor?: true` without an actor that has an identity with
-  `{:error, :actor_not_bindable}`; in both cases no blob is created.
+  `signing_secret`. The result does not hold the blob.
 
-  A service that does not grant `:direct_upload`, such as
-  `AshStorage.Service.Disk`, gives
-  `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`, and
-  no blob is created.
+  The client declares the file before it sends it: its size, which is
+  required, its content type, and optionally its checksum. The declared
+  size and type are checked against the attachment's `max_size` and
+  `content_types` (see the upload rules guide) before the service is
+  asked. The service receives an `AshStorage.DirectUpload.Request` with
+  every field set, and decides what of it the target holds the client to.
 
-  The blob's key follows the attachment's `path`, called with a `nil` changeset.
-  When the key breaks the rules in `AshStorage.Key`, the result is
-  `{:error, {:invalid_storage_key, reason, key}}` and no blob is created. When
-  the service refuses to sign the upload, its error is returned and the blob
-  row is removed again.
+  No blob row is written until the service has returned a target, so a
+  refusal, by an option, a rule, the key or the service, leaves no row.
+  The row is written `:pending`, with the declared filename, content type,
+  size and checksum, and becomes `:stored` when an attach confirms the
+  upload. If the row cannot be written, the error is returned and the
+  target is not.
+
+  Returns `{:ok, upload}`, or `{:error, reason}` with:
+
+  - an `Ash.Error.Changes.InvalidArgument` on `:byte_size` - no
+    `:byte_size`, one that is not a non-negative integer, or one over the
+    attachment's `max_size`
+  - an `Ash.Error.Changes.InvalidArgument` on `:content_type` - a type the
+    attachment's `content_types` does not allow
+  - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
+    longer than the blob resource's grace period
+  - `{:upload_expires_in_exceeds_expires_in, seconds}` -
+    `:upload_expires_in` is longer than the signed blob id lives
+  - `:actor_not_bindable` - `bind_actor?: true` without an actor that has
+    an identity
+  - `%AshStorage.Error.Unsupported{capability: :direct_upload}` - the
+    service does not grant `:direct_upload`, as `AshStorage.Service.Disk`
+  - `{:invalid_storage_key, reason, key}` - the key from the attachment's
+    `path`, called with a `nil` changeset, breaks the rules in
+    `AshStorage.Key`
+  - `:checksum_unverifiable` - a checksum was declared, and the target does
+    not verify it in that algorithm
+  - the error of the service, when it refuses to sign the upload
 
   There is no host record and no host action to authorize the upload, so the
-  blob is created as one of the library's own calls, which
+  blob is created as one of the library's calls, which
   `AshStorage.Checks.AshStorageInteraction` matches. Authorize the caller
   before you call this function.
 
   ## Options
 
   - `:filename` - (required) the original filename
-  - `:content_type` - MIME type (default: `"application/octet-stream"`)
-  - `:byte_size` - expected file size in bytes (default: `0`)
+  - `:byte_size` - (required) the size of the file in bytes, a
+    non-negative integer. A client that changes the file before it sends
+    it declares the size of what it sends.
+  - `:content_type` - MIME type (default: `"application/octet-stream"`,
+    which is then what the request and the row hold)
   - `:checksum` - the checksum the client declares: a base64 MD5, bare as
-    before or as `"md5:<base64>"` (default: none). A `"sha256:<base64>"` is
-    refused with `{:error, :checksum_unverifiable}` and no blob is created:
-    a direct upload binds an MD5.
+    before or as `"md5:<base64>"`, or a `"sha256:<base64>"` (default:
+    none). It is accepted when the target names its algorithm in
+    `:checksum_algorithm`, that is when the upload will be verified
+    against it; otherwise the result is `{:error, :checksum_unverifiable}`.
   - `:metadata` - additional metadata map
+  - `:upload_expires_in` - seconds the target accepts the upload, a
+    positive integer, at most the signed blob id's lifetime (default: 900)
   - `:expires_in` - seconds the signed blob id is valid, a positive integer
     (default: a day, or the blob resource's grace period when that is shorter)
   - `:bind_actor?` - bind the signed blob id to the actor, which the attach
@@ -146,59 +173,136 @@ defmodule AshStorage.Operations do
              :direct_upload,
              :direct_upload
            ),
-         # Everything that refuses the id is checked before the row exists
-         {:ok, plan} <- SignedId.check(target, scope, sign_opts) do
-      arg_opts = Keyword.take(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])
+         # Everything that refuses the id is checked before the service is asked
+         {:ok, plan} <- SignedId.check(target, scope, sign_opts),
+         {:ok, declared} <- declared_upload(opts, plan),
+         :ok <- AshStorage.Pipeline.Rules.check(target.attachment, declared),
+         {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, nil),
+         request = upload_request(declared, target),
+         {:ok, upload_target} <-
+           AshStorage.Pipeline.Service.direct_upload(service_mod, key, ctx, request),
+         :ok <- verified_checksum(declared.checksum, upload_target),
+         # the row comes last, so that nothing is written for a refused upload
+         {:ok, blob} <-
+           AshStorage.Pipeline.Rows.create_blob(
+             target.blob_resource,
+             %{
+               key: key,
+               filename: declared.filename,
+               content_type: declared.content_type,
+               byte_size: declared.byte_size,
+               checksum: declared.stored_checksum,
+               service_name: AshStorage.Pipeline.Service.stored_name(target.service),
+               metadata: declared.metadata,
+               ash_storage:
+                 AshStorage.Pipeline.State.put_upload(
+                   %{},
+                   upload_closes(upload_target, declared.upload_expires_in)
+                 )
+             },
+             # until an attach confirms the upload
+             :pending,
+             # No host action authorizes this, so the blob is created as one
+             # of the library's calls; the caller authorizes beforehand
+             Scope.to_opts(scope)
+           ),
+         {:ok, signed_id, expires_at} <- SignedId.sign(blob, target, scope, plan) do
+      {:ok, AshStorage.DirectUpload.new(upload_target, signed_id, expires_at)}
+    else
+      {:error, {:upload_rule, rule, _vars} = broken} ->
+        field = if rule == :max_size, do: :byte_size, else: :content_type
+        {:error, AshStorage.Pipeline.Rules.error(broken, field)}
 
-      filename = Keyword.fetch!(arg_opts, :filename)
-      content_type = Keyword.get(arg_opts, :content_type, "application/octet-stream")
-      byte_size = Keyword.get(arg_opts, :byte_size, 0)
-      checksum = Keyword.get(arg_opts, :checksum)
-      metadata = Keyword.get(arg_opts, :metadata, %{})
-
-      with :ok <- confirmable_checksum(checksum),
-           {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, nil),
-           {:ok, blob} <-
-             AshStorage.Pipeline.Rows.create_blob(
-               target.blob_resource,
-               %{
-                 key: key,
-                 filename: filename,
-                 content_type: content_type,
-                 byte_size: byte_size,
-                 checksum: checksum,
-                 service_name: AshStorage.Pipeline.Service.stored_name(target.service),
-                 metadata: metadata
-               },
-               # until an attach confirms the upload
-               :pending,
-               # No host action authorizes this, so the blob is created as one
-               # of the library's calls; the caller authorizes beforehand
-               Scope.to_opts(scope)
-             ) do
-        # the row holds a checksum that parses, so this is what it records
-        {:ok, declared} = AshStorage.Checksum.parse(blob.checksum)
-
-        request = %AshStorage.DirectUpload.Request{
-          content_type: Keyword.get(arg_opts, :content_type),
-          filename: filename,
-          byte_size: Keyword.get(arg_opts, :byte_size),
-          checksum: declared
-        }
-
-        case AshStorage.Pipeline.Service.direct_upload(service_mod, key, ctx, request) do
-          {:ok, upload_target} ->
-            {:ok, signed_id, expires_at} = SignedId.sign(blob, target, scope, plan)
-            {:ok, AshStorage.DirectUpload.new(upload_target, signed_id, expires_at)}
-
-          # nothing will be uploaded for the row
-          {:error, _} = error ->
-            AshStorage.Pipeline.Rows.destroy_pending(blob, Scope.to_opts(scope))
-            error
-        end
-      end
+      other ->
+        other
     end
   end
+
+  @default_upload_expires_in 900
+
+  # The options that declare the file, read and checked before anything is
+  # asked of the service
+  defp declared_upload(opts, plan) do
+    with {:ok, byte_size} <- declared_size(Keyword.get(opts, :byte_size)),
+         {:ok, checksum} <- AshStorage.Checksum.parse(Keyword.get(opts, :checksum)),
+         {:ok, upload_expires_in} <-
+           upload_expires_in(Keyword.get(opts, :upload_expires_in), plan.expires_in) do
+      {:ok,
+       %{
+         filename: Keyword.fetch!(opts, :filename),
+         content_type: Keyword.get(opts, :content_type) || "application/octet-stream",
+         byte_size: byte_size,
+         checksum: checksum,
+         stored_checksum:
+           checksum && AshStorage.Checksum.tag(elem(checksum, 0), elem(checksum, 1)),
+         metadata: Keyword.get(opts, :metadata, %{}),
+         upload_expires_in: upload_expires_in
+       }}
+    end
+  end
+
+  defp declared_size(byte_size) when is_integer(byte_size) and byte_size >= 0,
+    do: {:ok, byte_size}
+
+  defp declared_size(nil) do
+    {:error,
+     Ash.Error.Changes.InvalidArgument.exception(
+       field: :byte_size,
+       message: "is required: the size of the file in bytes"
+     )}
+  end
+
+  defp declared_size(_byte_size) do
+    {:error,
+     Ash.Error.Changes.InvalidArgument.exception(
+       field: :byte_size,
+       message: "must be a non-negative integer: the size of the file in bytes"
+     )}
+  end
+
+  defp upload_expires_in(nil, expires_in),
+    do: {:ok, min(@default_upload_expires_in, expires_in)}
+
+  defp upload_expires_in(seconds, expires_in) when is_integer(seconds) and seconds > 0 do
+    if seconds <= expires_in,
+      do: {:ok, seconds},
+      else: {:error, {:upload_expires_in_exceeds_expires_in, expires_in}}
+  end
+
+  defp upload_expires_in(other, _expires_in) do
+    raise ArgumentError,
+          "invalid :upload_expires_in option #{inspect(other)}. Expected a positive integer"
+  end
+
+  defp upload_request(declared, target) do
+    max_size =
+      case AshStorage.Pipeline.Rules.max_size(target.attachment) do
+        :infinity -> nil
+        bytes -> bytes
+      end
+
+    %AshStorage.DirectUpload.Request{
+      content_type: declared.content_type,
+      filename: declared.filename,
+      byte_size: declared.byte_size,
+      checksum: declared.checksum,
+      expires_in: declared.upload_expires_in,
+      max_size: max_size
+    }
+  end
+
+  # A declared checksum is only accepted where the upload will be verified
+  # against it, by the service as it receives the bytes or at confirmation
+  defp verified_checksum(nil, _upload_target), do: :ok
+  defp verified_checksum({algorithm, _}, %{checksum_algorithm: algorithm}), do: :ok
+  defp verified_checksum(_checksum, _upload_target), do: {:error, :checksum_unverifiable}
+
+  # When the upload window closes, in Unix seconds: the target's, else the
+  # requested lifetime from now
+  defp upload_closes(%{expires_at: %DateTime{} = expires_at}, _seconds),
+    do: DateTime.to_unix(expires_at)
+
+  defp upload_closes(_upload_target, seconds), do: System.system_time(:second) + seconds
 
   @doc """
   Sign an id for `blob`, for the attachment `attachment_name` of `resource`.
@@ -256,16 +360,6 @@ defmodule AshStorage.Operations do
          {:ok, signed_id, _expires_at} <-
            SignedId.issue(blob, target, Scope.from_opts(opts), sign_opts) do
       {:ok, signed_id}
-    end
-  end
-
-  # Nothing binds a declared SHA-256 to the presigned request yet, so the
-  # service would not hold the client to it, and the attach could only
-  # refuse it after the client uploaded
-  defp confirmable_checksum(checksum) do
-    case AshStorage.Checksum.parse(checksum) do
-      {:ok, {:sha256, _}} -> {:error, :checksum_unverifiable}
-      _ -> :ok
     end
   end
 

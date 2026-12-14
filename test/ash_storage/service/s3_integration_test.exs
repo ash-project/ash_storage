@@ -335,6 +335,114 @@ defmodule AshStorage.Service.S3IntegrationTest do
     end
   end
 
+  describe "a direct upload's target" do
+    @hello_md5 Base.encode64(:erlang.md5("hello"))
+    @hello_sha256 Base.encode64(:crypto.hash(:sha256, "hello"))
+
+    defp target(opts, request_opts \\ []) do
+      key = unique_key()
+
+      request =
+        struct!(
+          %AshStorage.DirectUpload.Request{
+            filename: "f.txt",
+            content_type: "text/plain",
+            byte_size: 5,
+            expires_in: 900,
+            max_size: 100
+          },
+          request_opts
+        )
+
+      {:ok, target} = S3.direct_upload(key, ctx(opts), request)
+      {key, target}
+    end
+
+    # As a browser sends it: the target's headers, but the length of the body
+    defp put(target, body, headers \\ %{}) do
+      headers =
+        target.headers
+        |> Map.delete("content-length")
+        |> Map.merge(headers)
+        |> Enum.reject(fn {_name, value} -> is_nil(value) end)
+
+      {:ok, %{status: status}} = Req.put(target.url, body: body, headers: headers, retry: false)
+      status
+    end
+
+    defp post(target, body, fields \\ %{}) do
+      fields = target.fields |> Map.merge(fields) |> Enum.reject(&is_nil(elem(&1, 1)))
+
+      {:ok, %{status: status}} =
+        Req.post(target.url,
+          form_multipart: fields ++ [{"file", {body, filename: "f.txt"}}],
+          retry: false
+        )
+
+      status
+    end
+
+    test "by PUT takes the declared bytes, with the declared type" do
+      {key, target} = target([])
+      assert put(target, "hello") in 200..299
+      assert {:ok, %{byte_size: 5, content_type: "text/plain"}} = S3.head(key, ctx())
+    end
+
+    test "by PUT refuses another size and another type, and stores nothing" do
+      {key, target} = target([])
+
+      assert put(target, "hello!") == 403
+      assert put(target, "hell") == 403
+      assert put(target, "hello", %{"content-type" => "text/html"}) == 403
+      assert put(target, "hello", %{"content-type" => nil}) == 403
+
+      assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
+    end
+
+    test "by PUT refuses other bytes of the declared size with a declared checksum" do
+      for checksum <- [{:md5, @hello_md5}, {:sha256, @hello_sha256}] do
+        {key, target} = target([], checksum: checksum)
+
+        assert put(target, "jello") in 400..403
+        assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
+
+        assert put(target, "hello") in 200..299
+        assert {:ok, %{checksum: reported}} = S3.head(key, ctx())
+        assert reported == checksum
+      end
+    end
+
+    test "by PUT takes a file of no bytes" do
+      {key, target} = target([], byte_size: 0)
+      assert put(target, "") in 200..299
+      assert {:ok, %{byte_size: 0}} = S3.head(key, ctx())
+    end
+
+    test "by POST takes the declared bytes, with the declared type" do
+      {key, target} = target(direct_upload_method: :post)
+      assert post(target, "hello") in 200..299
+      assert {:ok, %{byte_size: 5, content_type: "text/plain"}} = S3.head(key, ctx())
+    end
+
+    test "by POST refuses another size and another type, and stores nothing" do
+      {key, target} = target(direct_upload_method: :post)
+
+      assert post(target, "hello!") in 400..403
+      assert post(target, "hell") in 400..403
+      assert post(target, "hello", %{"Content-Type" => "text/html"}) in 400..403
+
+      assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
+    end
+
+    test "by POST refuses a form after it expires" do
+      {key, target} = target([direct_upload_method: :post], expires_in: 1)
+      Process.sleep(2_100)
+
+      assert post(target, "hello") in 400..403
+      assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
+    end
+  end
+
   describe "end-to-end with Operations" do
     setup do
       AshStorage.Service.Test.reset!()
@@ -418,8 +526,11 @@ defmodule AshStorage.Service.S3IntegrationTest do
       assert blob.service_name == "configurable"
       assert upload_url != nil
 
-      # Step 2: Client uploads directly to S3 using presigned PUT URL
-      assert {:ok, %{status: status}} = Req.put(upload_url, body: "direct content")
+      # Step 2: Client uploads directly to S3 using presigned PUT URL, with
+      # the target's headers
+      assert {:ok, %{status: status}} =
+               Req.put(upload_url, body: "direct content", headers: upload.headers, retry: false)
+
       assert status in [200, 204]
 
       # Step 3: Create record and attach the blob

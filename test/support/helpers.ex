@@ -87,9 +87,8 @@ defmodule AshStorage.Test.Helpers do
         [filename: filename, content_type: content_type, byte_size: byte_size(content)] ++ opts
       )
 
-    blob = prepared_blob!(upload, AshStorage.Info.storage_blob_resource!(resource), opts)
-    {:ok, _} = Store.upload(blob.key, source(content), AshStorage.Service.Context.new([]))
-    blob
+    :ok = Store.put_direct(upload, content)
+    prepared_blob!(upload, AshStorage.Info.storage_blob_resource!(resource), opts)
   end
 
   @doc """
