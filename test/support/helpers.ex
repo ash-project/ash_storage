@@ -39,6 +39,18 @@ defmodule AshStorage.Test.Helpers do
     end
   end
 
+  @doc """
+  Sends `body` to a target of `AshStorage.Service.Test` with
+  `AshStorage.Service.Test.put_direct/2`, as the conformance suite's
+  `:send`: `201` when it is stored, `400` when it is refused.
+  """
+  def send_test_target(target, body) do
+    case Store.put_direct(target, body) do
+      :ok -> {:ok, 201}
+      {:error, _reason} -> {:ok, 400}
+    end
+  end
+
   defp test_url_headers(%{"disposition" => disposition} = query) do
     disposition = String.to_existing_atom(disposition)
 

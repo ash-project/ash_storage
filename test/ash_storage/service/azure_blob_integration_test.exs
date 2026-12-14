@@ -39,6 +39,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   use AshStorage.Service.Conformance,
     service: {AzureBlob, Keyword.put(@service_opts, :presigned, true)},
     fetch: &__MODULE__.fetch/1,
+    send: &__MODULE__.send_target/2,
     tags: [:azure_integration]
 
   setup_all do
@@ -77,6 +78,13 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       headers = for {name, values} <- response.headers, value <- values, do: {name, value}
       {:ok, %{status: response.status, headers: headers, body: response.body}}
     end
+  end
+
+  # The conformance suite's `send`: one `PUT` with the target's headers
+  def send_target(target, body) do
+    with {:ok, response} <-
+           Req.put(target.url, body: body, headers: target.headers, retry: false),
+         do: {:ok, response.status}
   end
 
   defp start_azurite do

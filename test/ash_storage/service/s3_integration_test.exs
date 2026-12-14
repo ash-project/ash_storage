@@ -36,6 +36,8 @@ defmodule AshStorage.Service.S3IntegrationTest do
   use AshStorage.Service.Conformance,
     service: {S3, Keyword.put(@service_opts, :presigned, true)},
     fetch: &__MODULE__.fetch/1,
+    send: &__MODULE__.send_target/2,
+    binds: [:byte_size, :content_type, :checksum],
     tags: [:s3_integration]
 
   setup_all do
@@ -85,6 +87,34 @@ defmodule AshStorage.Service.S3IntegrationTest do
       headers = for {name, values} <- response.headers, value <- values, do: {name, value}
       {:ok, %{status: response.status, headers: headers, body: response.body}}
     end
+  end
+
+  # The conformance suite's `send`: a `PUT` with the target's headers and
+  # the length of the body, as a browser sends it, or a form of the
+  # target's fields with the file last
+  def send_target(%{method: :put} = target, body) do
+    headers = Map.delete(target.headers, "content-length")
+
+    with {:ok, response} <- Req.put(target.url, body: body, headers: headers, retry: false),
+         do: {:ok, response.status}
+  end
+
+  def send_target(%{method: :post} = target, body) do
+    with {:ok, response} <-
+           Req.post(target.url,
+             form_multipart: Enum.to_list(target.fields) ++ [{"file", {body, filename: "f.txt"}}],
+             retry: false
+           ),
+         do: {:ok, response.status}
+  end
+
+  test "conformance: by POST, the target takes the declared bytes and refuses another size and type" do
+    assert :ok =
+             AshStorage.Service.Conformance.run(:direct_upload,
+               service: {S3, Keyword.put(@service_opts, :direct_upload_method, :post)},
+               send: &send_target/2,
+               binds: [:byte_size, :content_type]
+             )
   end
 
   describe "keys that a URL would read otherwise" do

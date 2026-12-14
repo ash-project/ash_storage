@@ -356,4 +356,28 @@ defmodule AshStorage.Test.BrokenServices do
         else: Store.direct_upload(key, ctx, request)
     end
   end
+
+  defmodule ReportsMismatch do
+    @moduledoc false
+    # Reports every object as not of the kind its targets store
+    use AshStorage.Test.DelegatingService
+
+    @impl true
+    def head(key, ctx) do
+      with {:ok, head} <- Store.head(key, ctx),
+           do: {:ok, Map.put(head, :mismatch, {:kind, "stored", "other"})}
+    end
+  end
+
+  defmodule UntypedTarget do
+    @moduledoc false
+    # Returns targets that name no content type
+    use AshStorage.Test.DelegatingService
+
+    @impl true
+    def direct_upload(key, ctx, request) do
+      with {:ok, target} <- Store.direct_upload(key, ctx, request),
+           do: {:ok, %{target | headers: Map.delete(target.headers, "content-type")}}
+    end
+  end
 end

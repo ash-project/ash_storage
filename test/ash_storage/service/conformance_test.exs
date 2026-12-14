@@ -11,7 +11,9 @@ defmodule AshStorage.Service.TestConformanceTest do
   use AshStorage.Service.Conformance,
     service:
       {AshStorage.Service.Test, name: :conformance, base_url: "http://test.local/conformance"},
-    fetch: &AshStorage.Test.Helpers.fetch_test_url/1
+    fetch: &AshStorage.Test.Helpers.fetch_test_url/1,
+    send: &AshStorage.Test.Helpers.send_test_target/2,
+    binds: [:byte_size, :content_type, :checksum]
 end
 
 defmodule AshStorage.Service.MirrorConformanceTest do
