@@ -2642,9 +2642,14 @@ What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
   be verified in that algorithm, and refused with
   `{:error, :checksum_unverifiable}` otherwise. The bundled services
   accept an MD5, which is compared at the attach with the MD5 the service
-  reports; on Azure that is the blob's `Content-MD5` property, which a
-  client that stores a page or an append blob instead of the block blob
-  the target names sets itself (run against Azurite).
+  reports; on Azure that is the blob's `Content-MD5` property of a block
+  blob. On Azure a declared MD5 guards the transfer; the attach refuses a
+  page or an append blob and a blob that a copy created, whose property
+  their creator sets (run against Azurite; see "A direct upload that does
+  not match is deleted"). It may not hold a client that means to store
+  other bytes than it declared: on Azurite `Put Blob From URL` stored the
+  MD5 of the bytes it copied and was refused at the attach, but it was
+  not run against Azure.
   S3 by `PUT` also accepts a SHA-256 (see "S3 upload targets hold the
   client to what was declared"), which was refused before; the others
   refuse it.
@@ -2780,8 +2785,8 @@ direct upload's target are `x-ms-blob-type: BlockBlob`,
 gets the blob stored with the declared type, and a body that does not
 match the `content-md5` is refused. The SAS binds neither the size nor
 the type: a client that sends another `x-ms-blob-content-type`, or
-another number of bytes, gets that stored, and the attach compares the
-checksum only. Before, the target had a `content-type` header taken from
+another number of bytes, gets that stored, and the attach refuses it
+(see "A direct upload that does not match is deleted"). Before, the target had a `content-type` header taken from
 the service's `:content_type` option. The service's `:content_type`
 option now applies to `upload/3` only. A declared SHA-256 is refused, as
 it was before.
@@ -2855,6 +2860,84 @@ service :uploads,
 ```
 
 See [Direct uploads](direct-uploads.md#setup).
+
+## A direct upload that does not match is deleted
+
+What changed (#79): the first attach of a direct upload by its signed id
+compares what the service reports with `head/2` with what was declared
+to `AshStorage.Operations.prepare_direct_upload/3`:
+
+- the size must be the declared one, and within the `max_size` of the
+  attachment it is attached to;
+- the content type must be the declared one, where the service reports
+  one (S3 and Azure do), and within that attachment's `content_types`;
+- the checksum must be the declared one, as before, and a service that
+  reports none in the declared algorithm is now a mismatch;
+- on Azure, the blob must be a block blob that no copy created: a page
+  or an append blob, and a copy, created with the target's SAS are
+  refused (run against Azurite).
+
+A size or a content type that is not the declared one, and an Azure blob
+that is not a block blob or that a copy created, is an `Ash.Error.Changes.InvalidArgument` on
+the signed id's argument, `"does not match the upload that was
+prepared"`, with `vars` `reason`, `expected` and `actual`. A size over the
+limit is the error of the rule (see "Attached files have a size limit").
+A checksum that does not match is `AshStorage.Error.ChecksumMismatch`, as
+before; where the service reported no checksum in the declared algorithm
+the attach failed with `Ash.Error.Unknown` around `:checksum_unverifiable`,
+and now fails with `ChecksumMismatch`, `actual: nil`.
+
+In each case the upload is deleted from the service before the error is
+returned, and its blob's row stays pending: while the target is valid,
+the client can send the right file to it and attach the same signed id.
+The sweep removes the row and whatever lies under its key once the blob
+resource's grace period has passed, as it removed a pending row before.
+A declared size over the limit of the attachment the blob comes to is
+refused before the service is asked, and the blob and its upload are
+kept, as for a refused content type. The row of a confirmed blob becomes
+stored with the size the service reports.
+
+| | Before | After |
+| --- | --- | --- |
+| compared at the attach | the checksum | the size, the limit, the content type, the checksum, and on Azure the blob's type |
+| after a mismatch | the row stayed pending, and the object stayed until the sweep; the same signed id could be tried again | the object is deleted and the row stays pending until the sweep; the same signed id attaches the right file, sent to the same target while it is valid |
+| the row's `byte_size` | what the client declared, `0` when it declared none | what the service reports |
+
+An upload that has not arrived fails with `AshStorage.Error.NotFound` and
+keeps its row, as before. A blob that is stored already, attached to a
+second record, is never deleted here. A direct upload prepared before the
+upgrade, whose size was not recorded, attaches as before, held to the
+attachment's limit by the size the service reports.
+
+Who this affects: clients of direct uploads, which have to send the file
+they declared, and code that handles the failure of the attach.
+
+What to do: after a mismatch, send the right file to the same target
+again before the same signed id, or prepare the upload again once the
+target has expired. A mismatch of the size or the content type is now an
+`InvalidArgument` with a `reason` in its `vars`.
+
+```elixir
+# before: after a checksum mismatch the same signed id could be sent again
+case Ash.update(changeset) do
+  {:error, %Ash.Error.Invalid{errors: [%AshStorage.Error.ChecksumMismatch{}]}} -> :send_again
+  result -> result
+end
+
+# after: the same, and for a size or a content type that is not the declared one
+case Ash.update(changeset) do
+  {:error, %Ash.Error.Invalid{errors: [%AshStorage.Error.ChecksumMismatch{}]}} ->
+    :send_again
+
+  {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.InvalidArgument{vars: vars}]}} = result ->
+    if vars[:reason], do: :send_again, else: result
+
+  result ->
+    result
+end
+```
+
+See [What the attach compares](direct-uploads.md#what-the-attach-compares).
 
 ## Custom services
 
@@ -3482,6 +3565,31 @@ checksum_algorithm: :md5
 
 # after
 checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+```
+
+### The attach compares what `head/2` reports
+
+What changed: when a direct upload is attached, the `:byte_size` that
+`head/2` reports must be the declared size, and its `:content_type`, when
+it is not `nil`, the declared type (see "A direct upload that does not
+match is deleted"). Before, only `:checksum` was compared. A `head/2` may
+also report `:mismatch`, `{reason, expected, actual}`, for an object that
+is not of the kind the service's targets store; the attach refuses it
+with that reason.
+
+Who this affects: custom services that grant `:direct_upload`.
+
+What to do: report the size of the bytes `stream/3` yields for the key,
+not `nil`: a direct upload whose size the service cannot tell is refused.
+A service that transforms what it stores, so that the stored size is not
+the size the client sent, cannot take direct uploads.
+
+```elixir
+# before
+{:ok, %{byte_size: nil, checksum: nil, content_type: nil}}
+
+# after
+{:ok, %{byte_size: byte_size(data), checksum: nil, content_type: nil}}
 ```
 
 ### Every callback, before and after

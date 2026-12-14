@@ -99,8 +99,10 @@ defmodule AshStorage.Operations do
   No blob row is written until the service has returned a target, so a
   refusal, by an option, a rule, the key or the service, leaves no row.
   The row is written `:pending`, with the declared filename, content type,
-  size and checksum, and becomes `:stored` when an attach confirms the
-  upload. If the row cannot be written, the error is returned and the
+  size and checksum, and becomes `:stored`, with the size the service
+  reports, when an attach confirms the upload; an attach that finds an
+  upload that is not what was declared deletes it and leaves the row
+  `:pending`. If the row cannot be written, the error is returned and the
   target is not.
 
   Returns `{:ok, upload}`, or `{:error, reason}` with:

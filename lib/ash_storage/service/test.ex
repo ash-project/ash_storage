@@ -41,7 +41,7 @@ defmodule AshStorage.Service.Test do
   @default_table __MODULE__
 
   # The direct uploads prepared, by the URL of their target, for every
-  # table: `{url, table, key, request, expires_at, :open | :used}`, and
+  # table: `{url, table, key, request, expires_at}`, and
   # `{{:sha256, table, key}, true}` for a file `put_direct/2` stored
   # against a declared SHA-256
   @direct_uploads Module.concat(__MODULE__, DirectUploads)
@@ -72,7 +72,7 @@ defmodule AshStorage.Service.Test do
     end
 
     if :ets.whereis(@direct_uploads) != :undefined do
-      :ets.match_delete(@direct_uploads, {:_, table, :_, :_, :_, :_})
+      :ets.match_delete(@direct_uploads, {:_, table, :_, :_, :_})
       :ets.match_delete(@direct_uploads, {{:sha256, table, :_}, :_})
     end
 
@@ -223,7 +223,7 @@ defmodule AshStorage.Service.Test do
 
     :ets.insert(
       @direct_uploads,
-      {url, table(ctx.service_opts), key, request, expires_at, :open}
+      {url, table(ctx.service_opts), key, request, expires_at}
     )
 
     {:ok,
@@ -246,9 +246,11 @@ defmodule AshStorage.Service.Test do
   sent as they are; change them to send what a client would. The body is
   refused, and nothing is stored, when:
 
-  - `:used` — a body was stored for this target already. This is stricter
+  - `:used` — a file is stored under the target's key. This is stricter
     than S3, whose targets take another upload while they are valid; on
-    Azurite, an Azure target refuses a second upload as well;
+    Azurite, an Azure target refuses a second upload as well. Once the file
+    is deleted, the target takes an upload again while it is valid, as an
+    Azure target does on Azurite;
   - `:expired` — the target's `:expires_at` has passed;
   - `:byte_size` — its size is not the declared size;
   - `:content_type` — the `content-type` header is not the declared type;
@@ -265,15 +267,14 @@ defmodule AshStorage.Service.Test do
     ensure_direct_uploads!()
 
     case :ets.lookup(@direct_uploads, url) do
-      [{^url, table, key, request, expires_at, state}] ->
-        with :ok <- unused(state),
+      [{^url, table, key, request, expires_at}] ->
+        with :ok <- vacant(key, table),
              :ok <- in_time(expires_at),
              :ok <- declared_size(body, request.byte_size),
              :ok <- declared_type(headers, request.content_type),
              :ok <- declared_checksum(body, request.checksum) do
           :ok = do_upload(key, body, name: table)
           remember_checksum(table, key, request.checksum)
-          :ets.update_element(@direct_uploads, url, {6, :used})
           :ok
         end
 
@@ -299,8 +300,8 @@ defmodule AshStorage.Service.Test do
   defp checksum_algorithm({algorithm, _}) when algorithm in [:md5, :sha256], do: algorithm
   defp checksum_algorithm(_checksum), do: nil
 
-  defp unused(:open), do: :ok
-  defp unused(:used), do: {:error, :used}
+  defp vacant(key, table),
+    do: if(do_exists?(key, name: table), do: {:error, :used}, else: :ok)
 
   defp in_time(nil), do: :ok
 

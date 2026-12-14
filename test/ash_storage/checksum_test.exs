@@ -240,15 +240,16 @@ defmodule AshStorage.ChecksumTest do
     end
 
     test "checks a direct upload's declared checksum at confirmation, and keeps none" do
-      {:ok, upload} =
-        Operations.prepare_direct_upload(NoChecksumPost, :doc,
-          filename: "h.txt",
-          byte_size: 5,
-          checksum: "md5:" <> @md5
-        )
+      prepare = fn ->
+        {:ok, upload} =
+          Operations.prepare_direct_upload(NoChecksumPost, :doc,
+            filename: "h.txt",
+            byte_size: byte_size(@data),
+            checksum: "md5:" <> @md5
+          )
 
-      blob = prepared_blob!(upload, NoChecksumStorage.Blob)
-      {:ok, _} = Store.upload(blob.key, source("tampered"), Context.new([]))
+        prepared_blob!(upload, NoChecksumStorage.Blob)
+      end
 
       attach = fn blob ->
         NoChecksumPost
@@ -259,9 +260,15 @@ defmodule AshStorage.ChecksumTest do
         |> Ash.update()
       end
 
+      # other bytes of the declared size
+      blob = prepare.()
+      {:ok, _} = Store.upload(blob.key, source("HELLO WORLD"), Context.new([]))
+
       assert {:error, error} = attach.(blob)
       assert Exception.message(error) =~ "checksum"
+      refute Store.exists?(blob.key)
 
+      blob = prepare.()
       {:ok, _} = Store.upload(blob.key, source(@data), Context.new([]))
       assert {:ok, _} = attach.(blob)
       assert read_blob(blob).checksum == nil
@@ -269,7 +276,10 @@ defmodule AshStorage.ChecksumTest do
 
     test "fills in none from the service at confirmation" do
       {:ok, upload} =
-        Operations.prepare_direct_upload(NoChecksumPost, :doc, filename: "h.txt", byte_size: 5)
+        Operations.prepare_direct_upload(NoChecksumPost, :doc,
+          filename: "h.txt",
+          byte_size: byte_size(@data)
+        )
 
       blob = prepared_blob!(upload, NoChecksumStorage.Blob)
       {:ok, _} = Store.upload(blob.key, source(@data), Context.new([]))
@@ -380,7 +390,13 @@ defmodule AshStorage.ChecksumTest do
         })
         |> Ash.update()
 
-      {result, Ash.get!(ReportingStorage.Blob, blob.id, action: :read_blobs, authorize?: false)}
+      row =
+        case Ash.get(ReportingStorage.Blob, blob.id, action: :read_blobs, authorize?: false) do
+          {:ok, row} -> row
+          {:error, _} -> nil
+        end
+
+      {result, row}
     end
 
     test "stores the blob with no checksum when neither declares one" do
@@ -402,6 +418,8 @@ defmodule AshStorage.ChecksumTest do
       assert {{:error, error}, %{state: :pending}} =
                confirm("sha256:" <> @sha256, {:sha256, @other})
 
+      assert Store.list_keys() == []
+
       assert %Ash.Error.Invalid{
                errors: [
                  %AshStorage.Error.ChecksumMismatch{
@@ -413,12 +431,20 @@ defmodule AshStorage.ChecksumTest do
              } = error
     end
 
-    test "cannot be verified when the service reports another algorithm, or none" do
+    test "is a mismatch when the service reports another algorithm, or none" do
       for reported <- [{:md5, @md5}, nil] do
-        assert {{:error, error}, %{state: :pending}} =
-                 confirm("sha256:" <> @sha256, reported)
+        assert {{:error, error}, %{state: :pending}} = confirm("sha256:" <> @sha256, reported)
+        assert Store.list_keys() == []
 
-        assert Exception.message(error) =~ "checksum_unverifiable"
+        assert %Ash.Error.Invalid{
+                 errors: [
+                   %AshStorage.Error.ChecksumMismatch{
+                     algorithm: :sha256,
+                     expected: @sha256,
+                     actual: nil
+                   }
+                 ]
+               } = error
       end
     end
 
@@ -534,6 +560,8 @@ defmodule AshStorage.ChecksumTest do
                error
 
       assert Exception.message(error) =~ "the md5 checksum of the file does not match"
+      refute Store.exists?(blob.key)
+      assert %{state: :pending} = Ash.get!(Blob, blob.id, action: :read_blobs, authorize?: false)
     end
 
     test "is analyzed after a verified download, and not when the file changed" do
@@ -641,7 +669,7 @@ defmodule AshStorage.ChecksumTest do
       assert Ash.get!(Blob, blob.id, action: :read_blobs).checksum == "sha256:" <> @sha256
     end
 
-    test "that is a SHA-256 on a pending row cannot be confirmed against the service" do
+    test "that is a SHA-256 on a pending row is a mismatch against a service that reports an MD5" do
       blob = stored_blob("sha256:" <> @sha256, :pending)
 
       assert {:error, error} =
@@ -651,7 +679,11 @@ defmodule AshStorage.ChecksumTest do
                })
                |> Ash.update()
 
-      assert Exception.message(error) =~ "checksum_unverifiable"
+      assert %Ash.Error.Invalid{
+               errors: [%AshStorage.Error.ChecksumMismatch{algorithm: :sha256, actual: nil}]
+             } = error
+
+      refute Store.exists?(blob.key)
     end
 
     test "that cannot be read is refused" do

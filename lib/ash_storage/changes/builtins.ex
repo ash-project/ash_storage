@@ -82,8 +82,10 @@ defmodule AshStorage.Changes.Builtins do
   here, or names no blob that can be attached, fails the action with an
   `Ash.Error.Changes.InvalidArgument` on the argument, "is not a valid signed
   blob id"; an expired one with "is an expired signed blob id". The blob is
-  confirmed with the service before the record is written; see the
-  "Direct Uploads" guide.
+  confirmed with the service before the record is written, and a direct
+  upload that is not what was declared is deleted, its blob left pending;
+  see the "Direct
+  Uploads" guide.
 
   ## Options
 

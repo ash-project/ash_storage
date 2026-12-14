@@ -35,8 +35,9 @@ any name and type; everything that refers to a blob takes its type.
 be accepted by actions you declare. Private attributes are on the records your
 code loads but nowhere else: not in API layers, filters from outside, or the
 input of any action. Expose one with a calculation if you need to, such as
-`calculate :stored_checksum, :string, expr(checksum), public?: true`. `byte_size` is
-`NULL` until a direct upload is confirmed. `checksum` is `"sha256:<base64>"`
+`calculate :stored_checksum, :string, expr(checksum), public?: true`. A direct upload's
+`byte_size` is the declared size until the upload is confirmed, and then
+the size the service reports. `checksum` is `"sha256:<base64>"`
 for a file the library uploads, `"md5:<base64>"` for a direct upload, and
 `NULL` for a blob of a service that does not grant `:logical_checksum`; a
 value without a tag, written before the tag, is an MD5. See
@@ -98,7 +99,8 @@ the action of its name; see `AshStorage.BlobResource`.
 An attach that uploads a file creates its blob `pending`, uploads, and makes
 it `stored`, all before the action's transaction; if the action fails, the
 blob is purged again. An attach that adopts a `pending` blob confirms the
-upload and makes it `stored`; a `purging` blob cannot be attached. The one
+upload and makes it `stored`, or deletes the upload and leaves the row
+`pending` when it does not match what was declared; a `purging` blob cannot be attached. The one
 way back from `purging` is a purge that finds an attachment row still
 referencing the blob: it refuses the blob, puts it back to `stored` and logs
 a warning. `AshStorage.Operations.purge_marked/2` purges the `purging` blobs

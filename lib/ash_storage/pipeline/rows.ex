@@ -169,15 +169,18 @@ defmodule AshStorage.Pipeline.Rows do
 
   @doc """
   Updates `blob` through `action` with `attrs`, which may only name the
-  attributes the library changes after a blob is created, and on a variant's
-  row its status, key, service and file attributes.
+  attributes the library changes after a blob is created, on a `:pending`
+  blob also its size, which a direct upload's confirmation writes, and on a
+  variant's row its status, key, service and file attributes.
   """
   @spec update_blob(struct(), atom(), map(), keyword()) :: {:ok, struct()} | {:error, term()}
   def update_blob(blob, action, attrs, opts) do
     updatable =
-      if Map.get(blob, :variant_of_blob_id),
-        do: @updatable ++ @variant_updatable,
-        else: @updatable
+      cond do
+        Map.get(blob, :variant_of_blob_id) -> @updatable ++ @variant_updatable
+        Map.get(blob, :state) == :pending -> @updatable ++ [:byte_size]
+        true -> @updatable
+      end
 
     case Map.keys(attrs) -- updatable do
       [] ->

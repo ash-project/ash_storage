@@ -290,6 +290,10 @@ root: "/var/files"}`.
   `range: {first, last}` when it grants `:range`.
 - `head/2` reports the size, a checksum of the bytes as `{:sha256,
   base64}` or `{:md5, base64}` or `nil`, and a content type or `nil`.
+  The size is the number of bytes `stream/3` yields for the key: the
+  attach of a direct upload compares it, the content type and the
+  checksum with what was declared, and refuses an upload whose size the
+  service cannot tell.
 - `delete/2` returns `:ok`, also for a key that holds no file.
 - `url/3` and `direct_upload/3`, when the service grants `:url` and
   `:direct_upload`.

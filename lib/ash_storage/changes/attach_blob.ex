@@ -25,8 +25,11 @@ defmodule AshStorage.Changes.AttachBlob do
   attachment. An id that cannot be used here is an
   `Ash.Error.Changes.InvalidArgument` on the argument.
 
-  The blob is confirmed with the service before the record is written. The
-  attachment's analyzers and variants then run as for any other attach, which
+  The blob is confirmed with the service before the record is written: a
+  direct upload whose size, content type or checksum is not what was
+  declared, or whose size is over the attachment's limit, fails the action
+  and is deleted, its blob left pending; see "What the attach compares" in the
+  direct uploads guide. The attachment's analyzers and variants then run as for any other attach, which
   downloads the object when an eager analyzer or an eager variant needs its
   bytes. For `has_one_attached`, replaces any existing attachment (purging the
   old file). For `has_many_attached`, appends. Attaching a blob that is already

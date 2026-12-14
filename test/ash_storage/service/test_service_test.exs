@@ -173,6 +173,10 @@ defmodule AshStorage.Service.TestServiceTest do
       assert {:ok, %{checksum: {:md5, ^md5}}} = TestService.head(key, ctx)
 
       assert TestService.put_direct(target, "hello") == {:error, :used}
+
+      # once the file is deleted, the target takes an upload again
+      :ok = TestService.delete(key, ctx)
+      assert TestService.put_direct(target, "hello") == :ok
     end
 
     test "refuses another size, type or checksum, and stores nothing",
