@@ -103,43 +103,90 @@ defmodule AshStorage.Service.Disk do
   end
 
   @impl true
-  # sobelow_skip ["Traversal.FileModule"]
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
+    {:sha256, expected} = source.checksum
+
+    write_chunks = fn file, write ->
+      source
+      |> AshStorage.Service.Source.stream()
+      |> Enum.reduce_while({:ok, file, nil}, fn chunk, {:ok, file, nil} ->
+        case write.(file, chunk) do
+          {:ok, file} -> {:cont, {:ok, file, nil}}
+          {:error, reason} -> {:halt, {:error, reason, nil}}
+        end
+      end)
+    end
+
+    accept = fn _byte_size, sha256 ->
+      if sha256 == expected, do: :ok, else: {:error, {:mismatch, sha256}}
+    end
+
+    case write(key, ctx, write_chunks, accept) do
+      {:ok, _written, nil} -> {:ok, %{}}
+      {:error, reason, nil} -> {:error, upload_error(ctx, key, source, reason)}
+    end
+  end
+
+  @doc false
+  # Writes a file under `key` from the chunks `write_chunks` writes, the
+  # only place that does, shared with `AshStorage.Plug.DiskUpload` so that a
+  # direct upload is written where and as `upload/3` writes. `write_chunks`
+  # is given the open file and a function that writes one chunk to it,
+  # `write.(file, chunk)`, which returns `{:ok, file}` with the file to write
+  # the next chunk to, or `{:error, reason}`. It returns
+  # `{:ok, file, acc}` once it has written them all, or
+  # `{:error, reason, acc}`; `acc` is handed back. The file is written
+  # beside the key, `<key>.upload-<random>`, and renamed over it when
+  # `accept` returns `:ok` for the size and the SHA-256 of what was written,
+  # so a failure leaves the key as it was; the file beside it is removed
+  # after a failure, an error or a raise. Returns
+  # `{:ok, %{byte_size: size, sha256: base64}, acc}` or
+  # `{:error, reason, acc}`, with a reason of the file system, of
+  # `write_chunks` or of `accept`.
+  @spec write(
+          AshStorage.Service.key(),
+          AshStorage.Service.Context.t(),
+          (file, (file, binary() -> {:ok, file} | {:error, term()}) ->
+             {:ok, file, acc} | {:error, term(), acc}),
+          (non_neg_integer(), String.t() -> :ok | {:error, term()})
+        ) ::
+          {:ok, %{byte_size: non_neg_integer(), sha256: String.t()}, acc}
+          | {:error, term(), acc}
+        when acc: term(), file: term()
+  # sobelow_skip ["Traversal.FileModule"]
+  def write(key, %AshStorage.Service.Context{} = ctx, write_chunks, accept) do
     owner_only? = owner_only!(ctx.service_opts)
 
     with {:ok, safe_path} <- path(key, ctx),
          :ok <- ensure_directory(Path.dirname(safe_path), owner_only?) do
-      # Written beside the file and renamed over it when what was written
-      # matches the source, so a mismatch leaves the key as it was
       temp_path = safe_path <> ".upload-" <> Base.url_encode64(:crypto.strong_rand_bytes(9))
 
-      result =
-        try do
-          write_checked(temp_path, safe_path, source, owner_only?)
-        after
-          # gone after the rename; there after a mismatch, an error or a raise
-          _ = File.rm(temp_path)
-        end
+      try do
+        with {:ok, written, acc} <- write_temp(temp_path, owner_only?, write_chunks) do
+          case accept.(written.byte_size, written.sha256) do
+            :ok ->
+              case File.rename(temp_path, safe_path) do
+                :ok -> {:ok, written, acc}
+                {:error, reason} -> {:error, reason, acc}
+              end
 
-      case result do
-        :ok -> {:ok, %{}}
-        {:error, error} -> {:error, upload_error(ctx, key, source, error)}
+            {:error, reason} ->
+              {:error, reason, acc}
+          end
+        end
+      after
+        # gone after the rename; there after a refusal, an error or a raise
+        _ = File.rm(temp_path)
       end
     else
-      {:error, reason} -> {:error, error(ctx, :upload, key, reason)}
+      {:error, reason} -> {:error, reason, nil}
     end
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
-  defp write_checked(temp_path, path, source, owner_only?) do
-    {:sha256, expected} = source.checksum
-
-    with :ok <- prepare_file(temp_path, owner_only?),
-         {:ok, ^expected} <- write_file(temp_path, source) do
-      File.rename(temp_path, path)
-    else
-      {:ok, actual} -> {:error, {:mismatch, actual}}
-      {:error, _reason} = error -> error
+  defp write_temp(temp_path, owner_only?, write_chunks) do
+    case prepare_file(temp_path, owner_only?) do
+      :ok -> write_file(temp_path, write_chunks)
+      {:error, reason} -> {:error, reason, nil}
     end
   end
 
@@ -169,26 +216,34 @@ defmodule AshStorage.Service.Disk do
     end
   end
 
-  # Writes the source and returns the SHA-256 of what was written
+  # Writes what `write_chunks` writes, and returns the size and the SHA-256
+  # of what was written
   # sobelow_skip ["Traversal.FileModule"]
-  defp write_file(path, source) do
-    with {:ok, device} <- File.open(path, [:write, :binary]) do
-      try do
-        source
-        |> AshStorage.Service.Source.stream()
-        |> Enum.reduce_while({:ok, :crypto.hash_init(:sha256)}, fn chunk, {:ok, hash} ->
-          case :file.write(device, chunk) do
-            :ok -> {:cont, {:ok, :crypto.hash_update(hash, chunk)}}
-            {:error, _} = error -> {:halt, error}
+  defp write_file(path, write_chunks) do
+    case File.open(path, [:write, :binary]) do
+      {:ok, device} ->
+        try do
+          case write_chunks.({device, 0, :crypto.hash_init(:sha256)}, &write_chunk/2) do
+            {:ok, {_device, size, hash}, acc} ->
+              {:ok, %{byte_size: size, sha256: hash |> :crypto.hash_final() |> Base.encode64()},
+               acc}
+
+            {:error, _reason, _acc} = error ->
+              error
           end
-        end)
-        |> case do
-          {:ok, hash} -> {:ok, hash |> :crypto.hash_final() |> Base.encode64()}
-          error -> error
+        after
+          File.close(device)
         end
-      after
-        File.close(device)
-      end
+
+      {:error, reason} ->
+        {:error, reason, nil}
+    end
+  end
+
+  defp write_chunk({device, size, hash}, chunk) do
+    case :file.write(device, chunk) do
+      :ok -> {:ok, {device, size + IO.iodata_length(chunk), :crypto.hash_update(hash, chunk)}}
+      {:error, _reason} = error -> error
     end
   end
 

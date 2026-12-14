@@ -190,6 +190,59 @@ defmodule AshStorage.Service.DiskTest do
     end
   end
 
+  describe "write/4, which writes a file from chunks" do
+    # Writes `chunks`, and returns `stop` in place of the chunk `:stop`
+    defp writer(chunks, stop \\ nil) do
+      fn file, write ->
+        Enum.reduce_while(chunks, {:ok, file, :acc}, fn
+          :stop, {:ok, _file, acc} ->
+            {:halt, {:error, stop, acc}}
+
+          chunk, {:ok, file, acc} ->
+            case write.(file, chunk) do
+              {:ok, file} -> {:cont, {:ok, file, acc}}
+              {:error, reason} -> {:halt, {:error, reason, acc}}
+            end
+        end)
+      end
+    end
+
+    defp accept_all(_byte_size, _sha256), do: :ok
+
+    test "returns the size and the SHA-256 of what it wrote", %{ctx: ctx, root: root} do
+      sha256 = Base.encode64(:crypto.hash(:sha256, "hello world"))
+
+      assert {:ok, %{byte_size: 11, sha256: ^sha256}, :acc} =
+               Disk.write("a/test.txt", ctx, writer(["hello", " ", "world"]), &accept_all/2)
+
+      assert File.read!(Path.join(root, "a/test.txt")) == "hello world"
+    end
+
+    test "a failure half-way leaves no file and no file beside it", %{ctx: ctx, root: root} do
+      assert {:error, :too_long, :acc} =
+               Disk.write(
+                 "a/test.txt",
+                 ctx,
+                 writer(["hello", :stop, "world"], :too_long),
+                 &accept_all/2
+               )
+
+      assert File.ls!(Path.join(root, "a")) == []
+    end
+
+    test "a refusal of what was written leaves the file the key held", %{ctx: ctx, root: root} do
+      {:ok, _} = Disk.upload("test.txt", source("before"), ctx)
+
+      assert {:error, {:size, 5}, :acc} =
+               Disk.write("test.txt", ctx, writer(["after"]), fn size, _ ->
+                 {:error, {:size, size}}
+               end)
+
+      assert File.ls!(root) == ["test.txt"]
+      assert File.read!(Path.join(root, "test.txt")) == "before"
+    end
+  end
+
   describe "head/2" do
     test "reports the size and the SHA-256 of the file", %{ctx: ctx} do
       {:ok, _} = Disk.upload("test.txt", source("hello"), ctx)
