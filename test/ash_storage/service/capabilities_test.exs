@@ -104,7 +104,7 @@ defmodule AshStorage.Service.CapabilitiesTest do
     assert [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition] ==
              AshStorage.Service.Test.capabilities(ctx)
 
-    assert [:direct_upload, :logical_checksum, :serve_by_key, :url] ==
+    assert [:direct_upload, :logical_checksum, :range, :serve_by_key, :url] ==
              AshStorage.Service.S3.capabilities(ctx)
 
     assert [:direct_upload, :logical_checksum, :serve_by_key, :url] ==

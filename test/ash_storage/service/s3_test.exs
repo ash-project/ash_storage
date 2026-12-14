@@ -453,6 +453,143 @@ defmodule AshStorage.Service.S3Test do
       assert {:ok, %{checksum: nil}} = S3.head("k", answering(200))
     end
 
+    test "a read sends no range, and a range is S3's Range header" do
+      assert {:ok, stream} = S3.stream("k", answering(200, "0123456789"), [])
+      assert "0123456789" == Enum.join(stream)
+      assert_receive {:fixed_http_request, "GET " <> _ = whole}
+      refute whole =~ ~r/\r\nrange:/i
+
+      assert {:ok, stream} = S3.stream("k", answering(206, "2345"), range: {2, 5})
+      assert "2345" == Enum.join(stream)
+      assert_receive {:fixed_http_request, "GET " <> _ = part}
+      assert part =~ ~r/\r\nrange: bytes=2-5(\r\n|$)/i
+
+      assert {:ok, _stream} = S3.stream("k", answering(206, "789"), range: {7, nil})
+      assert_receive {:fixed_http_request, "GET " <> _ = rest}
+      assert rest =~ ~r/\r\nrange: bytes=7-(\r\n|$)/i
+    end
+
+    test "a range past the end is empty, and a range answered with the whole object is Unavailable" do
+      assert {:ok, []} =
+               S3.stream("k", answering(416, s3_error("InvalidRange")), range: {12, 14})
+
+      assert {:error, %Error.Unavailable{operation: :stream, key: "k", reason: :range_ignored}} =
+               S3.stream("k", answering(200, "0123456789"), range: {2, 5})
+    end
+
+    test "a full read pool fails reads within `:read_pool_timeout`, and not the other requests" do
+      url =
+        FixedHttpServer.start_script([
+          {200, [{"content-length", "100000"}], ["abc", :stall]},
+          {200, [], ""}
+        ])
+
+      # The wait is an option of the request, not of the pool: the read that
+      # holds the pool waits long, the reads that must fail briefly, on one pool.
+      ctx = fn wait ->
+        Context.new(
+          bucket: "b",
+          region: "us-east-1",
+          endpoint_url: url,
+          access_key_id: "AKIATEST",
+          secret_access_key: "test-secret",
+          read_pool_size: 1,
+          read_pool_timeout: wait
+        )
+      end
+
+      assert {:ok, held} = S3.stream("k", ctx.(30_000), [])
+      ctx = ctx.(50)
+
+      assert {:ok, _} = S3.head("k", ctx)
+      assert {:ok, %{}} = S3.upload("other", source("data"), ctx)
+      assert :ok = S3.delete("other", ctx)
+
+      full = %Error.Unavailable{operation: :stream, key: "k", reason: :pool_timeout}
+      started = System.monotonic_time(:millisecond)
+      assert {:error, ^full} = S3.stream("k", ctx, [])
+      waited = System.monotonic_time(:millisecond) - started
+      # 50 ms asked, where the default is 5 seconds
+      assert waited < 2_000
+      # a whole read goes through the read pool too
+      assert {:error, ^full} = read(S3, "k", ctx)
+
+      assert {:halted, nil} = Enumerable.reduce(held, {:halt, nil}, fn _, acc -> {:halt, acc} end)
+    end
+
+    @tag capture_log: true
+    test "a read offers the configured TLS versions, as the other requests do" do
+      # A server that accepts TLS 1.3 only: it refuses a client that offers
+      # TLS 1.2 alone with the alert `protocol_version`, and goes on past the
+      # version with a client that offers TLS 1.3. No handshake completes;
+      # the certificate is made here.
+      key = {:namedCurve, :secp256r1}
+      chain = %{root: [key: key], intermediates: [], peer: [key: key]}
+
+      %{server_config: server_config} =
+        :public_key.pkix_test_data(%{server_chain: chain, client_chain: chain})
+
+      {:ok, listen} =
+        :ssl.listen(
+          0,
+          [ip: {127, 0, 0, 1}, versions: [:"tlsv1.3"], active: false] ++ server_config
+        )
+
+      on_exit(fn -> :ssl.close(listen) end)
+      {:ok, {_, port}} = :ssl.sockname(listen)
+      test = self()
+      spawn_link(fn -> accept_tls(listen, test) end)
+
+      ctx = fn opts ->
+        Context.new(
+          [
+            bucket: "b",
+            region: "us-east-1",
+            endpoint_url: "https://localhost:#{port}",
+            access_key_id: "AKIATEST",
+            secret_access_key: "test-secret"
+          ] ++ opts
+        )
+      end
+
+      assert {:error, _} = S3.stream("k", ctx.([]), [])
+      assert_receive {:tls_handshake, {:error, {:tls_alert, {:protocol_version, _}}}}, 5_000
+
+      assert {:error, _} = S3.head("k", ctx.([]))
+      assert_receive {:tls_handshake, {:error, {:tls_alert, {:protocol_version, _}}}}, 5_000
+
+      assert {:error, _} = S3.stream("k", ctx.(tls_versions: "tlsv1.3"), [])
+      assert_receive {:tls_handshake, result}, 5_000
+      refute match?({:error, {:tls_alert, {:protocol_version, _}}}, result)
+    end
+
+    defp accept_tls(listen, test) do
+      case :ssl.transport_accept(listen) do
+        {:ok, socket} ->
+          send(test, {:tls_handshake, :ssl.handshake(socket, 5_000)})
+          accept_tls(listen, test)
+
+        {:error, _} ->
+          :ok
+      end
+    end
+
+    test "a read pool option that is not a positive integer is Invalid, and nothing is sent" do
+      for {option, reason} <- [
+            read_pool_size: :invalid_read_pool_size,
+            read_pool_timeout: :invalid_read_pool_timeout
+          ],
+          value <- [0, "5"] do
+        ctx = answering(200, "data")
+        ctx = %{ctx | service_opts: Keyword.put(ctx.service_opts, option, value)}
+
+        assert {:error, %Error.Invalid{operation: :stream, key: "k", reason: ^reason}} =
+                 S3.stream("k", ctx, [])
+
+        refute_received {:fixed_http_request, _}
+      end
+    end
+
     test "no error holds the response body or a credential" do
       body = s3_error("AccessDenied") <> "<Message>secret detail</Message>"
       {:error, error} = read(S3, "k", answering(403, body))

@@ -19,6 +19,15 @@ defmodule AshStorage.OperationsDownloadTest do
     def stream(_key, _ctx, opts), do: raise("stream/3 was called with #{inspect(opts)}")
   end
 
+  defmodule NoRange do
+    @moduledoc false
+    # Grants nothing, and fails the test if it is asked to read
+    use AshStorage.Test.StubService
+
+    @impl true
+    def stream(_key, _ctx, opts), do: raise("stream/3 was called with #{inspect(opts)}")
+  end
+
   defp create_post! do
     AshStorage.Test.Post
     |> Ash.Changeset.for_create(:create, %{title: "p"})
@@ -123,11 +132,9 @@ defmodule AshStorage.OperationsDownloadTest do
       assert collect(enum) == "h"
     end
 
-    test "with a range is Unsupported for a service that does not grant :range, such as S3" do
+    test "with a range is Unsupported for a service that does not grant :range" do
       Application.put_env(:ash_storage, AshStorage.Test.Blob,
-        services: [
-          configurable: {AshStorage.Service.S3, bucket: "b", endpoint_url: "http://127.0.0.1:1"}
-        ]
+        services: [configurable: {NoRange, []}]
       )
 
       on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)

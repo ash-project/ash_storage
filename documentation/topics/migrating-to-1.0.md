@@ -2939,6 +2939,35 @@ end
 
 See [What the attach compares](direct-uploads.md#what-the-attach-compares).
 
+## S3 and Azure need Req 0.7
+
+What changed (#90): the S3 and Azure services need Req 0.7 or later,
+where Req 0.5 was allowed. `AshStorage.Service.S3` reads an object as
+the stream is consumed, on a pool of connections apart from its other
+requests, sized by the new options `:read_pool_size` (50 by default) and
+`:read_pool_timeout` (5000 milliseconds by default). Before, a read went
+through the pool of the other requests, with Finch's 50 connections for
+all of them. An application can now have up to `:read_pool_size`
+connections to the endpoint for reads besides those of its other
+requests. A read that finds the read pool full waits
+`:read_pool_timeout` and is `AshStorage.Error.Unavailable` with the
+reason `:pool_timeout`, where Finch's `RuntimeError` was raised.
+`AshStorage.Services.validate!/1` and the blob resource's verifier
+report a value of either option that is not a positive integer.
+
+Who this affects: applications that have Req 0.5 or 0.6 among their
+dependencies, whether or not they use S3 or Azure, since their
+dependencies no longer resolve; applications that hold many S3 reads
+open at once.
+
+What to do: update Req to 0.7 or later. Set `:read_pool_size` where more
+than 50 reads of an endpoint are open at once.
+
+```elixir
+# mix.exs
+{:req, "~> 0.7"}
+```
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
@@ -3334,8 +3363,8 @@ first byte is returned, a key that holds nothing being
 the middle of the read is raised as one of the exceptions of
 `AshStorage.Error`. Its third argument holds options: `:range`, `{first,
 last}` in bytes, is passed only to a service that grants the new `:range`
-capability. Disk and the test service grant it, and a Mirror when every
-child does; S3 and Azure do not yet, and read the whole object.
+capability. Disk, S3 and the test service grant it, and a Mirror when
+every child does; Azure does not yet, and reads the whole blob.
 `AshStorage.Operations.stream_download/2` takes `range:`, and returns
 `AshStorage.Error.Unsupported` for a service that does not grant it.
 

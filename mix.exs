@@ -195,7 +195,7 @@ defmodule AshStorage.MixProject do
       {:plug, "~> 1.14", optional: true},
       {:plug_crypto, "~> 1.2 or ~> 2.0", optional: true},
       {:mime, "~> 2.0", optional: true},
-      {:req, "~> 0.5", optional: true},
+      {:req, "~> 0.7", optional: true},
       {:req_s3, "~> 0.2", optional: true},
       {:ash_oban, "~> 0.7", optional: true},
       {:ash_postgres, "~> 2.0", only: [:dev, :test]},

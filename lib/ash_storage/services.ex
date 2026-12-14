@@ -342,7 +342,9 @@ defmodule AshStorage.Services do
   - an `AshStorage.Service.Mirror` whose children are not declared, name
     the Mirror itself, are Mirrors, or are named twice;
   - `:mirrors` or `:services` on a service that is not a Mirror, which
-    would ignore them.
+    would ignore them;
+  - `:read_pool_size` or `:read_pool_timeout` of an `AshStorage.Service.S3`
+    that is not a positive integer.
 
   The message names the blob resources, the services and the modules, and
   holds no option value. It returns `:ok` when there is no problem. It calls
@@ -441,7 +443,8 @@ defmodule AshStorage.Services do
 
         stray =
           AshStorage.Service.Mirror.stray_option_problems(name, module, opts) ++
-            removed_option_problems(name, module, opts)
+            removed_option_problems(name, module, opts) ++
+            read_pool_problems(name, module, opts)
 
         stray = Enum.map(stray, &"#{inspect(blob_resource)}: #{&1}")
 
@@ -478,6 +481,22 @@ defmodule AshStorage.Services do
         Keyword.has_key?(opts, option) do
       "#{inspect(name)} is defined with `#{inspect(option)}`, which #{inspect(module)} " <>
         "no longer reads: #{reason}. Remove the option."
+    end
+  end
+
+  # The bundled services that read on a pool of `:read_pool_size`
+  @read_pool_services [AshStorage.Service.S3]
+
+  @doc false
+  # A read pool option of a bundled service that is not a positive integer.
+  # A value from `:tenant_opts` is checked at the read.
+  @spec read_pool_problems(atom(), module(), keyword()) :: [String.t()]
+  def read_pool_problems(name, module, opts) do
+    for option <- [:read_pool_size, :read_pool_timeout],
+        module in @read_pool_services,
+        Keyword.has_key?(opts, option),
+        not AshStorage.Service.HttpStream.positive_integer?(Keyword.get(opts, option)) do
+      "#{inspect(name)} is defined with `#{inspect(option)}` that is not a positive integer"
     end
   end
 

@@ -39,11 +39,37 @@ if Code.ensure_loaded?(ReqS3) do
     - `:public_base_url` - base URL for file URLs, such as a CDN or custom
       domain. The bucket name is not added. Not used for presigned URLs
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
+    - `:read_pool_size` - the most reads of the endpoint open at once, a
+      positive integer (default: `50`). See "Reads" below
+    - `:read_pool_timeout` - how long a read waits for a connection of the
+      read pool, in milliseconds (default: `5000`)
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum`, `:serve_by_key` and `:url`. Not
-    `:range` yet: `stream/3` reads the whole object.
+    `:direct_upload`, `:logical_checksum`, `:range`, `:serve_by_key` and
+    `:url`. `stream/3` reads the object as the stream is consumed, a chunk
+    at a time, and a range with S3's `Range` header.
+
+    ## Reads
+
+    A read holds one connection of a pool apart from the service's other
+    requests until it is read to the end, halted, or left for 60 seconds
+    without a chunk taken. The pool has `:read_pool_size` connections and
+    is shared by the services with the same size and TLS options that talk
+    to the same endpoint: for S3, every bucket of a region. Whole reads go
+    through it too: `AshStorage.Operations.download/2`, analyzers and
+    variants. Each distinct `:read_pool_size` and set of TLS options starts
+    a pool that is not stopped while the application runs, so a size that
+    comes from `:tenant_opts` should take few values; tenants with the same
+    size share a pool. A read that finds no connection free within
+    `:read_pool_timeout` is `AshStorage.Error.Unavailable` with the reason
+    `:pool_timeout`; uploads, `head/2` and deletes are not held up by
+    reads. A stream can be read once: a second read raises
+    `AshStorage.Error.Unavailable` with the reason `:closed`, as does a
+    read after the 60 seconds. A server that answers a range with the whole
+    object gives `AshStorage.Error.Unavailable` with the reason
+    `:range_ignored`. Run with Req 0.7.5 and Finch 0.25.0 against RustFS,
+    over plain HTTP.
 
     With `presigned: true`, `url/3` returns a presigned `GET` URL, valid
     for `:expires_in` seconds, and the service grants `:url_disposition`:
@@ -59,7 +85,7 @@ if Code.ensure_loaded?(ReqS3) do
     use AshStorage.Service
 
     alias AshStorage.Error
-    alias AshStorage.Service.HttpErrors
+    alias AshStorage.Service.{HttpErrors, HttpStream}
 
     # The codes with which S3 refuses a body that does not match the checksum
     # sent with it
@@ -74,8 +100,8 @@ if Code.ensure_loaded?(ReqS3) do
     @impl true
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       if Keyword.get(opts, :presigned, false),
-        do: [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition],
-        else: [:direct_upload, :logical_checksum, :serve_by_key, :url]
+        do: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url]
     end
 
     @impl true
@@ -119,22 +145,32 @@ if Code.ensure_loaded?(ReqS3) do
       end
     end
 
-    # S3 does not grant `:range` yet: the body is read whole, in one chunk
+    # The body is read as the stream is consumed, one chunk for each demand.
+    # A range is S3's `Range` header.
     @impl true
-    def stream(key, %AshStorage.Service.Context{} = ctx, _opts) do
+    def stream(key, %AshStorage.Service.Context{} = ctx, opts) do
       full_key = prefixed_key(key, ctx)
+      range = Keyword.get(opts, :range)
+      headers = if range, do: [{"range", HttpStream.bytes(range)}], else: []
 
-      with {:ok, request} <- req(ctx, :stream, key),
-           {:ok, %{status: 200, body: body}} <-
-             Req.get(request, url: "/#{encode_key(full_key)}", decode_body: false) do
-        {:ok, if(body == "", do: [], else: [body])}
-      else
-        {:ok, %{status: status, body: body}} ->
-          {:error,
-           HttpErrors.from_status(ctx.service, :stream, key, status, HttpErrors.xml_code(body))}
-
-        {:error, %{__exception__: true} = error} ->
-          {:error, transport_or_error(ctx, :stream, key, error)}
+      with {:ok, pool} <- read_pool(ctx, key),
+           {:ok, request} <- req(ctx, :stream, key, pool) do
+        request
+        |> Req.merge(method: :get, url: "/#{encode_key(full_key)}", headers: headers)
+        |> HttpStream.open(
+          service: ctx.service,
+          key: key,
+          range: range,
+          error: fn response ->
+            HttpErrors.from_status(
+              ctx.service,
+              :stream,
+              key,
+              response.status,
+              HttpErrors.xml_code(response.body)
+            )
+          end
+        )
       end
     end
 
@@ -422,7 +458,21 @@ if Code.ensure_loaded?(ReqS3) do
 
     # -- Private helpers --
 
-    defp req(%AshStorage.Service.Context{} = ctx, operation, key) do
+    defp read_pool(ctx, key) do
+      case HttpStream.read_pool_options(ctx.service_opts) do
+        {:ok, pool} ->
+          {:ok, pool}
+
+        {:error, reason} ->
+          {:error,
+           %Error.Invalid{service: ctx.service, operation: :stream, key: key, reason: reason}}
+      end
+    end
+
+    # A request to the bucket. A read gives its pool, `{size, timeout}`: it
+    # is sent on a pool apart from the other requests, with the same TLS
+    # options.
+    defp req(%AshStorage.Service.Context{} = ctx, operation, key, read_pool \\ nil) do
       opts = ctx.service_opts
 
       with {:ok, {access_key_id, secret_access_key}} <- credentials(ctx, operation, key) do
@@ -450,12 +500,16 @@ if Code.ensure_loaded?(ReqS3) do
         transport_opts =
           [transport_opts: [versions: tls_versions]]
 
+        pool =
+          case read_pool do
+            nil -> [connect_options: transport_opts]
+            {size, timeout} -> [finch: HttpStream.read_pool(size, timeout, transport_opts)]
+          end
+
         {:ok,
          Req.new(
-           base_url: "#{endpoint}/#{bucket}",
-           aws_sigv4: sigv4_opts,
-           retry: :transient,
-           connect_options: transport_opts
+           [base_url: "#{endpoint}/#{bucket}", aws_sigv4: sigv4_opts, retry: :transient] ++
+             pool
          )}
       end
     end
@@ -510,12 +564,6 @@ if Code.ensure_loaded?(ReqS3) do
            %Error.Invalid{service: ctx.service, operation: operation, key: key, reason: reason}}
       end
     end
-
-    defp transport_or_error(_ctx, _operation, _key, %Error.Invalid{} = error), do: error
-    defp transport_or_error(_ctx, _operation, _key, %Error.ChecksumMismatch{} = error), do: error
-
-    defp transport_or_error(ctx, operation, key, exception),
-      do: HttpErrors.from_transport(ctx.service, operation, key, exception)
 
     defp resolve_credential(opts, key, env_key, default_env) do
       case Keyword.get(opts, key) || System.get_env(Keyword.get(opts, env_key) || default_env) do
