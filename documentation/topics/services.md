@@ -170,8 +170,14 @@ end
 An upload goes to the primary, then to each mirror; a read goes to the
 primary and falls through to the next child when the file is not there;
 a delete goes to every child. A Mirror grants what every child grants,
-and URLs from the primary. It takes no direct uploads. See
-`AshStorage.Service.Mirror`.
+and URLs from the primary.
+
+A Mirror takes no direct uploads. A direct upload goes from the client to
+one service; to a Mirror it would reach one child, and nothing would copy
+it to the others. Upload a mirrored attachment through the application,
+with `AshStorage.Operations.attach/4` or an `attach_file/2` change, which
+writes to every child; an attachment that takes direct uploads names
+another service. See `AshStorage.Service.Mirror`.
 
 ## Writing a service
 
