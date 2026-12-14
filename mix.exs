@@ -130,6 +130,7 @@ defmodule AshStorage.MixProject do
         ],
         Plugs: [
           AshStorage.Plug.DiskServe,
+          AshStorage.Plug.DiskUpload,
           AshStorage.Plug.Proxy,
           AshStorage.Plug.Redirect
         ],

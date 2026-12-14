@@ -1,9 +1,15 @@
 defmodule AshStorage.Service.DiskConformanceTest do
+  # Its targets are sent through `AshStorage.Plug.DiskUpload`
   use AshStorage.Service.Conformance,
-    service: fn ->
-      root = Path.join(System.tmp_dir!(), "ash_storage_disk_conformance")
-      {AshStorage.Service.Disk, root: root, base_url: "/files"}
-    end
+    service: &AshStorage.Test.Helpers.disk_conformance_service/0,
+    send: fn target, body ->
+      AshStorage.Test.Helpers.send_disk_target(
+        AshStorage.Test.Helpers.disk_conformance_service(),
+        target,
+        body
+      )
+    end,
+    binds: [:byte_size, :checksum]
 end
 
 defmodule AshStorage.Service.TestConformanceTest do

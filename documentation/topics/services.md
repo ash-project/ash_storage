@@ -497,7 +497,8 @@ for each entry of `binds:` sends a target what it does not take and
 expects a refusal, with nothing stored. Without `send:` it looks at the
 targets' shape only. The library's tests give the Test service and an
 S3 target by `PUT` all three, an S3 form by `POST` the size and the type,
-and an Azure target none, since its SAS binds neither the size nor the
+a Disk target, sent through `AshStorage.Plug.DiskUpload`, the size and the
+checksum, and an Azure target none, since its SAS binds neither the size nor the
 type; S3 was run against RustFS and Azure against Azurite. See
 `AshStorage.Service.Conformance`.
 

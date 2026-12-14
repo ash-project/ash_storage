@@ -51,6 +51,40 @@ defmodule AshStorage.Test.Helpers do
     end
   end
 
+  @doc """
+  Sends `body` to a target of `AshStorage.Service.Disk` through
+  `AshStorage.Plug.DiskUpload`, mounted at the service's `:upload_url` on
+  `service`, a `{AshStorage.Service.Disk, opts}` tuple, in a `Plug.Test`
+  connection, as the conformance suite's `:send`: the status of the plug's
+  answer.
+  """
+  def send_disk_target({AshStorage.Service.Disk, opts} = service, target, body) do
+    upload_url = Keyword.fetch!(opts, :upload_url)
+    path = String.replace_prefix(target.url, upload_url, "")
+
+    conn =
+      Enum.reduce(target.headers, Plug.Test.conn(target.method, path, body), fn {name, value},
+                                                                                conn ->
+        Plug.Conn.put_req_header(conn, name, value)
+      end)
+
+    conn =
+      AshStorage.Plug.DiskUpload.call(conn, AshStorage.Plug.DiskUpload.init(service: service))
+
+    {:ok, conn.status}
+  end
+
+  @doc "The Disk service of `AshStorage.Service.DiskConformanceTest`, which takes direct uploads."
+  def disk_conformance_service do
+    root = Path.join(System.tmp_dir!(), "ash_storage_disk_conformance")
+
+    {AshStorage.Service.Disk,
+     root: root,
+     base_url: "/files",
+     upload_url: "/uploads",
+     secret: "ash-storage-disk-conformance-secret-0123"}
+  end
+
   defp test_url_headers(%{"disposition" => disposition} = query) do
     disposition = String.to_existing_atom(disposition)
 

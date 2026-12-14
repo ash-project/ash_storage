@@ -75,7 +75,7 @@ defmodule AshStorage.TokenTest do
     test "on bad options and claims" do
       for {claims, opts} <- [
             {%{"s" => "k"}, []},
-            {%{"s" => "k"}, [purpose: :upload]},
+            {%{"s" => "k"}, [purpose: :unknown]},
             {%{s: "k"}, @download},
             {%{"e" => 1}, @download},
             {%{"a" => "x"}, @download},
@@ -206,7 +206,7 @@ defmodule AshStorage.TokenTest do
       token = Token.sign(%{"s" => "k"}, @secret, @download)
 
       assert_raise ArgumentError, fn -> Token.verify(token, @secret, []) end
-      assert_raise ArgumentError, fn -> Token.verify(token, @secret, purpose: :upload) end
+      assert_raise ArgumentError, fn -> Token.verify(token, @secret, purpose: :unknown) end
 
       for max <- [0, -1, "60", 1.5] do
         assert_raise ArgumentError, fn -> verify(token, max_lifetime_seconds: max) end
@@ -285,6 +285,37 @@ defmodule AshStorage.TokenTest do
       crafted = craft(%{"p" => "attach_blob", "i" => now(), "e" => now() + 60, "s" => "k"})
       assert Token.verify(crafted, @secret, @attach) == {:error, :invalid}
       assert verify(craft(valid_payload(%{"b" => "1"}))) == {:error, :invalid}
+    end
+  end
+
+  describe "the upload purpose" do
+    @upload [purpose: :upload]
+
+    test "signs and verifies its claims" do
+      claims = %{"s" => "covers/a b", "z" => 5, "c" => "c2hh"}
+      token = Token.sign(claims, @secret, @upload)
+
+      assert {:ok, verified} = Token.verify(token, @secret, @upload)
+      assert Map.drop(verified, ["i", "e"]) == Map.put(claims, "p", "upload")
+    end
+
+    test "and the download purpose do not take each other's tokens" do
+      upload = Token.sign(%{"s" => "k", "z" => 5}, @secret, @upload)
+      download = Token.sign(%{"s" => "k"}, @secret, @download)
+
+      assert verify(upload) == {:error, :wrong_purpose}
+      assert Token.verify(download, @secret, @upload) == {:error, :wrong_purpose}
+    end
+
+    test "takes no claim of another purpose" do
+      assert_raise ArgumentError, fn ->
+        Token.sign(%{"s" => "k", "d" => "x"}, @secret, @upload)
+      end
+
+      assert_raise ArgumentError, fn -> Token.sign(%{"z" => 5}, @secret, @download) end
+
+      crafted = craft(%{"p" => "upload", "i" => now(), "e" => now() + 60, "b" => "1"})
+      assert Token.verify(crafted, @secret, @upload) == {:error, :invalid}
     end
   end
 

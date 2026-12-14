@@ -3049,9 +3049,11 @@ before any blob is created. `AshStorage.Service.S3`,
 `AshStorage.Service.AzureBlob` and `AshStorage.Service.Test` grant it,
 AzureBlob not with a configured SAS token (see "Azure takes no direct
 uploads with a configured SAS token").
-`AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
-their `direct_upload/2` is removed: Disk's returned a URL that nothing
-received (#81), and a Mirror's went to its primary alone (#78). A name
+Their `direct_upload/2` is removed from `AshStorage.Service.Disk` and
+`AshStorage.Service.Mirror`. Disk's returned a URL that nothing received;
+Disk now grants `:direct_upload` with an `:upload_url` and a `:secret`,
+and `AshStorage.Plug.DiskUpload` receives the upload (#81). A Mirror's
+went to its primary alone, and a Mirror takes none (#78). A name
 outside the known capabilities raises `ArgumentError` naming the module,
 and `AshStorage.Services.validate!/1` reports it, as it reports a module
 without `capabilities/1` or `head/2`, one whose `capabilities/1` does not
@@ -3120,9 +3122,13 @@ Replace a call of `exists?/2` with `head/2`:
 {:ok, _info} = MyApp.Storage.CustomService.head(key, ctx)
 ```
 
-For an attachment on Disk or on a Mirror that took direct uploads, name a
-service that grants `:direct_upload` on that attachment, or upload through
-the server with `AshStorage.Operations.attach/4`.
+For an attachment on Disk that took direct uploads, give the service an
+`:upload_url` and a `:secret` and mount `AshStorage.Plug.DiskUpload` at
+the `:upload_url` (see [Disk](direct-uploads.md#disk)). The `:secret`
+also makes `url/3` return signed URLs, so mount `AshStorage.Plug.DiskServe`
+with the same `:secret`. For an attachment on a Mirror, name a service that grants `:direct_upload` on that
+attachment, or upload through the server with
+`AshStorage.Operations.attach/4`.
 
 ### `upload/3` receives a source and returns a state
 
