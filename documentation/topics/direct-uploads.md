@@ -16,7 +16,8 @@ Direct uploads require a storage service that can delegate client uploads via si
 `AshStorage.Service.S3` supports S3 presigned URLs/forms, and
 `AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs. A service
 takes direct uploads when it grants `:direct_upload` (see "Capabilities" in
-`AshStorage.Service`): S3, AzureBlob and the Test service do;
+`AshStorage.Service`): S3, AzureBlob with an account key and the Test
+service do; AzureBlob with a configured SAS token,
 `AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
 `AshStorage.Operations.prepare_direct_upload/3` returns
 `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}` for an
@@ -96,8 +97,8 @@ Azure-specific checklist:
 - Create the blob container before uploads begin; the service creates blobs, not containers.
 - Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers of the target: `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`.
 - Prefer `:account_key_env` or `:sas_token_env` over literal secrets in source. Literal `:account_key` and `:sas_token` values, set in `config/runtime.exs` for example, work as well: a blob's row holds only the name of its service, so every operation uses the definition as it is configured then.
-- If shared-key access is disabled on the storage account, configure a pre-generated SAS with `:sas_token_env` for now; managed identity / Azure AD user-delegation SAS support is not implemented yet.
-- If you provide a static SAS token via `:sas_token`/`:sas_token_env`, it is reused for every Azure operation. Use a container/account SAS with the needed permissions: read (`r`) for URLs/downloads/existence checks, create/write (`c`, `w`) for uploads/direct uploads, and delete (`d`) for purges.
+- Direct uploads need an account key, from which the service signs a SAS for one blob. With a SAS token configured by `:sas_token` or `:sas_token_env`, the service takes no direct uploads, because the target would hand the token itself to the client, and `prepare_direct_upload/3` returns `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}` before any blob is created. Managed identity / Azure AD user-delegation SAS support is not implemented yet.
+- A static SAS token is reused for every other Azure operation. Use a container/account SAS with the needed permissions: read (`r`) for URLs/downloads/existence checks, create/write (`c`, `w`) for uploads, and delete (`d`) for purges.
 
 Add an `attach_blob/2` change to your create or update actions. The function is imported into
 every resource that uses the `AshStorage` extension; the argument defaults to the attachment's
@@ -174,8 +175,8 @@ The result is an `AshStorage.DirectUpload`, with:
   service requires them
 - `:fields` — a map of the form fields of an S3 presigned POST; empty for a PUT
 - `:expires_at` — when the signed URL stops accepting the upload, or `nil`
-  when the service does not report it; S3 and Azure report it, except for a
-  configured Azure SAS token without an expiry
+  when the service does not report it; S3, Azure and the Test service
+  report it
 
 The two expiries are apart: the file has to reach storage before
 `:expires_at`, and the attach has to happen before

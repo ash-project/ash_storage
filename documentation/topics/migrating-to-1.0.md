@@ -2821,6 +2821,41 @@ AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
 )
 ```
 
+## Azure takes no direct uploads with a configured SAS token
+
+What changed: `AshStorage.Service.AzureBlob` does not grant
+`:direct_upload` when a SAS token is configured, by `:sas_token` or by
+the environment variable `:sas_token_env` names
+(`AZURE_STORAGE_SAS_TOKEN` by default), and
+`AshStorage.Operations.prepare_direct_upload/3` returns
+`{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
+before any blob is created. Before, the target it returned was the
+blob's URL with the configured token appended: the client received the
+token itself, for the whole container, with every permission it has,
+for as long as it lives.
+
+Who this affects: applications that do direct uploads to Azure with a
+configured SAS token.
+
+What to do: configure an account key, from which the service signs a SAS
+for one blob and for the upload's lifetime, and remove the SAS token
+from the service that takes direct uploads. A service with an account
+key and no token takes them.
+
+```elixir
+# before
+service :uploads,
+        {AshStorage.Service.AzureBlob,
+         account: "myaccount", container: "uploads", sas_token_env: "AZURE_UPLOADS_SAS"}
+
+# after
+service :uploads,
+        {AshStorage.Service.AzureBlob,
+         account: "myaccount", container: "uploads", account_key_env: "AZURE_STORAGE_ACCOUNT_KEY"}
+```
+
+See [Direct uploads](direct-uploads.md#setup).
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
@@ -2928,7 +2963,9 @@ takes `AshStorage.Operations.prepare_direct_upload/3`, which calls its
 target"). Without it that call returns
 `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}`
 before any blob is created. `AshStorage.Service.S3`,
-`AshStorage.Service.AzureBlob` and `AshStorage.Service.Test` grant it.
+`AshStorage.Service.AzureBlob` and `AshStorage.Service.Test` grant it,
+AzureBlob not with a configured SAS token (see "Azure takes no direct
+uploads with a configured SAS token").
 `AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
 their `direct_upload/2` is removed: Disk's returned a URL that nothing
 received (#81), and a Mirror's went to its primary alone (#78). A name

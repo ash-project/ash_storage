@@ -316,6 +316,10 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       assert url!(AzureBlob, "blob.txt", ctx) =~ "sig=envtoken"
+      refute :direct_upload in AzureBlob.capabilities(ctx)
+
+      assert {:error, %AshStorage.Error.Unsupported{reason: :sas_token_configured}} =
+               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
     end
 
     test "ignores empty env var SAS tokens and falls through to account key" do
@@ -338,6 +342,8 @@ defmodule AshStorage.Service.AzureBlobTest do
 
       assert params["sig"] ==
                expected_signature("r", params["se"], "/blob/myaccount/uploads/blob.txt", "https")
+
+      assert :direct_upload in AzureBlob.capabilities(ctx)
     end
   end
 
@@ -420,28 +426,26 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert DateTime.diff(expires_at, DateTime.utc_now()) in 110..120
     end
 
-    test "a configured SAS token without an expiry gives a target without one" do
-      ctx = Context.new(account: @account, container: @container, sas_token: "sv=1&sig=abc")
-
-      assert {:ok, %AshStorage.DirectUpload.Target{expires_at: nil}} =
-               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
-    end
-
-    test "uses configured SAS tokens" do
+    test "is refused with a configured SAS token, which the target would carry" do
       ctx =
         Context.new(
           account: @account,
           container: @container,
+          account_key: @account_key,
           sas_token: "?sv=2020-12-06&sp=cw&sig=abc123"
         )
 
-      assert {:ok, %{url: url, method: :put, headers: headers}} =
+      refute :direct_upload in AzureBlob.capabilities(ctx)
+
+      assert {:error,
+              %AshStorage.Error.Unsupported{
+                operation: :direct_upload,
+                capability: :direct_upload,
+                reason: :sas_token_configured
+              } = error} =
                AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
 
-      assert url ==
-               "https://myaccount.blob.core.windows.net/uploads/blob.txt?sv=2020-12-06&sp=cw&sig=abc123"
-
-      assert headers["x-ms-blob-type"] == "BlockBlob"
+      refute Exception.message(error) =~ "abc123"
     end
 
     test "allows http endpoints by default for Azurite" do
@@ -481,7 +485,7 @@ defmodule AshStorage.Service.AzureBlobTest do
   end
 
   describe "configured SAS token permissions" do
-    test "direct_upload/3 fails fast when the configured token lacks create" do
+    test "upload/3 fails fast when the configured token lacks create/write" do
       ctx =
         Context.new(
           account: @account,
@@ -491,11 +495,11 @@ defmodule AshStorage.Service.AzureBlobTest do
 
       assert {:error,
               %AshStorage.Error.Invalid{reason: {:sas_missing_permissions, details}} = error} =
-               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
+               AzureBlob.upload("blob.txt", source("data"), ctx)
 
-      assert details[:required] == "c"
+      assert details[:required] == "cw"
       assert details[:granted] == "r"
-      assert details[:missing] == "c"
+      assert details[:missing] in ["cw", "wc"]
       assert Exception.message(error) =~ "sas_missing_permissions"
     end
 
@@ -521,10 +525,6 @@ defmodule AshStorage.Service.AzureBlobTest do
           presigned: true
         )
 
-      assert {:ok, %{url: url}} =
-               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
-
-      assert url =~ "sp=racwdl"
       assert url!(AzureBlob, "blob.txt", ctx) =~ "sp=racwdl"
     end
 
@@ -538,9 +538,6 @@ defmodule AshStorage.Service.AzureBlobTest do
         )
 
       assert url!(AzureBlob, "blob.txt", ctx) =~ "sig=abc123"
-
-      assert {:ok, _} =
-               AzureBlob.direct_upload("blob.txt", ctx, %AshStorage.DirectUpload.Request{})
     end
   end
 

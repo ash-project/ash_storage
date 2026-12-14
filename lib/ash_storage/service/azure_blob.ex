@@ -59,7 +59,12 @@ if Code.ensure_loaded?(Req) do
     Configured SAS tokens are reused for every operation. They must be scoped to
     the target container/account and include the permissions needed by each flow:
     read (`r`) for downloads/URLs/existence checks, create/write (`c`, `w`) for
-    uploads and direct uploads, and delete (`d`) for purge/delete.
+    uploads, and delete (`d`) for purge/delete.
+
+    With a configured SAS token the service takes no direct uploads: the
+    target a client receives would carry the token itself, for the whole
+    container and as long as the token lives. Direct uploads need an account
+    key, from which a SAS for one blob is signed.
 
     Azure SAS URLs can be given to clients for a specific blob, which covers this
     service's read URLs and single-request direct uploads. They are not identical
@@ -81,7 +86,9 @@ if Code.ensure_loaded?(Req) do
     ## Capabilities
 
     `:direct_upload`, `:logical_checksum`, `:serve_by_key` and `:url`. Not
-    `:range` yet: `stream/3` reads the whole blob.
+    `:range` yet: `stream/3` reads the whole blob. Not `:direct_upload`
+    when a SAS token is configured, by `:sas_token` or the environment
+    variable `:sas_token_env` names.
 
     `:url_disposition` with `presigned: true` and no configured SAS token,
     so that the service signs each URL: the disposition, the filename and
@@ -102,9 +109,16 @@ if Code.ensure_loaded?(Req) do
 
     @impl true
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
-      if Keyword.get(opts, :presigned, false) and resolve_sas_token(opts) == :error,
-        do: [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition],
-        else: [:direct_upload, :logical_checksum, :serve_by_key, :url]
+      cond do
+        resolve_sas_token(opts) != :error ->
+          [:logical_checksum, :serve_by_key, :url]
+
+        Keyword.get(opts, :presigned, false) ->
+          [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition]
+
+        true ->
+          [:direct_upload, :logical_checksum, :serve_by_key, :url]
+      end
     end
 
     @impl true
@@ -273,7 +287,9 @@ if Code.ensure_loaded?(Req) do
     with this SAS, `Put Block List`, a second `Put Blob` to the same blob
     and setting the blob's properties are refused.
 
-    The target expires when the SAS does.
+    The target expires when the SAS does. With a configured SAS token the
+    service does not grant `:direct_upload`, and this returns
+    `AshStorage.Error.Unsupported`: the target would carry the token.
     """
     @impl true
     def direct_upload(
@@ -283,7 +299,8 @@ if Code.ensure_loaded?(Req) do
         ) do
       full_key = prefixed_key(key, ctx)
 
-      with {:ok, url} <-
+      with :ok <- no_configured_sas_token(ctx, key),
+           {:ok, url} <-
              signed_url(full_key, ctx, :direct_upload, key,
                permissions: "c",
                expires_in: request.expires_in || 900
@@ -301,6 +318,23 @@ if Code.ensure_loaded?(Req) do
            expires_at: sas_expiry(url),
            checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
          }}
+      end
+    end
+
+    defp no_configured_sas_token(ctx, key) do
+      case resolve_sas_token(ctx.service_opts) do
+        :error ->
+          :ok
+
+        {:ok, _token} ->
+          {:error,
+           %Error.Unsupported{
+             service: ctx.service,
+             operation: :direct_upload,
+             key: key,
+             capability: :direct_upload,
+             reason: :sas_token_configured
+           }}
       end
     end
 
