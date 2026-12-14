@@ -69,6 +69,41 @@ defmodule AshStorage.Plug.Proxy do
   for which the service returns `AshStorage.Error.NotFound` gets `404`, and
   any other error of the service `502`.
 
+  ## Sending
+
+  The file is sent as the service reads it, with `Plug.Conn.send_chunked/2`
+  and a chunk at a time, so the response carries no `Content-Length`; over
+  HTTP/1.1 it is chunked. A `HEAD` opens the file to learn that it is there
+  and closes it unread.
+
+  The first chunk is read before the response starts, so a failure up to
+  then is still a `404` or a `502`. A failure after it is raised, and the
+  response is not completed. Under Bandit 1.15.0, over HTTP/1.1 the
+  connection then closed without the last chunk and the client failed at
+  once. Over HTTP/2 the stream was neither ended nor reset: the client
+  failed only when the connection closed, a minute later in the run, and
+  the file never looked complete. An HTTP/1.0 request is answered without
+  chunking, its body ended by the close of the connection, so there a
+  failure in the middle ends the file early and cleanly; a proxy in front
+  of the application that speaks HTTP/1.0 to it passes such a file on as
+  if it were complete. When the client leaves, the plug stops reading.
+  This was run with curl over HTTP/1.0, HTTP/1.1 and HTTP/2, and not
+  behind Cowboy.
+
+  A download holds one connection of the service's read pool, for S3 and
+  Azure, until the client has the file, and for as long as the server
+  waits on a client that stopped reading; see
+  [How `Plug.Proxy` sends a file](serving.md#how-plug-proxy-sends-a-file)
+  for how long that was under Bandit 1.15. With `:read_pool_size`
+  downloads open, the next read of that service waits
+  `:read_pool_timeout` and fails: the request gets `502`, and a whole read
+  elsewhere, such as `AshStorage.Operations.download/2`, an analyzer or a
+  variant, gets `AshStorage.Error.Unavailable` with the reason
+  `:pool_timeout`. Uploads, `head/2` and deletes are not held up. On an
+  unsigned mount anyone can hold the read pool this way. Raise
+  `:read_pool_size`, sign the mount, or serve by redirect with
+  `AshStorage.Plug.Redirect`.
+
   On a signed mount the content type comes from the token's content type, else
   from the extension of the token's filename, else from the key. On an unsigned
   mount it comes from the key's extension. Generated keys have none, so there
@@ -110,8 +145,8 @@ defmodule AshStorage.Plug.Proxy do
     else
       case SignedRequest.verify(conn, key, opts) do
         {:ok, access} ->
-          case AshStorage.Pipeline.Service.download(module, key, ctx) do
-            {:ok, data} ->
+          case open(conn, module, key, ctx) do
+            {:ok, body} ->
               request = ResponseMetadata.request_params(conn, access)
 
               conn
@@ -120,7 +155,8 @@ defmodule AshStorage.Plug.Proxy do
                 opts.inline,
                 request
               )
-              |> Plug.Conn.send_resp(200, data)
+              |> Plug.Conn.send_chunked(200)
+              |> send_body(body)
               |> Plug.Conn.halt()
 
             {:error, %AshStorage.Error.NotFound{}} ->
@@ -133,6 +169,57 @@ defmodule AshStorage.Plug.Proxy do
         {:error, _reason} ->
           conn |> Plug.Conn.send_resp(403, "Forbidden") |> Plug.Conn.halt()
       end
+    end
+  end
+
+  @errors AshStorage.Pipeline.Service.errors()
+
+  # A HEAD learns that the file is there and closes the stream unread. A GET
+  # reads the first chunk before the response starts, so that a failure up
+  # to then is still a status.
+  defp open(conn, module, key, ctx) do
+    with {:ok, enumerable} <- AshStorage.Pipeline.Service.stream(module, key, ctx) do
+      if conn.method == "HEAD" do
+        close(enumerable)
+        {:ok, :head}
+      else
+        first_chunk(enumerable)
+      end
+    end
+  end
+
+  defp close(enumerable) do
+    Enumerable.reduce(enumerable, {:halt, nil}, fn _chunk, acc -> {:halt, acc} end)
+  end
+
+  defp first_chunk(enumerable) do
+    case Enumerable.reduce(enumerable, {:cont, nil}, fn chunk, _acc -> {:suspend, chunk} end) do
+      {:suspended, chunk, continuation} -> {:ok, {chunk, continuation}}
+      {done, _acc} when done in [:done, :halted] -> {:ok, :empty}
+    end
+  rescue
+    error in @errors -> {:error, error}
+  end
+
+  defp send_body(conn, body) when body in [:head, :empty], do: conn
+
+  # A failure of the service from here on is raised, and the response is
+  # not completed. Under Bandit 1.15.0 an HTTP/1.1 connection then closes
+  # without the last chunk; an HTTP/2 stream is left open, and its client
+  # learns of the failure only when the connection closes; to an HTTP/1.0
+  # request the body ends at the close. A client that leaves stops the
+  # read.
+  defp send_body(conn, {chunk, continuation}) do
+    case Plug.Conn.chunk(conn, chunk) do
+      {:ok, conn} ->
+        case continuation.({:cont, nil}) do
+          {:suspended, chunk, continuation} -> send_body(conn, {chunk, continuation})
+          {_done, _acc} -> conn
+        end
+
+      {:error, _reason} ->
+        continuation.({:halt, nil})
+        conn
     end
   end
 

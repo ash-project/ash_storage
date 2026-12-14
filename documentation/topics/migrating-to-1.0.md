@@ -2970,6 +2970,68 @@ than 50 reads of an endpoint are open at once.
 {:req, "~> 0.7"}
 ```
 
+## `AshStorage.Plug.Proxy` sends a file as it is read
+
+What changed (#90): `AshStorage.Plug.Proxy` sends a file as the service
+reads it, in chunks, where it read the whole file into memory and then
+sent it. Three things change for a client:
+
+- The response carries no `Content-Length`; over HTTP/1.1 it is chunked.
+- A `HEAD` opens the file to learn that it is there and closes it unread,
+  where it read the whole file. Its response carries no `Content-Length`
+  either.
+- A failure of the service after the first chunk was sent can no longer
+  be a `502`, since the status has been sent. The plug raises the error,
+  and the response is not completed. A client that speaks HTTP/1.1 or
+  later sees a transfer that failed, not a file that looks complete:
+  over HTTP/1.1 at once, and over HTTP/2, under Bandit 1.15.0, only when
+  the connection closes, which was a minute later in the run. An
+  HTTP/1.0 request is answered without chunking, its body ended by the
+  close of the connection, so there a failure in the middle ends the
+  file early and cleanly; a proxy in front of the application that
+  speaks HTTP/1.0 to it passes such a file on as if it were complete. A
+  failure before the first chunk is a `502` as before, and a missing
+  file a `404`.
+
+When the client leaves, the plug stops reading. Under Bandit 1.15.0, a
+service that failed after two chunks of three gave curl 8.7.1
+`transfer closed with outstanding read data remaining` at once over
+HTTP/1.1, and a short file with exit status 0 over HTTP/1.0; Req, over
+HTTP/1.1, gave `%Req.TransportError{reason: :closed}`. Over HTTP/2 the
+stream was neither ended nor reset, and curl reported
+`Transferred a partial file` only when the connection closed, 60 seconds
+after the failure in the run. This was not run behind Cowboy.
+
+On S3 and Azure a download holds one connection of the service's read
+pool (see "S3 and Azure need Req 0.7") until the client has the file,
+and for as long as the server waits on a client that stopped reading;
+[Serving files](serving.md#how-plug-proxy-sends-a-file) says how long
+that was under Bandit 1.15. With `:read_pool_size` downloads open, the
+next read of that service waits `:read_pool_timeout` and the request
+gets `502`; whole reads such as analyses and variants fail the same way.
+Uploads, `head/2` and deletes are not held up. On an unsigned mount
+anyone can hold the read pool.
+
+Who this affects: clients and caches in front of the plug that need
+`Content-Length`, such as a download that shows its progress; proxies in
+front of the application that speak HTTP/1.0 to it; code that expected a
+`502` for every failure of the service; error reporting, which now sees
+the raised error; clients over HTTP/2 under Bandit 1.15.0, which wait
+for the connection to close before they see the failure; applications
+with many or slow downloads through the plug, and unsigned mounts.
+
+What to do: nothing, in most applications. Where a client needs the
+length, serve the file from the service's URL with
+`AshStorage.Plug.Redirect`. Have a proxy in front speak HTTP/1.1 to the
+application, not HTTP/1.0: a proxy that speaks HTTP/1.0 to the
+application passes a file that failed half-way on as complete, and a
+client of the application over HTTP/1.1, as such a proxy is, saw the
+failure at once, where one over HTTP/2 waited a minute. What such a
+proxy then tells the client in front of it was not run. Raise
+`:read_pool_size` for many downloads at once, and sign a mount that
+strangers can reach. Expect an error in the logs for a transfer that
+failed half-way.
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
@@ -3372,8 +3434,9 @@ when every child does.
 
 The library reads a whole file through the stream: `AshStorage.Operations.download/2`
 collects it and verifies the bytes, and returns an error raised in the
-middle of the read as `{:error, error}`. `AshStorage.Plug.Proxy` reads the
-same way. A service error from a read names the operation `:stream`,
+middle of the read as `{:error, error}`. `AshStorage.Plug.Proxy` sends the
+stream as it reads it; see "`AshStorage.Plug.Proxy` sends a file as it is
+read". A service error from a read names the operation `:stream`,
 where it named `:download` or `:stream_download`.
 
 The `:decode_body` option of S3 and Azure is removed: a read always gets

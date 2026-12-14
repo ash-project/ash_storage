@@ -6,7 +6,7 @@ response headers they send and how to choose what may render in the browser.
 ## The plugs
 
 - `AshStorage.Plug.DiskServe` serves files written by `AshStorage.Service.Disk`, using `send_file`.
-- `AshStorage.Plug.Proxy` downloads a file from any service and sends it through your application.
+- `AshStorage.Plug.Proxy` reads a file from any service and sends it through your application as it reads it, without `Content-Length`. See [How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file).
 - `AshStorage.Plug.Redirect` redirects to the service's own URL for the file.
 
 `Plug.Proxy` and `Plug.Redirect` are mounted on a `{module, options}`
@@ -32,6 +32,38 @@ They serve by storage key and do not look up the blob. The blob's recorded
 request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
 signed token when it has a `:secret` (see [Signed URLs](#signed-urls)) and the 
 filename as `?filename=` otherwise.
+
+## How `Plug.Proxy` sends a file
+
+`Plug.Proxy` sends a file as the service reads it, a chunk at a time, with
+no `Content-Length`; over HTTP/1.1 the response is chunked. The first chunk
+is read before the response starts, so a missing file is still `404` and a
+failure up to then `502`. A failure after it leaves the response
+incomplete. Under Bandit 1.15.0 with curl 8.7.1, with a service that failed
+after two chunks of three, the connection closed at once over HTTP/1.1,
+and curl reported `transfer closed with outstanding read data remaining`.
+Over HTTP/2 the stream was neither ended nor reset: curl reported
+`Transferred a partial file` only when the connection closed, 60 seconds
+later in the run. The file never looked complete over either. An HTTP/1.0
+request is answered without chunking, its body ended by the close, so a
+failure in the middle ends the file early and cleanly; a proxy in front of
+the application that speaks HTTP/1.0 to it passes such a file on as
+complete. This was not run behind Cowboy.
+
+On S3 and Azure each download holds one connection of the service's read
+pool until the client has the file, and for as long as the server waits
+on a client that stopped reading. Under Bandit 1.15 on a local machine,
+a client that stopped reading held the stream about 30 seconds over
+HTTP/1.1 and about 45 seconds over HTTP/2, where Bandit waited 15
+seconds more. The 30 seconds are `send_timeout: 30_000` with
+`send_timeout_close: true`, the default of Thousand Island's TCP
+transport, which carries Bandit's connections; Bandit sets neither. With
+`:read_pool_size` downloads open, further reads of that service wait
+`:read_pool_timeout` and fail with `AshStorage.Error.Unavailable`: the
+plug answers `502`, and whole reads such as analyses and variants fail
+too. Uploads, `head/2` and deletes are not held up. On an unsigned mount
+anyone can hold the read pool; raise `:read_pool_size`, sign the mount,
+or serve by redirect.
 
 ## Keys from the request
 

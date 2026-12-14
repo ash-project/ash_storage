@@ -29,6 +29,50 @@ defmodule AshStorage.Plug.ProxyTest do
     def url(key, _ctx, _options), do: {:ok, "https://example.test/#{key}"}
   end
 
+  defmodule CountingService do
+    @moduledoc false
+    # Yields the chunks of :chunks, and tells the test process about each
+    # chunk read and about the stream's end. A chunk `:fail` raises.
+    use AshStorage.Test.StubService
+
+    @impl true
+    def capabilities(_ctx), do: [:serve_by_key]
+
+    @impl true
+    def stream(key, ctx, _opts) do
+      test_pid = Keyword.fetch!(ctx.service_opts, :test_pid)
+
+      {:ok,
+       Stream.resource(
+         fn -> Keyword.fetch!(ctx.service_opts, :chunks) end,
+         fn
+           [] ->
+             {:halt, []}
+
+           [:fail | _] ->
+             raise %AshStorage.Error.Unavailable{operation: :stream, key: key, reason: :closed}
+
+           [chunk | rest] ->
+             send(test_pid, {:read, chunk})
+             {[chunk], rest}
+         end,
+         fn _ -> send(test_pid, :stream_closed) end
+       )}
+    end
+  end
+
+  defmodule LeavingClient do
+    @moduledoc false
+    # The adapter of a connection whose client has left once the response
+    # started
+    def send_chunked({adapter, state}, status, headers) do
+      {:ok, body, state} = adapter.send_chunked(state, status, headers)
+      {:ok, body, {adapter, state}}
+    end
+
+    def chunk(_payload, _body), do: {:error, :closed}
+  end
+
   defp call(path, opts \\ []), do: request(:get, path, opts)
 
   defp request(method, path, opts \\ []) do
@@ -73,6 +117,65 @@ defmodule AshStorage.Plug.ProxyTest do
     test "returns 404 for empty path" do
       conn = call("/")
       assert conn.status == 404
+    end
+  end
+
+  describe "sending as it reads" do
+    defp counting(chunks), do: [service: {CountingService, test_pid: self(), chunks: chunks}]
+
+    test "the file is sent chunk by chunk, without Content-Length" do
+      conn = call("/file.txt", counting(["a", "b", "c"]))
+
+      assert conn.status == 200
+      assert conn.state == :chunked
+      assert conn.resp_body == "abc"
+      assert header(conn, "content-length") == nil
+      assert header(conn, "content-disposition") == "attachment"
+      assert_received :stream_closed
+    end
+
+    test "an empty file is an empty response" do
+      conn = call("/file.txt", counting([]))
+
+      assert conn.status == 200
+      assert conn.resp_body == ""
+    end
+
+    test "a HEAD opens the file and reads nothing" do
+      conn = request(:head, "/file.txt", counting(["a", "b"]))
+
+      assert conn.status == 200
+      assert header(conn, "content-length") == nil
+      assert_received :stream_closed
+      refute_received {:read, _}
+    end
+
+    test "a client that leaves stops the read" do
+      opts = Proxy.init(counting(["a", "b", "c"]))
+      conn = conn(:get, "/file.txt")
+      conn = %{conn | adapter: {LeavingClient, conn.adapter}}
+
+      Proxy.call(conn, opts)
+
+      assert_received {:read, "a"}
+      assert_received :stream_closed
+      refute_received {:read, "b"}
+    end
+
+    test "a failure before the first chunk is a 502" do
+      conn = call("/file.txt", counting([:fail]))
+
+      assert conn.status == 502
+      assert_received :stream_closed
+    end
+
+    test "a failure after the first chunk is raised, not a complete response" do
+      assert_raise AshStorage.Error.Unavailable, fn ->
+        call("/file.txt", counting(["a", :fail]))
+      end
+
+      assert_received {:read, "a"}
+      assert_received :stream_closed
     end
   end
 
