@@ -4,8 +4,9 @@ Direct uploads let clients upload files straight to your storage backend (S3, Mi
 
 The flow has two steps:
 
-1. **Prepare** — your server creates a blob record and returns a signed upload target
-   (for example, an S3 presigned URL or an Azure SAS URL) and a signed blob id
+1. **Prepare** — your server declares the file, gets a signed upload target
+   (for example, an S3 presigned URL or an Azure SAS URL) from the service,
+   creates a blob record, and returns the target and a signed blob id
 2. **Attach** — the client uploads to that signed target, then includes the signed
    blob id in a normal create/update action
 
@@ -127,8 +128,8 @@ When `cover_image_signed_id` is `nil`, the change is skipped. For `has_one_attac
 
 ## Step 1: Prepare the upload
 
-Call `prepare_direct_upload/3` to create a blob record and get a signed upload URL.
-It runs before there is a host record or a host action to authorize the caller,
+Call `prepare_direct_upload/3` with what the client declares of the file, to
+get a signed upload URL and a blob record. It runs before there is a host record or a host action to authorize the caller,
 so the code that calls it decides who may upload: check the caller first, for
 example with `Ash.can?/3` against the action that will attach the blob. See
 [Authorization and multitenancy](authorization.md#direct-uploads).
@@ -141,6 +142,20 @@ example with `Ash.can?/3` against the action that will attach the blob. See
     byte_size: 1_234_567
   )
 ```
+
+The size is required, in bytes, and is the exact size of the bytes the
+client will send: a browser sends `Content-Length` itself, from the file,
+and a script cannot set it. A file of no bytes is declared with
+`byte_size: 0`. A client that changes the file before it sends it, such as
+a resized image or a compressed video, declares the size of what it sends.
+In a browser the size is `file.size`; in a LiveView external upload,
+`entry.client_size`. A content type that is not given is recorded as
+`"application/octet-stream"`.
+
+The declared size and content type are checked against the attachment's
+`max_size` and `content_types` before the service is asked, and a refusal
+is an `Ash.Error.Changes.InvalidArgument` on `:byte_size` or
+`:content_type`; see [Upload rules](upload-rules.md).
 
 The result is an `AshStorage.DirectUpload`, with:
 
@@ -164,13 +179,28 @@ client, and it encodes to JSON as it is. It does not hold the blob record,
 which is created but not yet attached to anything.
 
 `prepare_direct_upload/3` asks the service for the target with an
-`AshStorage.DirectUpload.Request`, which holds what the client declared:
-the filename, and the content type, size and checksum when they are given.
-The service answers with an `AshStorage.DirectUpload.Target`, whose fields
-the result copies.
+`AshStorage.DirectUpload.Request`, which holds what the client declared,
+the attachment's size limit, and how long the target should accept the
+upload: 900 seconds, or `:upload_expires_in`, which may not be longer than
+the signed blob id lives. The service answers with an
+`AshStorage.DirectUpload.Target`, whose fields the result copies.
 
-When the service refuses to sign the upload, `prepare_direct_upload/3` returns
-its error and removes the blob record again.
+A declared checksum is accepted only when the target says, in its
+`:checksum_algorithm`, that the upload will be verified against it in that
+algorithm; otherwise the result is `{:error, :checksum_unverifiable}`. At
+the bundled services:
+
+- a declared MD5 is accepted, and compared with the MD5 the service
+  reports when the upload is attached;
+- on Azure that is the blob's `Content-MD5` property, which a client that
+  uploads in blocks, or as a page or append blob, sets itself: the
+  comparison holds a client that sends the file in one `Put Blob`, not
+  one that does not;
+- a declared SHA-256 is refused.
+
+No blob record is written until the service has returned a target. A
+refusal, by an option, a rule, the key or the service, leaves none, and a
+record that cannot be written returns its error and no target.
 
 A blob that is never attached, because the client gave up or its attach
 failed, stays until `AshStorage.Operations.sweep/2` purges it, once the blob
@@ -324,25 +354,43 @@ end
 defmodule MyAppWeb.PostLive.Upload do
   use MyAppWeb, :live_view
 
-  def handle_event("request_upload", %{"filename" => filename, "content_type" => type, "byte_size" => size}, socket) do
-    {:ok, info} =
-      AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
-        filename: filename,
-        content_type: type,
-        byte_size: size
-      )
+  def mount(_params, _session, socket) do
+    {:ok, attachment} = AshStorage.Info.attachment(MyApp.Post, :cover_image)
 
-    {:reply,
-     %{
-       url: info.url,
-       method: info.method,
-       headers: info.headers,
-       fields: info.fields,
-       signed_blob_id: info.signed_blob_id
-     }, socket}
+    {:ok,
+     allow_upload(socket, :cover_image,
+       accept: ~w(.jpg .jpeg .png),
+       max_file_size: AshStorage.Info.max_size(attachment),
+       external: &presign_upload/2
+     )}
   end
 
-  def handle_event("create_post", %{"title" => title, "signed_blob_id" => signed_id}, socket) do
+  defp presign_upload(entry, socket) do
+    {:ok, upload} =
+      AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+        filename: entry.client_name,
+        content_type: entry.client_type,
+        byte_size: entry.client_size
+      )
+
+    meta = %{
+      uploader: "AshStorage",
+      url: upload.url,
+      method: upload.method,
+      headers: upload.headers,
+      fields: upload.fields,
+      signed_blob_id: upload.signed_blob_id
+    }
+
+    {:ok, meta, socket}
+  end
+
+  def handle_event("save", %{"title" => title}, socket) do
+    [signed_id] =
+      consume_uploaded_entries(socket, :cover_image, fn %{signed_blob_id: id}, _entry ->
+        {:ok, id}
+      end)
+
     MyApp.Post
     |> Ash.Changeset.for_create(:create, %{title: title, cover_image_signed_id: signed_id})
     |> Ash.create!()
@@ -351,6 +399,12 @@ defmodule MyAppWeb.PostLive.Upload do
   end
 end
 ```
+
+`"AshStorage"` names an uploader in the application's JavaScript, passed
+to the `LiveSocket` in `uploaders:`, that sends the entry's file to `url`,
+as in Step 2. An
+attachment with `max_size :infinity` has no number for `max_file_size`;
+give LiveView a limit of your choice there.
 
 ## `has_many_attached`
 
@@ -372,9 +426,10 @@ end
 | Option | Required | Default | Description |
 |---|---|---|---|
 | `:filename` | yes | | Original filename |
+| `:byte_size` | yes | | The exact size of the file in bytes, a non-negative integer |
 | `:content_type` | no | `"application/octet-stream"` | MIME type |
-| `:byte_size` | no | `0` | Expected file size in bytes |
-| `:checksum` | no | none | Expected checksum: a base64 MD5, bare or `"md5:<base64>"` |
+| `:checksum` | no | none | Expected checksum: a base64 MD5, bare or `"md5:<base64>"`, or `"sha256:<base64>"`; accepted where the target verifies it |
+| `:upload_expires_in` | no | `900` | Seconds the target accepts the upload, up to the signed blob id's lifetime |
 | `:metadata` | no | `%{}` | Custom metadata to store on the blob |
 | `:expires_in` | no | a day, or the grace period when shorter | Seconds the signed blob id is valid, up to the grace period |
 | `:bind_actor?` | no | `false` | Bind the signed blob id to the actor: a record whose primary key has no `nil` or empty part, a non-empty string or an integer |
@@ -414,7 +469,7 @@ defmodule MyApp.Post do
     action :prepare_cover_image_upload, :map do
       argument :filename, :string, allow_nil?: false
       argument :content_type, :string, default: "application/octet-stream"
-      argument :byte_size, :integer, default: 0
+      argument :byte_size, :integer, allow_nil?: false
 
       run fn input, _context ->
         AshStorage.Operations.prepare_direct_upload(__MODULE__, :cover_image,
@@ -457,7 +512,7 @@ end
 
 The client flow:
 
-1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg"}` — returns `{"signed_blob_id": "...", "signed_blob_id_expires_at": "...", "url": "https://...", "method": "put", "headers": {}, "fields": {}, "expires_at": "..."}` (`expires_at` is when the signed URL stops accepting the upload, `null` when the service does not report it)
+1. `POST /posts/prepare_cover_image_upload` with `{"filename": "photo.jpg", "content_type": "image/jpeg", "byte_size": 1234567}` — returns `{"signed_blob_id": "...", "signed_blob_id_expires_at": "...", "url": "https://...", "method": "put", "headers": {}, "fields": {}, "expires_at": "..."}` (`expires_at` is when the signed URL stops accepting the upload, `null` when the service does not report it)
 2. `PUT` the file directly to the signed storage URL with any returned headers
 3. `POST /posts` with `{"title": "My Post", "cover_image_signed_id": "..."}` — creates the post with the image attached
 
@@ -496,6 +551,7 @@ mutation {
   prepareCoverImageUpload(input: {
     filename: "photo.jpg"
     contentType: "image/jpeg"
+    byteSize: 1234567
   }) {
     result {
       signedBlobId

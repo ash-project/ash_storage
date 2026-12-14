@@ -43,6 +43,19 @@ defmodule AshStorage.Pipeline.State do
   def put_service(state, nil), do: state |> read() |> Map.delete("service")
   def put_service(state, service_state), do: state |> read() |> Map.put("service", service_state)
 
+  @doc """
+  The map with the window of a direct upload: the Unix second at which the
+  target stops accepting the upload. Written when the upload is prepared;
+  its presence tells confirmation that the size was declared.
+  """
+  @spec put_upload(map(), integer()) :: map()
+  def put_upload(state, expires_at),
+    do: state |> read() |> Map.put("upload", %{"expires_at" => expires_at})
+
+  @doc "The window of a prepared direct upload, or `nil`."
+  @spec upload(struct() | map() | nil) :: map() | nil
+  def upload(blob_or_state), do: blob_or_state |> read() |> Map.get("upload")
+
   @doc "The analyzer entries, by name."
   @spec analyzers(struct() | map()) :: map()
   def analyzers(blob_or_state), do: blob_or_state |> read() |> Map.get("analyzers", %{})

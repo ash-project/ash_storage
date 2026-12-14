@@ -190,11 +190,12 @@ defmodule AshStorage.Service.Test do
     "?" <> URI.encode_query(query)
   end
 
+  # A declared MD5 is compared at confirmation with the MD5 `head/2` reports
   @impl true
   def direct_upload(
         key,
         %AshStorage.Service.Context{} = ctx,
-        %AshStorage.DirectUpload.Request{}
+        %AshStorage.DirectUpload.Request{} = request
       ) do
     base_url = Keyword.get(ctx.service_opts, :base_url, "http://test.local/storage")
 
@@ -205,7 +206,8 @@ defmodule AshStorage.Service.Test do
        headers: %{
          "content-type" =>
            Keyword.get(ctx.service_opts, :content_type, "application/octet-stream")
-       }
+       },
+       checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
      }}
   end
 

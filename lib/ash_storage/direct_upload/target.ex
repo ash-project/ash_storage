@@ -10,8 +10,13 @@ defmodule AshStorage.DirectUpload.Target do
   - `:fields` - the form fields of a `:post` upload, as a map of strings
   - `:expires_at` - when the service stops accepting the upload, or `nil`
     when it does not say
-  - `:checksum_algorithm` - the algorithm in which the service verifies the
-    upload against the declared checksum, or `nil` when it verifies none
+  - `:checksum_algorithm` - the algorithm of the declared checksum when the
+    upload will be verified against it, by the service as it receives the
+    bytes or by the library when the upload is attached; `nil` when it will
+    not be. `AshStorage.Operations.prepare_direct_upload/3` refuses a
+    declared checksum with `{:error, :checksum_unverifiable}` unless the
+    target names its algorithm here, so a service returns it only for a
+    checksum that will be verified.
 
   `AshStorage.Operations.prepare_direct_upload/3` copies `:url`,
   `:method`, `:headers`, `:fields` and `:expires_at` into the

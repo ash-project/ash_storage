@@ -95,7 +95,10 @@ defmodule AshStorage.ServiceConfigChangeTest do
     )
 
     {:ok, upload} =
-      Operations.prepare_direct_upload(ConfigurablePost, :avatar, filename: "new.jpg")
+      Operations.prepare_direct_upload(ConfigurablePost, :avatar,
+        filename: "new.jpg",
+        byte_size: 5
+      )
 
     new_blob = AshStorage.Test.Helpers.prepared_blob!(upload, Blob)
     {:ok, _} = AshStorage.Service.Test.upload(new_blob.key, source("new avatar"), Context.new([]))

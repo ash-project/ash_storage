@@ -343,9 +343,12 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     end)
   end
 
-  test "prepare_direct_upload/3 removes its blob row when the service refuses" do
+  test "prepare_direct_upload/3 writes no blob row when the service refuses" do
     assert {:error, :not_signed} =
-             Operations.prepare_direct_upload(ProbePost, :cover_image, filename: "d.txt")
+             Operations.prepare_direct_upload(ProbePost, :cover_image,
+               filename: "d.txt",
+               byte_size: 5
+             )
 
     assert blobs() == []
   end

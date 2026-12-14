@@ -252,15 +252,18 @@ defmodule AshStorage.Service do
 
   Needed, and called, only when `c:capabilities/1` grants `:direct_upload`.
 
-  Receives what the client declared as an `AshStorage.DirectUpload.Request`
-  and returns `{:ok, %AshStorage.DirectUpload.Target{}}`: the URL, the
-  method, the headers of a signed `PUT` (such as an S3 presigned URL or an
-  Azure SAS URL) or the fields of a signed form, when the target stops
-  accepting the upload, and the algorithm in which the service verifies
-  the declared checksum. `AshStorage.Operations.prepare_direct_upload/3`
-  copies it into the `AshStorage.DirectUpload` it returns. Any other result
-  fails the call with `{:error, %ArgumentError{}}`, and the blob row made
-  for the upload is removed.
+  Receives what the client declared as an `AshStorage.DirectUpload.Request`,
+  with every field set but a checksum that was not declared, and returns
+  `{:ok, %AshStorage.DirectUpload.Target{}}`: the URL, the method, the
+  headers of a signed `PUT` (such as an S3 presigned URL or an Azure SAS
+  URL) or the fields of a signed form, when the target stops accepting the
+  upload, and the algorithm of the declared checksum when the upload will
+  be verified against it. Return that algorithm only for a checksum that
+  will be verified: `AshStorage.Operations.prepare_direct_upload/3`
+  refuses a declared checksum the target does not name. It copies the
+  target into the `AshStorage.DirectUpload` it returns. Any other result
+  fails the call with `{:error, %ArgumentError{}}`. The blob row is written
+  only after the service has returned a target, so an error leaves none.
   """
   @callback direct_upload(key(), Context.t(), AshStorage.DirectUpload.Request.t()) ::
               {:ok, AshStorage.DirectUpload.Target.t()} | {:error, AshStorage.Error.t()}

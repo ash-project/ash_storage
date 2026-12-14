@@ -10,7 +10,8 @@ defmodule AshStorage.Pipeline.Rows do
 
   @changeset_opts [:actor, :tenant, :authorize?, :tracer, :context]
 
-  # What a new blob row may be given besides its `state`
+  # What a new blob row may be given besides its `state`; `:ash_storage`
+  # for the window of a direct upload
   @blob_attributes [
     :key,
     :filename,
@@ -18,7 +19,8 @@ defmodule AshStorage.Pipeline.Rows do
     :byte_size,
     :checksum,
     :service_name,
-    :metadata
+    :metadata,
+    :ash_storage
   ]
 
   # A variant's row takes the same, names its source, and keeps what its
@@ -28,8 +30,7 @@ defmodule AshStorage.Pipeline.Rows do
                           :variant_of_blob_id,
                           :variant_name,
                           :variant_digest,
-                          :analysis,
-                          :ash_storage
+                          :analysis
                         ]
 
   # What an update of a blob may change. The rest is set when the row is
@@ -96,15 +97,6 @@ defmodule AshStorage.Pipeline.Rows do
     |> Ash.Changeset.for_update(:update_blob, %{}, Keyword.take(opts, @changeset_opts))
     |> Ash.Changeset.force_change_attribute(:updated_at, DateTime.utc_now())
     |> Ash.update(opts)
-  end
-
-  @doc """
-  Destroys a blob row whose file never reached the service: the `:pending`
-  row of a direct upload the service refused to sign.
-  """
-  @spec destroy_pending(struct(), keyword()) :: :ok | {:error, term()}
-  def destroy_pending(blob, opts) do
-    Ash.destroy(blob, Keyword.put(opts, :action, :destroy_blob))
   end
 
   # An identity on `key` refused the row: the key is another file's. It is

@@ -85,15 +85,19 @@ nosniff`, as the serving plugs do (see [Serving files](serving.md)).
 | --- | --- |
 | `attach_<name>`, `AshStorage.Operations.attach/4`, a file argument with `attach_file/2` | The size and the type, before the blob row is written and before the service is called. A file with a path, such as a `Plug.Upload`, is refused by its size on disk before it is read. |
 | A stored blob attached by its signed id, with `attach_blob/2` | The blob's size and type, against the rules of the attachment it comes to. |
+| `AshStorage.Operations.prepare_direct_upload/3` | The declared `:byte_size` and `:content_type`, before the service is asked for a target and before the blob row is written. |
 
-A direct upload is not checked yet when it is prepared or attached: the
-file goes from the client to the service, and its size is whatever the
-client sends.
+A direct upload sends the file from the client to the service, so the
+rules are checked against what the client declares. Its `:byte_size` is
+required. The refusal is an `Ash.Error.Changes.InvalidArgument` on the
+option, `:byte_size` or `:content_type`, returned as
+`{:error, error}`. When the upload is attached, what the client sent is
+not compared with what it declared.
 
 ## Errors
 
 A refusal is an `Ash.Error.Changes.InvalidArgument` on the argument the
-file came in: `:io` for `attach_<name>` and
+file came in, or on the option of a direct upload: `:io` for `attach_<name>` and
 `AshStorage.Operations.attach/4`, the file argument's name for
 `attach_file/2`, and the signed id's argument for `attach_blob/2`. Forms
 and the API extensions render it as an error on that field. When a file

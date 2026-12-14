@@ -128,7 +128,11 @@ defmodule AshStorage.Service.CapabilitiesTest do
               service: :configurable,
               operation: :direct_upload,
               capability: :direct_upload
-            }} = Operations.prepare_direct_upload(ConfigurablePost, :avatar, filename: "a.txt")
+            }} =
+             Operations.prepare_direct_upload(ConfigurablePost, :avatar,
+               filename: "a.txt",
+               byte_size: 5
+             )
 
     assert Ash.read!(Blob, action: :read_blobs, authorize?: false) == before
   end
@@ -136,7 +140,8 @@ defmodule AshStorage.Service.CapabilitiesTest do
   test "prepare_direct_upload/3 on a Mirror is Unsupported" do
     assert {:error, %Unsupported{service: :mirrored, capability: :direct_upload}} =
              Operations.prepare_direct_upload(ConfigurablePost, :mirrored_avatar,
-               filename: "a.txt"
+               filename: "a.txt",
+               byte_size: 5
              )
   end
 

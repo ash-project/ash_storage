@@ -149,7 +149,10 @@ defmodule AshStorage.BuiltinsTest do
 
     test "keeps a code interface function with the same name" do
       {:ok, %{signed_blob_id: signed_id} = upload} =
-        AshStorage.Operations.prepare_direct_upload(BuiltinPost, :cover, filename: "c.txt")
+        AshStorage.Operations.prepare_direct_upload(BuiltinPost, :cover,
+          filename: "c.txt",
+          byte_size: 5
+        )
 
       blob = AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)
 

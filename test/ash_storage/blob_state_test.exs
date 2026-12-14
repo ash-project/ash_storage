@@ -23,7 +23,9 @@ defmodule AshStorage.BlobStateTest do
   end
 
   test "a blob prepared for a direct upload is :pending, with its timestamps" do
-    {:ok, upload} = Operations.prepare_direct_upload(Post, :cover_image, filename: "d.txt")
+    {:ok, upload} =
+      Operations.prepare_direct_upload(Post, :cover_image, filename: "d.txt", byte_size: 5)
+
     blob = prepared_blob!(upload, Blob)
 
     assert blob.state == :pending

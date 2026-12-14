@@ -243,6 +243,7 @@ defmodule AshStorage.ChecksumTest do
       {:ok, upload} =
         Operations.prepare_direct_upload(NoChecksumPost, :doc,
           filename: "h.txt",
+          byte_size: 5,
           checksum: "md5:" <> @md5
         )
 
@@ -267,7 +268,9 @@ defmodule AshStorage.ChecksumTest do
     end
 
     test "fills in none from the service at confirmation" do
-      {:ok, upload} = Operations.prepare_direct_upload(NoChecksumPost, :doc, filename: "h.txt")
+      {:ok, upload} =
+        Operations.prepare_direct_upload(NoChecksumPost, :doc, filename: "h.txt", byte_size: 5)
+
       blob = prepared_blob!(upload, NoChecksumStorage.Blob)
       {:ok, _} = Store.upload(blob.key, source(@data), Context.new([]))
 
@@ -597,6 +600,7 @@ defmodule AshStorage.ChecksumTest do
         {:ok, upload} =
           Operations.prepare_direct_upload(Post, :cover_image,
             filename: "h.txt",
+            byte_size: 5,
             checksum: unquote(declared)
           )
 
@@ -619,6 +623,7 @@ defmodule AshStorage.ChecksumTest do
 
       assert Operations.prepare_direct_upload(Post, :cover_image,
                filename: "h.txt",
+               byte_size: 5,
                checksum: "sha256:" <> @sha256
              ) == {:error, :checksum_unverifiable}
 
@@ -641,13 +646,18 @@ defmodule AshStorage.ChecksumTest do
     test "that cannot be read is refused" do
       assert Operations.prepare_direct_upload(Post, :cover_image,
                filename: "h.txt",
+               byte_size: 5,
                checksum: "crc32:abcd"
              ) == {:error, {:invalid_checksum, :unknown_algorithm, "crc32:abcd"}}
     end
 
     test "that is empty is stored as none" do
       {:ok, upload} =
-        Operations.prepare_direct_upload(Post, :cover_image, filename: "h.txt", checksum: "")
+        Operations.prepare_direct_upload(Post, :cover_image,
+          filename: "h.txt",
+          byte_size: 5,
+          checksum: ""
+        )
 
       blob = prepared_blob!(upload, Blob)
 

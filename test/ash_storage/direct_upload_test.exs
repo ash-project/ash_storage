@@ -128,6 +128,9 @@ defmodule AshStorage.DirectUploadTest do
       attachment_resource(AshStorage.DirectUploadTest.Storage.Attachment)
 
       has_one_attached(:form)
+      has_one_attached :small, max_size: 10, content_types: ["text/plain"]
+      has_one_attached :unlimited, max_size: :infinity
+      has_one_attached :fixed, path: fn _ctx, _changeset -> "direct/fixed" end
     end
 
     attributes do
@@ -174,7 +177,10 @@ defmodule AshStorage.DirectUploadTest do
 
     test "returns a DirectUpload, which holds no blob" do
       {:ok, result} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image, filename: "a.jpg")
+        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
+          filename: "a.jpg",
+          byte_size: 5
+        )
 
       assert %AshStorage.DirectUpload{
                signed_blob_id: "v1." <> _,
@@ -209,8 +215,8 @@ defmodule AshStorage.DirectUploadTest do
                          content_type: "image/jpeg",
                          byte_size: 5,
                          checksum: {:md5, ^md5},
-                         expires_in: nil,
-                         max_size: nil
+                         expires_in: 900,
+                         max_size: 50_000_000
                        }}
 
       assert %AshStorage.DirectUpload{
@@ -227,28 +233,34 @@ defmodule AshStorage.DirectUploadTest do
       before = Ash.count!(AshStorage.Test.Blob)
 
       assert {:error, %ArgumentError{message: message}} =
-               Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg")
+               Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg", byte_size: 5)
 
       assert message =~ "FormService.direct_upload/3 must return"
       refute message =~ "upload.example"
       assert Ash.count!(AshStorage.Test.Blob) == before
     end
 
-    test "declares nil for what the client did not" do
-      {:ok, _} = Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg")
+    test "fills in what the client did not declare, but a checksum" do
+      {:ok, _} =
+        Operations.prepare_direct_upload(FormPost, :form, filename: "a.jpg", byte_size: 5)
 
       assert_received {:direct_upload_request,
                        %AshStorage.DirectUpload.Request{
                          filename: "a.jpg",
-                         content_type: nil,
-                         byte_size: nil,
-                         checksum: nil
+                         content_type: "application/octet-stream",
+                         byte_size: 5,
+                         checksum: nil,
+                         expires_in: 900,
+                         max_size: 50_000_000
                        }}
     end
 
     test "encodes to JSON" do
       {:ok, result} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image, filename: "a.jpg")
+        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
+          filename: "a.jpg",
+          byte_size: 5
+        )
 
       assert %{
                "signed_blob_id" => id,
@@ -267,10 +279,16 @@ defmodule AshStorage.DirectUploadTest do
 
     test "generates a unique key for each upload" do
       {:ok, result1} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image, filename: "a.jpg")
+        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
+          filename: "a.jpg",
+          byte_size: 5
+        )
 
       {:ok, result2} =
-        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image, filename: "b.jpg")
+        Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
+          filename: "b.jpg",
+          byte_size: 5
+        )
 
       refute prepared_blob!(result1, AshStorage.Test.Blob).key ==
                prepared_blob!(result2, AshStorage.Test.Blob).key
@@ -280,6 +298,7 @@ defmodule AshStorage.DirectUploadTest do
       {:ok, result} =
         Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
           filename: "photo.jpg",
+          byte_size: 5,
           metadata: %{"width" => 800, "height" => 600}
         )
 
@@ -292,7 +311,8 @@ defmodule AshStorage.DirectUploadTest do
     test "returns error for unknown attachment" do
       assert :error =
                Operations.prepare_direct_upload(AshStorage.Test.Post, :nonexistent,
-                 filename: "f.txt"
+                 filename: "f.txt",
+                 byte_size: 5
                )
     end
   end
@@ -622,7 +642,10 @@ defmodule AshStorage.DirectUploadTest do
 
     test "prepares no direct upload, before a row is written" do
       assert_raise ArgumentError, ~r/NoSecret.Blob has no signing_secret/, fn ->
-        Operations.prepare_direct_upload(no_secret_post(), :cover, filename: "f.txt")
+        Operations.prepare_direct_upload(no_secret_post(), :cover,
+          filename: "f.txt",
+          byte_size: 5
+        )
       end
 
       assert Ash.read!(AshStorage.DirectUploadTest.NoSecret.Blob, action: :read_blobs) == []
@@ -632,7 +655,7 @@ defmodule AshStorage.DirectUploadTest do
   describe "prepare_direct_upload/3 signs the id it returns" do
     test "for the attachment, a day by default, and the id attaches" do
       {:ok, %{signed_blob_id: id} = upload} =
-        Operations.prepare_direct_upload(CountingPost, :plain, filename: "f.txt")
+        Operations.prepare_direct_upload(CountingPost, :plain, filename: "f.txt", byte_size: 5)
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
@@ -658,6 +681,7 @@ defmodule AshStorage.DirectUploadTest do
       {:ok, %{signed_blob_id: id}} =
         Operations.prepare_direct_upload(CountingPost, :plain,
           filename: "f.txt",
+          byte_size: 5,
           expires_in: 600,
           bind_actor?: true,
           actor: "alice"
@@ -672,12 +696,14 @@ defmodule AshStorage.DirectUploadTest do
 
       assert Operations.prepare_direct_upload(CountingPost, :plain,
                filename: "f.txt",
+               byte_size: 5,
                expires_in: 48 * 3_600 + 1
              ) == {:error, {:expires_in_exceeds_grace_period, 48 * 3_600}}
 
       for actor <- [nil, %{id: 1}] do
         assert Operations.prepare_direct_upload(CountingPost, :plain,
                  filename: "f.txt",
+                 byte_size: 5,
                  bind_actor?: true,
                  actor: actor
                ) == {:error, :actor_not_bindable}
@@ -769,6 +795,161 @@ defmodule AshStorage.DirectUploadTest do
       {kind, _} when kind in [:head, :download] -> flush_reads()
     after
       0 -> :ok
+    end
+  end
+
+  describe "prepare_direct_upload/3 declares the file before anything is written" do
+    defp blob_count, do: Ash.count!(AshStorage.Test.Blob)
+
+    defp prepare_form(name, opts),
+      do: Operations.prepare_direct_upload(FormPost, name, [filename: "a.txt"] ++ opts)
+
+    test "requires the size, without asking the service or writing a row" do
+      before = blob_count()
+
+      assert {:error, %Ash.Error.Changes.InvalidArgument{field: :byte_size} = error} =
+               prepare_form(:form, [])
+
+      assert error.message == "is required: the size of the file in bytes"
+
+      for size <- [-1, 1.5, "5"] do
+        assert {:error, %Ash.Error.Changes.InvalidArgument{field: :byte_size}} =
+                 prepare_form(:form, byte_size: size)
+      end
+
+      refute_received {:direct_upload_request, _}
+      assert blob_count() == before
+    end
+
+    test "takes a file of no bytes" do
+      assert {:ok, upload} = prepare_form(:form, byte_size: 0)
+      assert prepared_blob!(upload, AshStorage.Test.Blob).byte_size == 0
+    end
+
+    test "checks the declared size and type against the attachment's rules first" do
+      before = blob_count()
+
+      assert {:error, %Ash.Error.Changes.InvalidArgument{field: :byte_size, vars: vars}} =
+               prepare_form(:small, byte_size: 11, content_type: "text/plain")
+
+      assert vars == [rule: :max_size, max: 10, byte_size: 11]
+
+      assert {:error, %Ash.Error.Changes.InvalidArgument{field: :content_type, vars: vars}} =
+               prepare_form(:small, byte_size: 10, content_type: "text/html")
+
+      assert vars[:rule] == :content_types
+
+      # no type declared is application/octet-stream, which the rule refuses
+      assert {:error, %Ash.Error.Changes.InvalidArgument{field: :content_type}} =
+               prepare_form(:small, byte_size: 10)
+
+      refute_received {:direct_upload_request, _}
+      assert blob_count() == before
+
+      assert {:ok, _} = prepare_form(:small, byte_size: 10, content_type: "text/plain")
+    end
+
+    test "tells the service the limit, nil for none" do
+      {:ok, _} = prepare_form(:small, byte_size: 1, content_type: "text/plain")
+      assert_received {:direct_upload_request, %{max_size: 10}}
+
+      {:ok, _} = prepare_form(:unlimited, byte_size: 1)
+      assert_received {:direct_upload_request, %{max_size: nil}}
+    end
+
+    test "a service that refuses leaves no row" do
+      Process.put({FormService, :answer}, {:error, %AshStorage.Error.Unavailable{}})
+      before = blob_count()
+
+      assert {:error, %AshStorage.Error.Unavailable{}} = prepare_form(:form, byte_size: 5)
+      assert_received {:direct_upload_request, _}
+      assert blob_count() == before
+    end
+
+    test "a row that cannot be written returns its error and no target" do
+      assert {:ok, _} = prepare_form(:fixed, byte_size: 5)
+      before = blob_count()
+
+      assert {:error, {:invalid_storage_key, :taken, "direct/fixed"}} =
+               prepare_form(:fixed, byte_size: 5)
+
+      assert blob_count() == before
+    end
+
+    test "the upload's lifetime: 900 seconds, or :upload_expires_in up to the id's" do
+      {:ok, _} = prepare_form(:form, byte_size: 5, upload_expires_in: 60)
+      assert_received {:direct_upload_request, %{expires_in: 60}}
+
+      {:ok, _} = prepare_form(:form, byte_size: 5, upload_expires_in: 600, expires_in: 600)
+      assert_received {:direct_upload_request, %{expires_in: 600}}
+
+      before = blob_count()
+
+      assert prepare_form(:form, byte_size: 5, upload_expires_in: 601, expires_in: 600) ==
+               {:error, {:upload_expires_in_exceeds_expires_in, 600}}
+
+      refute_received {:direct_upload_request, _}
+      assert blob_count() == before
+
+      # an id shorter than the default bounds the default
+      {:ok, _} = prepare_form(:form, byte_size: 5, expires_in: 300)
+      assert_received {:direct_upload_request, %{expires_in: 300}}
+
+      assert_raise ArgumentError, ~r/invalid :upload_expires_in option 0/, fn ->
+        prepare_form(:form, byte_size: 5, upload_expires_in: 0)
+      end
+    end
+
+    test "the row records when the upload window closes" do
+      Process.put(FormService, ~U[2030-01-02 03:04:05Z])
+      {:ok, upload} = prepare_form(:form, byte_size: 5)
+
+      assert prepared_blob!(upload, AshStorage.Test.Blob).ash_storage["upload"] == %{
+               "expires_at" => DateTime.to_unix(~U[2030-01-02 03:04:05Z])
+             }
+
+      # a target that names no expiry: the requested lifetime from now
+      Process.delete(FormService)
+      now = System.system_time(:second)
+      {:ok, upload} = prepare_form(:form, byte_size: 5, upload_expires_in: 120)
+
+      %{"expires_at" => expires_at} =
+        prepared_blob!(upload, AshStorage.Test.Blob).ash_storage["upload"]
+
+      assert expires_at in (now + 120)..(now + 122)
+    end
+
+    test "a declared checksum is accepted in the algorithm the target names" do
+      sha256 = "sha256:" <> Base.encode64(:crypto.hash(:sha256, "hello"))
+
+      Process.put(
+        {FormService, :answer},
+        {:ok,
+         %AshStorage.DirectUpload.Target{
+           url: "https://upload.example",
+           method: :put,
+           checksum_algorithm: :sha256
+         }}
+      )
+
+      assert {:ok, upload} = prepare_form(:form, byte_size: 5, checksum: sha256)
+      assert prepared_blob!(upload, AshStorage.Test.Blob).checksum == sha256
+
+      # the same target refuses an MD5, which it does not verify
+      before = blob_count()
+
+      assert prepare_form(:form, byte_size: 5, checksum: Base.encode64(:erlang.md5("hello"))) ==
+               {:error, :checksum_unverifiable}
+
+      Process.put(
+        {FormService, :answer},
+        {:ok, %AshStorage.DirectUpload.Target{url: "https://upload.example", method: :put}}
+      )
+
+      assert prepare_form(:form, byte_size: 5, checksum: sha256) ==
+               {:error, :checksum_unverifiable}
+
+      assert blob_count() == before
     end
   end
 end

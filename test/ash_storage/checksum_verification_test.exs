@@ -71,6 +71,7 @@ defmodule AshStorage.ChecksumVerificationTest do
       {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
           filename: "f.txt",
+          byte_size: byte_size(data),
           checksum: encoded_md5(data)
         )
 
@@ -96,6 +97,7 @@ defmodule AshStorage.ChecksumVerificationTest do
       {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
           filename: "f.txt",
+          byte_size: 8,
           checksum: encoded_md5("expected")
         )
 
@@ -133,7 +135,8 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
-          filename: "f.txt"
+          filename: "f.txt",
+          byte_size: 5
         )
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
@@ -166,7 +169,8 @@ defmodule AshStorage.ChecksumVerificationTest do
         AshStorage.Operations.prepare_direct_upload(
           AshStorage.Test.MultipartEtagPost,
           :cover_image,
-          filename: "f.txt"
+          filename: "f.txt",
+          byte_size: 5
         )
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
@@ -190,6 +194,7 @@ defmodule AshStorage.ChecksumVerificationTest do
           AshStorage.Test.MultipartEtagPost,
           :cover_image,
           filename: "f.txt",
+          byte_size: 10,
           checksum: encoded_md5("some bytes")
         )
 

@@ -122,13 +122,22 @@ defmodule AshStorage.StorageKeyValidationTest do
   describe "direct uploads" do
     test "an invalid key is refused before the blob is created" do
       assert {:error, {:invalid_storage_key, :parent_segment, "../../etc/" <> _}} =
-               Operations.prepare_direct_upload(Post, :parent, filename: "photo.jpg")
+               Operations.prepare_direct_upload(Post, :parent,
+                 filename: "photo.jpg",
+                 byte_size: 5
+               )
 
       assert {:error, {:invalid_storage_key, :absolute, "/etc/passwd"}} =
-               Operations.prepare_direct_upload(Post, :absolute, filename: "photo.jpg")
+               Operations.prepare_direct_upload(Post, :absolute,
+                 filename: "photo.jpg",
+                 byte_size: 5
+               )
 
       assert {:error, {:invalid_storage_key, :invalid_character, "my photos/" <> _}} =
-               Operations.prepare_direct_upload(Post, :spaced, filename: "photo.jpg")
+               Operations.prepare_direct_upload(Post, :spaced,
+                 filename: "photo.jpg",
+                 byte_size: 5
+               )
 
       assert_nothing_stored()
     end
@@ -137,12 +146,14 @@ defmodule AshStorage.StorageKeyValidationTest do
       assert {:error, {:invalid_storage_key, {:tenant, :separator}, "acme/eu"}} =
                Operations.prepare_direct_upload(Post, :plain,
                  filename: "photo.jpg",
+                 byte_size: 5,
                  tenant: "acme/eu"
                )
 
       assert {:error, {:invalid_storage_key, {:tenant, :invalid_character}, "org:123"}} =
                Operations.prepare_direct_upload(Post, :plain,
                  filename: "photo.jpg",
+                 byte_size: 5,
                  tenant: "org:123"
                )
 

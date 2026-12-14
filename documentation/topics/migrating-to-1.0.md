@@ -1920,8 +1920,9 @@ transaction stays open while the service works. Before, all of it ran in a
   the attach fails in its own hooks, it deletes the file before it returns
   the error; if you roll the transaction back, the file stays in the
   service.
-- `prepare_direct_upload/3` removes the blob row it created when the service
-  refuses to sign the upload.
+- `prepare_direct_upload/3` leaves no blob row when the service refuses to
+  sign the upload; it writes the row only once the service has returned a
+  target (see "A direct upload declares its size").
 
 Who this affects: `path` functions and analyzers that read what a
 `before_action` hook of the action sets; code that counts or reads blob rows
@@ -2595,9 +2596,8 @@ argument the file came in (`:io` for `attach_<name>` and
 the limit `max` and the file's `byte_size`. A file with a path, such as a
 `Plug.Upload`, is refused by its size on disk before it is read. A stored
 blob attached by its signed id is held to the limit of the attachment it
-comes to. A direct upload is not held to the limit yet: its file goes
-from the client to the service, and `prepare_direct_upload/3` does not
-know its size.
+comes to. A direct upload is held to the limit by the size it declares
+(see "A direct upload declares its size").
 
 Who this affects: applications that attach files larger than 50 MB.
 
@@ -2622,6 +2622,57 @@ config :ash_storage, default_max_size: {200, :megabyte}
 
 `AshStorage.Info.max_size/1` gives an attachment's limit in bytes, for a
 form that checks the size before it sends the file.
+
+## A direct upload declares its size
+
+What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
+
+- `:byte_size` is required, the exact size of the file in bytes. Without
+  it the result is `{:error, %Ash.Error.Changes.InvalidArgument{field:
+  :byte_size}}`. Before, it was optional and recorded as `0`.
+- The declared size and content type are checked against the
+  attachment's `max_size` and `content_types` before the service is
+  asked; a refusal is an `Ash.Error.Changes.InvalidArgument` on
+  `:byte_size` or `:content_type`. Before, nothing was checked.
+- A content type that is not given is recorded, and sent to the service,
+  as `"application/octet-stream"`.
+- No blob row is written until the service has returned a target. Before,
+  the row was written first and removed again when the service refused.
+- A declared checksum is accepted when the service's target says it will
+  be verified in that algorithm, and refused with
+  `{:error, :checksum_unverifiable}` otherwise. The bundled services
+  accept an MD5, which is compared at the attach with the MD5 the service
+  reports; on Azure that is the blob's `Content-MD5` property, which a
+  client that does not send the file in one `Put Blob` can set itself.
+  A SHA-256 is refused, as it was before.
+- `:upload_expires_in` is new: the seconds the target accepts the upload,
+  900 by default, at most the signed blob id's lifetime. A longer one is
+  `{:error, {:upload_expires_in_exceeds_expires_in, seconds}}`.
+
+Who this affects: every caller of `prepare_direct_upload/3`, and the
+client that asks it for a target.
+
+What to do: pass the size of the file the client will send, and its
+content type. The calls fail when they run, not when the code compiles,
+so search for them.
+
+```elixir
+# before
+AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+  filename: filename
+)
+
+# after
+AshStorage.Operations.prepare_direct_upload(MyApp.Post, :cover_image,
+  filename: filename,
+  content_type: content_type,
+  byte_size: byte_size
+)
+```
+
+In a browser the size is `file.size`; in a LiveView external upload,
+`entry.client_size`. See
+[Direct uploads](direct-uploads.md#step-1-prepare-the-upload).
 
 ## Custom services
 
@@ -3175,13 +3226,13 @@ url = AshStorage.Service.S3.url(blob.key, ctx)
 What changed: a service implements `direct_upload/3` instead of
 `direct_upload/2`. It receives an `AshStorage.DirectUpload.Request` with
 what the client declared to `AshStorage.Operations.prepare_direct_upload/3`
-(the filename, and the content type, size and checksum when given; `nil`
-when not) and returns `{:ok, %AshStorage.DirectUpload.Target{}}` instead of
-a map. The target's `:headers` and `:fields` are maps of strings, and its
-`:checksum_algorithm` names the algorithm in which the service verifies
-the declared checksum, `nil` when it verifies none. Any other result fails
-`prepare_direct_upload/3` with `{:error, %ArgumentError{}}` and removes the
-blob row it made. S3 and Azure now report `:expires_at`: a day after
+(see "A direct upload's request is complete") and returns
+`{:ok, %AshStorage.DirectUpload.Target{}}` instead of a map. The target's
+`:headers` and `:fields` are maps of strings, and its
+`:checksum_algorithm` names the algorithm of the declared checksum when
+the upload will be verified against it, `nil` when it will not be. Any
+other result fails `prepare_direct_upload/3` with
+`{:error, %ArgumentError{}}`, and no blob row is written. S3 and Azure now report `:expires_at`: a day after
 signing for an S3 `PUT`, an hour for an S3 `POST` form, and the expiry of
 the SAS for Azure.
 
@@ -3215,6 +3266,40 @@ Set `:checksum_algorithm` when the service can confirm the declared
 checksum in that algorithm, as S3 and Azure do for an MD5: the attach
 confirms the upload with `head/2`.
 See [Direct uploads](direct-uploads.md#step-1-prepare-the-upload).
+
+### A direct upload's request is complete
+
+What changed: the `AshStorage.DirectUpload.Request` a service's
+`direct_upload/3` receives has every field set. Before, `:expires_in` and
+`:max_size` were `nil`, and `:content_type` and `:byte_size` were `nil`
+when the client declared none. Now `:byte_size` is the declared size,
+which the client must give; `:content_type` is the declared type, or
+`"application/octet-stream"`; `:expires_in` is how long the target should
+accept the upload, 900 seconds unless the caller passes
+`:upload_expires_in`; and `:max_size` is the attachment's size limit in
+bytes, `nil` for `:infinity`. Only `:checksum` is `nil`, when none was
+declared. The declared size and type are within the attachment's rules
+when the service is asked.
+
+A declared checksum is now refused by `prepare_direct_upload/3` with
+`{:error, :checksum_unverifiable}` unless the target's
+`:checksum_algorithm` names its algorithm. Before, a SHA-256 was refused
+by the library and an MD5 was accepted whatever the target said.
+
+Who this affects: custom services that grant `:direct_upload`.
+
+What to do: build the target from the request, and return
+`:checksum_algorithm` only for a checksum the upload will be verified
+against, by the service as it receives the bytes or by `head/2` when the
+upload is attached.
+
+```elixir
+# before
+checksum_algorithm: :md5
+
+# after
+checksum_algorithm: if(match?({:md5, _}, request.checksum), do: :md5)
+```
 
 ### Every callback, before and after
 
