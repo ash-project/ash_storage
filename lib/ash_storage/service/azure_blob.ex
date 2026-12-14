@@ -76,6 +76,14 @@ if Code.ensure_loaded?(Req) do
     application origin, the `PUT`/`OPTIONS` methods, and the request headers of
     the target, `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`.
 
+    A declared MD5 guards the transfer of a direct upload. When the upload
+    is attached, a blob that is not a block blob, or that a copy created,
+    is refused, as was run against Azurite. A declared MD5 may not hold a
+    client that means to store other bytes than it declared: on Azurite
+    `Put Blob From URL` stored the MD5 of the bytes it copied and was
+    refused at the attach, but it was not run against Azure. See
+    `direct_upload/3`.
+
     ## Limits
 
     Uploads use a single `Put Blob` request, which Azure caps at 5,000 MiB per
@@ -217,12 +225,17 @@ if Code.ensure_loaded?(Req) do
         case Req.head(url, headers: base_headers(ctx)) do
           {:ok, %{status: 200, headers: headers}} ->
             # Azure's ETag is opaque (timestamp/version), not the body's MD5
+            head =
+              %{
+                byte_size: parse_int(header(headers, ["content-length"])),
+                checksum: head_md5(header(headers, ["content-md5"])),
+                content_type: header(headers, ["content-type"])
+              }
+
             {:ok,
-             %{
-               byte_size: parse_int(header(headers, ["content-length"])),
-               checksum: head_md5(header(headers, ["content-md5"])),
-               content_type: header(headers, ["content-type"])
-             }}
+             head
+             |> put_copy(header(headers, ["x-ms-copy-id"]))
+             |> put_blob_type(header(headers, ["x-ms-blob-type"]))}
 
           {:ok, response} ->
             {:error, response_error(ctx, :head, key, response)}
@@ -277,15 +290,25 @@ if Code.ensure_loaded?(Req) do
     given: `x-ms-blob-type: BlockBlob`, `x-ms-blob-content-type` with the
     declared type, and for a declared MD5 `content-md5`, which Azure checks
     the body against. The SAS binds neither the size nor the type: what the
-    client sends is stored. A declared MD5 is also compared with the blob's
-    `Content-MD5` property when the upload is attached, and the target's
-    `:checksum_algorithm` is then `:md5`; a client that stores a page or an
-    append blob instead sets that property itself. A declared SHA-256 is
-    not accepted.
+    client sends is stored, and the attach compares it with what was
+    declared. A declared MD5 is also compared with the blob's `Content-MD5`
+    property when the upload is attached, and the target's
+    `:checksum_algorithm` is then `:md5`. `head/2` reports a page or an
+    append blob, and a blob that a copy created (it carries
+    `x-ms-copy-id`), as not what a target stores, and the attach refuses
+    it: the creator of such a blob can give it a `Content-MD5` property
+    that is not the MD5 of its bytes. A declared SHA-256 is not accepted.
+
+    A declared MD5 guards the transfer. It may not hold a client that means
+    to store other bytes than it declared: whether `Put Blob From URL` with
+    this SAS can store a block blob, not marked as a copy, under a
+    `Content-MD5` the client chose could not be shown on the emulator.
 
     Run against Azurite, the Azure Storage emulator, and not against Azure:
     with this SAS, `Put Block List`, a second `Put Blob` to the same blob
-    and setting the blob's properties are refused.
+    and setting the blob's properties are refused; a page or an append
+    blob, and a copy of a blob whose `Content-MD5` property was set to the
+    declared MD5, can be created with it, and are refused at the attach.
 
     The target expires when the SAS does. With a configured SAS token the
     service does not grant `:direct_upload`, and this returns
@@ -371,6 +394,17 @@ if Code.ensure_loaded?(Req) do
         _ -> nil
       end
     end
+
+    # A target stores a block blob by `Put Blob`; a blob of another type, or
+    # one that a copy created, is not what a target stores. The type is
+    # reported first. Either can carry a `Content-MD5` property that its
+    # creator set. The copy's source is not reported: its URL may carry a SAS
+    # token.
+    defp put_blob_type(head, type) when type in [nil, "BlockBlob"], do: head
+    defp put_blob_type(head, type), do: Map.put(head, :mismatch, {:blob_type, "BlockBlob", type})
+
+    defp put_copy(head, copy_id) when copy_id in [nil, ""], do: head
+    defp put_copy(head, copy_id), do: Map.put(head, :mismatch, {:copy_id, nil, copy_id})
 
     defp head_md5(value) when is_binary(value) and value != "", do: {:md5, value}
     defp head_md5(_value), do: nil

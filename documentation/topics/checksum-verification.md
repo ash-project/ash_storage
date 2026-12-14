@@ -57,20 +57,23 @@ as a blob property, so that `head/2` reports it later.
 
 `AshStorage.Operations.prepare_direct_upload/3` creates a blob row with the
 caller's `:checksum` (or none), stored tagged: a bare base64 MD5 is taken
-as `"md5:<base64>"`. A declared `"sha256:<base64>"` is refused there with
-`{:error, :checksum_unverifiable}`, before the client uploads: the bundled
-services that take direct uploads report an MD5 for what a client put.
-The client uploads to the signed URL, then passes the signed blob id to a
-create or update action, which confirms the upload with `head/2` before it
-attaches the blob:
+as `"md5:<base64>"`. A declared checksum that the service's target will not
+be verified against is refused there with `{:error, :checksum_unverifiable}`,
+before the client uploads; which ones each bundled service takes is listed
+in [Direct uploads](direct-uploads.md). The client uploads to the signed
+URL, then passes the signed blob id to a create or update action, which
+confirms the upload with `head/2` before it attaches the blob:
 
 | Declared on the row | `head/2` reports | Result |
 |---|---|---|
 | nothing | nothing | stored, no checksum |
 | nothing | a checksum | stored with it, tagged |
 | algorithm A | A, equal | stored |
-| algorithm A | A, different | `AshStorage.Error.ChecksumMismatch`, nothing attached |
-| algorithm A | another algorithm, or nothing | `{:error, :checksum_unverifiable}`, nothing attached |
+| algorithm A | A, different | `AshStorage.Error.ChecksumMismatch`; the upload is deleted and its row stays pending |
+| algorithm A | another algorithm, or nothing | `AshStorage.Error.ChecksumMismatch` with `actual: nil`; the upload is deleted and its row stays pending |
+
+The size and the content type are compared as well; see [What the attach
+compares](direct-uploads.md#what-the-attach-compares).
 
 A blob that is stored already, attached to a second record, was confirmed
 when it became stored. It is compared again where the service reports its

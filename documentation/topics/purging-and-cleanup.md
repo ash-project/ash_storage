@@ -63,8 +63,13 @@ Some blobs are never marked, because they never lose an attachment row: they
 never had one, or a detach removed it.
 
 - a direct upload that was prepared and never attached;
-- the blob of a direct upload whose attach failed: the blob stays `:stored`,
-  so that the client can attach it again;
+- the blob of a direct upload whose attach failed after the upload was
+  confirmed: the blob stays `:stored`, so that the client can attach it
+  again;
+- the blob of a direct upload that did not match what was declared: the
+  attach that compares it deletes the upload and leaves the blob
+  `:pending`, so that the client can send the right file to the same
+  target, and the sweep deletes the blob and whatever lies under its key;
 - a blob whose attach died between creating its row and linking it, such as
   when the node stopped;
 - a detached blob.

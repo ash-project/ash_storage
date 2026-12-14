@@ -128,9 +128,10 @@ defmodule AshStorage.Service do
 
   @typedoc "What `c:head/2` reports about a stored object."
   @type head :: %{
-          byte_size: non_neg_integer() | nil,
-          checksum: {:md5 | :sha256, String.t()} | nil,
-          content_type: String.t() | nil
+          required(:byte_size) => non_neg_integer() | nil,
+          required(:checksum) => {:md5 | :sha256, String.t()} | nil,
+          required(:content_type) => String.t() | nil,
+          optional(:mismatch) => {atom(), term(), term()}
         }
   @type capability ::
           :direct_upload
@@ -273,13 +274,21 @@ defmodule AshStorage.Service do
 
   Returns `{:ok, head}`:
 
-  - `:byte_size` - the object's size, or `nil` when the service cannot tell
+  - `:byte_size` - the object's size, or `nil` when the service cannot tell:
+    the number of bytes `c:stream/3` yields for it
   - `:checksum` - the checksum of the whole object the service holds, as
     `{:sha256, base64}` or `{:md5, base64}`, or `nil` when it has none
   - `:content_type` - the content type the object was stored with, or `nil`
+  - `:mismatch` - optional: `{reason, expected, actual}` when the object is
+    not of the kind the service's upload targets store, such as an Azure
+    blob that is not a block blob or that a copy created; `reason` is an atom that names what
+    differs
 
   A missing key is `AshStorage.Error.NotFound`. The library confirms a
-  direct upload with it before the blob is attached.
+  direct upload with it before the blob is attached, and refuses the upload
+  when the size or the content type is not the declared one, when the size
+  is over the attachment's limit, when the checksum is not the declared
+  one, and when `:mismatch` is set.
   """
   @callback head(key(), Context.t()) ::
               {:ok, head()} | {:error, AshStorage.Error.t()}

@@ -31,6 +31,14 @@ defmodule AshStorage.Service.Conformance do
     and for a service that grants `:url_disposition` the
     `content-disposition` and `content-type` headers. Without it, the URL
     check looks at the shape of the result only.
+  - `:send` - a function `(target, body) -> {:ok, status} | {:error, term}`
+    that sends `body` to an `AshStorage.DirectUpload.Target` as a client
+    would: in one `PUT` with the target's headers, or for a `:post` target
+    as a `multipart/form-data` form of its fields with the file last. With
+    it, the direct-upload check sends to the targets it gets; without it,
+    it looks at their shape only.
+  - `:binds` - what the service's targets hold a client to, with `:send`:
+    a list of `:byte_size`, `:content_type` and `:checksum`. Default: `[]`.
   - `:verifies_in_transit` - `false` for a service that cannot verify a
     source's checksum against its bytes while it stores them; the check
     that it refuses a source whose checksum does not match is then left
@@ -71,7 +79,17 @@ defmodule AshStorage.Service.Conformance do
   - with `:direct_upload`: an `AshStorage.DirectUpload.Target` with a URL,
     a method of `:put` or `:post`, maps of strings, an `:expires_at` that
     is a `DateTime` or `nil`, and a known `:checksum_algorithm` or `nil`.
-    Nothing is sent to the target.
+    Without `:send` nothing is sent to the target. With it, five bytes
+    are sent to a target prepared for them with a declared content type,
+    the send succeeds (a status below 400), `head/2` reports their size
+    and no `:mismatch`, and `stream/3` gives them back. Then, for each entry of `:binds`,
+    a target is prepared and sent what it does not take, and the send
+    must be refused (a status of 400 or above) with nothing stored under
+    the key: one byte more for `:byte_size`; the target's `content-type`
+    header, or the form's `Content-Type` field, changed to another type
+    for `:content_type`; other bytes of the same size for `:checksum`,
+    prepared with a declared SHA-256, or an MD5 when the target names no
+    SHA-256.
 
   An error result must be one of the structs of `AshStorage.Error`; any
   other is a failure. The checks clean up the files they write. They
@@ -103,13 +121,27 @@ defmodule AshStorage.Service.Conformance do
       "upload/3 refuses a source whose checksum does not match its bytes, and stores nothing",
     missing: "a missing key is NotFound from stream/3 and head/2, and :ok from delete/2",
     delete: "delete/2 removes the file, and a second delete is :ok",
-    direct_upload: "direct_upload/3 returns a target with a URL, a method and string headers",
+    direct_upload:
+      "direct_upload/3 returns a target with a URL, a method and string headers, " <>
+        "and with :send the target takes the declared bytes and refuses what it binds",
     url: "url/3 returns a URL for no options and for each disposition",
     range:
       "stream/3 with :range gives the first bytes, a middle, the rest, and nothing past the end"
   ]
 
-  @options [:service, :fetch, :verifies_in_transit, :async, :tags, :name, :blob_resource]
+  @options [
+    :service,
+    :fetch,
+    :send,
+    :binds,
+    :verifies_in_transit,
+    :async,
+    :tags,
+    :name,
+    :blob_resource
+  ]
+
+  @binds [:byte_size, :content_type, :checksum]
 
   defmacro __using__(opts) do
     case Keyword.keys(opts) -- @options do
@@ -123,6 +155,23 @@ defmodule AshStorage.Service.Conformance do
 
     unless Keyword.has_key?(opts, :service) do
       raise ArgumentError, "AshStorage.Service.Conformance needs a `:service` option"
+    end
+
+    case Keyword.get(opts, :binds, []) do
+      binds when is_list(binds) ->
+        case binds -- @binds do
+          [] ->
+            :ok
+
+          unknown ->
+            raise ArgumentError,
+                  "unknown :binds for AshStorage.Service.Conformance: #{inspect(unknown)}; " <>
+                    "it takes #{inspect(@binds)}"
+        end
+
+      other ->
+        raise ArgumentError,
+              ":binds of AshStorage.Service.Conformance must be a list, got: #{inspect(other)}"
     end
 
     quote do
@@ -168,9 +217,17 @@ defmodule AshStorage.Service.Conformance do
       )
 
     case check do
-      :transit -> transit(module, ctx, Keyword.get(opts, :verifies_in_transit, true))
-      :url -> url(module, ctx, Keyword.get(opts, :fetch))
-      check -> apply(__MODULE__, check, [module, ctx])
+      :transit ->
+        transit(module, ctx, Keyword.get(opts, :verifies_in_transit, true))
+
+      :url ->
+        url(module, ctx, Keyword.get(opts, :fetch))
+
+      :direct_upload ->
+        direct_upload(module, ctx, Keyword.get(opts, :send), Keyword.get(opts, :binds, []))
+
+      check ->
+        apply(__MODULE__, check, [module, ctx])
     end
   end
 
@@ -394,19 +451,161 @@ defmodule AshStorage.Service.Conformance do
     do: is_map(map) and Enum.all?(map, fn {k, v} -> is_binary(k) and is_binary(v) end)
 
   @doc false
-  # sobelow_skip ["Crypto.WeakHash"]
-  def direct_upload(module, ctx) do
+  def direct_upload(module, ctx, send \\ nil, binds \\ []) do
     if :direct_upload in module.capabilities(ctx) do
       request = %AshStorage.DirectUpload.Request{
         filename: "direct.txt",
         content_type: "text/plain",
         byte_size: 5,
-        checksum: {:md5, Base.encode64(:erlang.md5("hello"))}
+        checksum: {:md5, hash(:md5, "hello")},
+        expires_in: 900
       }
 
-      all(@keys, &target(module, ctx, &1, request))
+      with :ok <- all(@keys, &target(module, ctx, &1, request)) do
+        sent(module, ctx, send, binds)
+      end
     else
       {:skip, :direct_upload}
+    end
+  end
+
+  defp sent(_module, _ctx, nil, _binds), do: :ok
+
+  defp sent(module, ctx, send, binds) do
+    all(@keys, fn key ->
+      with :ok <- taken(module, ctx, send, key) do
+        all(binds, &refused(module, ctx, send, key, &1))
+      end
+    end)
+  end
+
+  @direct_request %AshStorage.DirectUpload.Request{
+    filename: "direct.txt",
+    content_type: "text/plain",
+    byte_size: 5,
+    expires_in: 900
+  }
+
+  # The declared bytes, sent as declared, are stored
+  defp taken(module, ctx, send, key) do
+    with {:ok, target} <- prepare(module, ctx, key, @direct_request) do
+      result =
+        case send.(target, "hello") do
+          {:ok, status} when is_integer(status) and status < 400 ->
+            with {:ok, head} <- module.head(key, ctx) |> error_check(:head),
+                 {:ok, chunks} <- read(module, key, ctx, []) do
+              cond do
+                head.byte_size != 5 ->
+                  {:error, "head/2 of a direct upload of 5 bytes reported #{inspect(head)}"}
+
+                Map.has_key?(head, :mismatch) ->
+                  {:error,
+                   "head/2 reports a mismatch for the declared bytes sent as declared, " <>
+                     "so the attach would refuse every direct upload: #{inspect(head)}"}
+
+                IO.iodata_to_binary(chunks) != "hello" ->
+                  {:error, "stream/3 of a direct upload gave other bytes than were sent"}
+
+                true ->
+                  :ok
+              end
+            end
+
+          other ->
+            {:error,
+             "sending the declared bytes to the target of #{inspect(key)} " <>
+               "returned #{inspect(other)}"}
+        end
+
+      _ = module.delete(key, ctx)
+      result
+    end
+  end
+
+  # What the target does not take is refused, and nothing is stored
+  defp refused(module, ctx, send, key, bind) do
+    with {:ok, target, body} <- refusable(module, ctx, key, bind) do
+      result =
+        case send.(target, body) do
+          {:ok, status} when is_integer(status) and status >= 400 ->
+            with {:error, _} = failure <- not_found(module.head(key, ctx), :head) do
+              failure
+            end
+
+          other ->
+            {:error,
+             "the service claims to bind #{inspect(bind)}, and sending what the target " <>
+               "does not take returned #{inspect(other)}"}
+        end
+
+      _ = module.delete(key, ctx)
+      result
+    end
+  end
+
+  defp refusable(module, ctx, key, :byte_size) do
+    with {:ok, target} <- prepare(module, ctx, key, @direct_request),
+         do: {:ok, target, "hello!"}
+  end
+
+  defp refusable(module, ctx, key, :content_type) do
+    with {:ok, target} <- prepare(module, ctx, key, @direct_request) do
+      case other_type(target) do
+        {:ok, target} ->
+          {:ok, target, "hello"}
+
+        :error ->
+          {:error,
+           "the service claims to bind :content_type, and its target names no content type"}
+      end
+    end
+  end
+
+  defp refusable(module, ctx, key, :checksum) do
+    sha256 = %{@direct_request | checksum: {:sha256, hash(:sha256, "hello")}}
+    md5 = %{@direct_request | checksum: {:md5, hash(:md5, "hello")}}
+
+    with {:ok, target} <- prepare(module, ctx, key, sha256) do
+      case target.checksum_algorithm do
+        :sha256 ->
+          {:ok, target, "jello"}
+
+        _ ->
+          with {:ok, target} <- prepare(module, ctx, key, md5) do
+            if target.checksum_algorithm == :md5,
+              do: {:ok, target, "jello"},
+              else:
+                {:error,
+                 "the service claims to bind :checksum, and its target names neither a " <>
+                   "declared SHA-256 nor a declared MD5"}
+          end
+      end
+    end
+  end
+
+  defp prepare(module, ctx, key, request) do
+    case module.direct_upload(key, ctx, request) |> error_check(:direct_upload) do
+      {:ok, %AshStorage.DirectUpload.Target{} = target} -> {:ok, target}
+      {:error, _} = error -> error
+      other -> {:error, "direct_upload/3 returned #{inspect(other)}"}
+    end
+  end
+
+  # The target with another content type in place of the declared one
+  defp other_type(%{method: :post, fields: fields} = target) do
+    with {:ok, name} <- type_name(fields),
+         do: {:ok, %{target | fields: Map.put(fields, name, "application/x-other")}}
+  end
+
+  defp other_type(%{headers: headers} = target) do
+    with {:ok, name} <- type_name(headers),
+         do: {:ok, %{target | headers: Map.put(headers, name, "application/x-other")}}
+  end
+
+  defp type_name(map) do
+    case Enum.find(Map.keys(map), &(String.downcase(&1) == "content-type")) do
+      nil -> :error
+      name -> {:ok, name}
     end
   end
 

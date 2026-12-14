@@ -715,6 +715,44 @@ defmodule AshStorage.Service.AzureBlobTest do
     end
   end
 
+  describe "head/2 on what a target does not store" do
+    alias AshStorage.Test.FixedHttpServer
+
+    defp head_with(headers),
+      do: AzureBlob.head("k", http_context(FixedHttpServer.start(200, headers)))
+
+    test "a block blob is no mismatch" do
+      assert {:ok, head} = head_with([{"x-ms-blob-type", "BlockBlob"}])
+      refute Map.has_key?(head, :mismatch)
+    end
+
+    test "a page or an append blob is a mismatch of its type" do
+      for type <- ["PageBlob", "AppendBlob"] do
+        assert {:ok, %{mismatch: {:blob_type, "BlockBlob", ^type}}} =
+                 head_with([{"x-ms-blob-type", type}])
+      end
+    end
+
+    test "a blob that a copy created is a mismatch, without the copy's source" do
+      source = "https://other.blob.core.windows.net/c/src?sig=secret"
+
+      assert {:ok, %{mismatch: {:copy_id, nil, "copy-1"}} = head} =
+               head_with([
+                 {"x-ms-blob-type", "BlockBlob"},
+                 {"x-ms-copy-id", "copy-1"},
+                 {"x-ms-copy-status", "success"},
+                 {"x-ms-copy-source", source}
+               ])
+
+      refute inspect(head) =~ "secret"
+    end
+
+    test "a copied page blob is reported by its type" do
+      assert {:ok, %{mismatch: {:blob_type, "BlockBlob", "PageBlob"}}} =
+               head_with([{"x-ms-blob-type", "PageBlob"}, {"x-ms-copy-id", "copy-1"}])
+    end
+  end
+
   describe "errors from Azure" do
     alias AshStorage.Test.FixedHttpServer
 

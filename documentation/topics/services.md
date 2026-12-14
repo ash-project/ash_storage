@@ -290,6 +290,10 @@ root: "/var/files"}`.
   `range: {first, last}` when it grants `:range`.
 - `head/2` reports the size, a checksum of the bytes as `{:sha256,
   base64}` or `{:md5, base64}` or `nil`, and a content type or `nil`.
+  The size is the number of bytes `stream/3` yields for the key: the
+  attach of a direct upload compares it, the content type and the
+  checksum with what was declared, and refuses an upload whose size the
+  service cannot tell.
 - `delete/2` returns `:ok`, also for a key that holds no file.
 - `url/3` and `direct_upload/3`, when the service grants `:url` and
   `:direct_upload`.
@@ -481,7 +485,21 @@ end
 Give `fetch:` a function that fetches a URL, and the suite compares the
 bytes behind the URLs the service gives. A service that cannot check the
 bytes against their checksum on their way in leaves that check out with
-`verifies_in_transit: false`. See `AshStorage.Service.Conformance`.
+`verifies_in_transit: false`.
+
+For a service that takes direct uploads, give `send:` a function that
+sends a body to an `AshStorage.DirectUpload.Target` as a client would and
+returns `{:ok, status}`, and `binds:` the list of what its targets hold a
+client to, of `:byte_size`, `:content_type` and `:checksum`. The suite
+then sends the declared bytes to a target and expects them stored, with
+no `:mismatch` in what `head/2` reports, and
+for each entry of `binds:` sends a target what it does not take and
+expects a refusal, with nothing stored. Without `send:` it looks at the
+targets' shape only. The library's tests give the Test service and an
+S3 target by `PUT` all three, an S3 form by `POST` the size and the type,
+and an Azure target none, since its SAS binds neither the size nor the
+type; S3 was run against RustFS and Azure against Azurite. See
+`AshStorage.Service.Conformance`.
 
 ## Reserved
 

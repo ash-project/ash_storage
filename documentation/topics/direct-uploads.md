@@ -82,7 +82,7 @@ Use at least 32 random bytes, for example from
 `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`. A list of secrets
 signs with the first and verifies with all of them, for rotating the secret.
 
-Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns, with `x-ms-blob-content-type`, the declared type, which the blob is stored with when the client sends it as given, and `content-md5` for a declared MD5, against which Azure checks the body. The SAS binds neither the size nor the type: Azure stores the bytes and the `x-ms-blob-content-type` the client sends. A declared SHA-256 is refused with `{:error, :checksum_unverifiable}`.
+Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns, with `x-ms-blob-content-type`, the declared type, which the blob is stored with when the client sends it as given, and `content-md5` for a declared MD5, against which Azure checks the body. The SAS binds neither the size nor the type: Azure stores the bytes and the `x-ms-blob-content-type` the client sends, and the attach compares them with what was declared (see [What the attach compares](#what-the-attach-compares)). A declared SHA-256 is refused with `{:error, :checksum_unverifiable}`.
 
 The target's SAS is signed for one blob with create permission only: it takes one `Put Blob` of the whole file, while it is valid. A second upload to the same blob, uploads in blocks (`Put Block` and `Put Block List`) and setting the blob's properties are refused, so a client that uploads in blocks is not served by this target; uploads in blocks and multipart uploads are not part of direct uploads. A client that retries an upload whose response it did not get, after the blob arrived, gets 403 for the retry, while the blob is stored and the attach passes: on a 403 for a retry, attach the signed blob id before preparing the upload again. This was run against Azurite, the Azure Storage emulator, and not against Azure.
 
@@ -201,9 +201,15 @@ the bundled services:
   target, so that S3 checks the body against it;
 - on Azure that is the blob's `Content-MD5` property, and the target
   names `content-md5`, which Azure checks the body against when the
-  client sends it. The target's SAS refuses uploads in blocks, but a
-  client that stores a page or an append blob instead sets the property
-  itself, and passes the comparison (run against Azurite);
+  client sends it. There a declared MD5 guards the transfer. The target's
+  SAS refuses uploads in blocks, and the attach refuses a blob that is not
+  a block blob or that a copy created, whose property its creator sets:
+  run against Azurite, a page blob, an append blob and a copy of a blob
+  whose property was set to the declared MD5 were created with the
+  target's SAS, and refused at the attach. A declared MD5 may not hold a
+  client that means to store other bytes than it declared: on Azurite
+  `Put Blob From URL` stored the MD5 of the bytes it copied and was
+  refused at the attach, but it was not run against Azure;
 - a declared SHA-256 is accepted by S3 by `PUT` and by the Test service,
   and refused by S3 by `POST` and by Azure.
 
@@ -211,8 +217,9 @@ No blob record is written until the service has returned a target. A
 refusal, by an option, a rule, the key or the service, leaves none, and a
 record that cannot be written returns its error and no target.
 
-A blob that is never attached, because the client gave up or its attach
-failed, stays until `AshStorage.Operations.sweep/2` purges it, once the blob
+A blob that is never attached, because the client gave up, its upload
+never arrived or its attach failed after the upload was confirmed, stays
+until `AshStorage.Operations.sweep/2` purges it, once the blob
 resource's grace period (48 hours by default) has passed. The grace period
 has to outlast the signed URL and the attach that follows it, and no signed
 blob id lives longer; see [Purging and cleanup](purging-and-cleanup.md).
@@ -290,16 +297,100 @@ await fetch("/api/posts", {
 No separate confirm step — the blob is attached as part of the normal action.
 
 Before the record is written, the action verifies the signed blob id, reads the
-blob and asks the service whether the upload arrived intact (with `head/2`). An id that is not valid here, a checksum that does not
-match, a variant blob or a blob marked for purge fails the action before
-anything is saved. Sending back the blob the record already has, as a form that
-re-submits its current value does, changes nothing and asks the service
-nothing.
+blob and asks the service what it stored (with `head/2`). An id that is not
+valid here, a variant blob, a blob marked for purge, or an upload that does
+not match what was declared fails the action before anything is saved.
+Sending back the blob the record already has, as a form that re-submits its
+current value does, changes nothing and asks the service nothing.
 
 This happens before the action's transaction, as the upload of a file argument
 does. When the action fails after it, the blob keeps what was confirmed,
 analyzed and generated and stays unattached: the client can send the same
 signed blob id again while it is valid.
+
+### What the attach compares
+
+The first attach of a direct upload holds the declared content type and
+the declared size to the `content_types` and the `max_size` of the
+attachment it comes to, so that an upload prepared for one attachment is
+held to the rules of the one it is attached to (see
+[Upload rules](upload-rules.md)); a blob refused there is kept, and its
+object with it. Then it compares what the service reports with what was
+declared, and the blob's row becomes stored with the size the service
+reports:
+
+- on Azure, the blob's type, which must be a block blob, as the target
+  names, and not one that a copy created;
+- the size, which must be the declared one, and within the attachment's
+  `max_size`;
+- the content type, which must be the declared one, compared as the
+  rules compare it, where the service reports one: S3 and Azure do, the
+  Test service does not;
+- the checksum, which must be the declared one in the same algorithm; a
+  service that reports no checksum in that algorithm does not match.
+
+An upload that fails one of these is deleted from the service before the
+error is returned, and its blob's row stays pending: while the target is
+valid, the client can send the right file to it and attach the same
+signed blob id. Once the blob resource's grace period has passed, the
+sweep removes the row and whatever lies under its key. A size or a
+content type that is not the declared one, and an Azure blob of another
+type or that a copy created, is an `Ash.Error.Changes.InvalidArgument` on the signed id's
+argument, with the message `"does not match the upload that was
+prepared"` and `vars` that name what differs:
+
+| What differs | `vars` |
+| --- | --- |
+| the size | `reason: :byte_size`, `expected`, `actual` |
+| the content type | `reason: :content_type`, `expected`, `actual` |
+| the Azure blob's type | `reason: :blob_type`, `expected: "BlockBlob"`, `actual` |
+| an Azure blob that a copy created | `reason: :copy_id`, `expected: nil`, `actual` the copy's id |
+
+A size over the attachment's limit is the error of the rule (`rule:
+:max_size`), and a checksum that does not match is an
+`AshStorage.Error.ChecksumMismatch`, whose `actual` is `nil` when the
+service reports no checksum in the declared algorithm.
+
+```elixir
+def attach_cover_image(post, signed_id) do
+  post
+  |> Ash.Changeset.for_update(:update, %{cover_image_signed_id: signed_id})
+  |> Ash.update()
+  |> case do
+    {:ok, post} ->
+      {:ok, post}
+
+    # the upload was deleted: send the right file to the same target
+    {:error, %Ash.Error.Invalid{errors: [%AshStorage.Error.ChecksumMismatch{}]}} ->
+      {:error, :send_again}
+
+    {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.InvalidArgument{vars: vars}]} = error} ->
+      if vars[:reason],
+        do: {:error, :send_again},
+        else: {:error, error}
+
+    {:error, error} ->
+      {:error, error}
+  end
+end
+```
+
+An upload that has not arrived is `AshStorage.Error.NotFound`, and its
+blob is kept: the client can attach the same signed blob id once the
+upload is there. When an object that does not match cannot be deleted,
+that is logged, and the sweep deletes it when it removes the blob. Inside
+a transaction the caller opened the same holds: the object is deleted and
+the row stays pending.
+
+An attach that refuses deletes whatever lies under the key when its
+delete arrives, also a file sent while that attach was running. Attach a
+signed blob id by one request at a time: attaches of one id that overlap
+can leave an attached blob whose file is gone.
+
+A blob that is stored already, attached to a second record, is held to
+the rules of the attachment it comes to, and never deleted here. A row
+written by an earlier version of the library, which recorded no declared
+size, is held to the attachment's limit by the size the service reports.
 
 ## In tests
 

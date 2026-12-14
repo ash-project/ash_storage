@@ -12,6 +12,8 @@ defmodule AshStorage.Service.ConformanceChecksTest do
   use ExUnit.Case, async: true
 
   alias AshStorage.Service.Conformance
+  alias AshStorage.Service.Context
+  alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.BrokenServices, as: Broken
   alias AshStorage.Test.Helpers
 
@@ -107,6 +109,95 @@ defmodule AshStorage.Service.ConformanceChecksTest do
     assert checked == Conformance.checks() |> Keyword.keys() |> Enum.sort()
   end
 
+  # A client whose target takes whatever it is sent: the bytes are stored
+  # under the key the Test service's target names
+  defp send_anything(target, body) do
+    @base_url <> "/direct/" <> key = target.url
+
+    {:ok, _} =
+      Store.upload(key, Helpers.source(body), Context.new(name: :conformance_checks))
+
+    {:ok, 201}
+  end
+
+  describe "the direct-upload check with :send" do
+    test "passes for the Test service, which binds all three" do
+      assert :ok =
+               run(:direct_upload, AshStorage.Service.Test,
+                 send: &Helpers.send_test_target/2,
+                 binds: [:byte_size, :content_type, :checksum]
+               )
+    end
+
+    test "fails each entry of :binds for a target that takes anything" do
+      for bind <- [:byte_size, :content_type, :checksum] do
+        assert {:error, description} =
+                 run(:direct_upload, AshStorage.Service.Test,
+                   send: &send_anything/2,
+                   binds: [bind]
+                 )
+
+        assert description =~ "claims to bind #{inspect(bind)}"
+      end
+
+      assert :ok = run(:direct_upload, AshStorage.Service.Test, send: &send_anything/2)
+    end
+
+    test "fails a send that refuses the declared bytes" do
+      assert {:error, description} =
+               run(:direct_upload, AshStorage.Service.Test,
+                 send: fn _target, _body -> {:ok, 403} end
+               )
+
+      assert description =~ "sending the declared bytes"
+      assert description =~ "{:ok, 403}"
+    end
+
+    test "fails a service whose head/2 or stream/3 is not what was sent" do
+      for {service, message} <- [
+            {Broken.WrongSize, "head/2 of a direct upload of 5 bytes reported"},
+            {Broken.ChangedBytes, "stream/3 of a direct upload gave other bytes"},
+            {Broken.ReportsMismatch, "head/2 reports a mismatch for the declared bytes"}
+          ] do
+        assert {:error, description} =
+                 run(:direct_upload, service, send: &Helpers.send_test_target/2)
+
+        assert description =~ message, inspect(service)
+      end
+    end
+
+    test "fails a refusal that leaves a file under the key" do
+      send = fn
+        target, "hello" ->
+          Helpers.send_test_target(target, "hello")
+
+        target, _body ->
+          {:ok, _} = send_anything(target, "stored")
+          {:ok, 400}
+      end
+
+      assert {:error, description} =
+               run(:direct_upload, AshStorage.Service.Test, send: send, binds: [:byte_size])
+
+      assert description =~ "head of a missing key returned {:ok"
+    end
+
+    test "fails :content_type for a target that names no content type" do
+      assert {:error, description} =
+               run(:direct_upload, Broken.UntypedTarget,
+                 send: &send_anything/2,
+                 binds: [:content_type]
+               )
+
+      assert description =~ "names no content type"
+    end
+
+    test "without :send nothing is sent" do
+      assert :ok = run(:direct_upload, AshStorage.Service.Test, binds: [:byte_size])
+      assert Store.list_keys(name: :conformance_checks) == []
+    end
+  end
+
   test "a check whose capability is not granted is skipped" do
     for {check, capability} <- [url: :url, range: :range, direct_upload: :direct_upload] do
       assert {:skip, ^capability} = run(check, Broken.NoCapabilities)
@@ -126,6 +217,18 @@ defmodule AshStorage.Service.ConformanceChecksTest do
         quote do
           defmodule UnknownOption do
             use AshStorage.Service.Conformance, servcie: {AshStorage.Service.Test, []}
+          end
+        end
+      )
+    end
+
+    assert_raise ArgumentError, ~r/unknown :binds .*:size/, fn ->
+      Code.eval_quoted(
+        quote do
+          defmodule UnknownBind do
+            use AshStorage.Service.Conformance,
+              service: {AshStorage.Service.Test, []},
+              binds: [:size]
           end
         end
       )

@@ -4,6 +4,7 @@ defmodule AshStorage.Pipeline do
   # every way of doing so. Each step takes an explicit `Pipeline.Scope`.
 
   require Ash.Query
+  require Logger
 
   alias AshStorage.Info
 
@@ -14,6 +15,7 @@ defmodule AshStorage.Pipeline do
     Owner,
     Purge,
     Rows,
+    Rules,
     Scope,
     SignedId,
     Source,
@@ -166,15 +168,28 @@ defmodule AshStorage.Pipeline do
   The id must have been signed for the target's attachment, in the scope's
   tenant and, when it binds one, for the scope's actor, else the result is
   `{:error, :invalid_signed_blob_id}`, or `{:error, :expired_signed_blob_id}`
-  for an id that is valid but expired. A `:stored` blob is held to the
-  attachment's rules (`AshStorage.Pipeline.Rules`). Nothing is read before the id is
+  for an id that is valid but expired. Nothing is read before the id is
   verified. The blob must be readable with `scope`, and must be neither a
   variant nor `:purging`, else the result is `:invalid_signed_blob_id` too.
   When `record` already links this blob under the target's attachment it is
-  `:linked`, and nothing else is asked. Otherwise the service confirms the
-  upload with `head/2`: the blob's checksum must match the
-  service's, an empty one is filled in from it. A `:pending` blob becomes
-  `:stored` in the same update.
+  `:linked`, and nothing else is asked.
+
+  Otherwise the blob is held to the attachment's rules
+  (`AshStorage.Pipeline.Rules`): by its content type, and by its size where
+  the row knows it, that is a `:stored` blob's or the size a `:pending`
+  blob declared. A blob refused there is kept as it is. Then the service reports the object with `head/2`. A
+  `:pending` blob prepared with its size declared must have that size, the
+  declared content type when the service reports one, and a size within
+  the attachment's limit; one prepared before the size was declared, a size
+  within the limit. A declared checksum must be the service's, in the same
+  algorithm; an empty one is filled in from it. A `:pending` blob becomes
+  `:stored` with the reported size in the same update. When a `:pending`
+  blob does not match, its object is deleted and its row stays `:pending`,
+  so that the client can send the right file to the same target and attach
+  the same signed id, and the sweep removes the row once its grace period
+  has passed; the result is `{:error, {:upload_mismatch, vars}}`, the rule
+  it breaks, or `AshStorage.Error.ChecksumMismatch`. A `:stored` blob's
+  object is never deleted here.
   """
   @spec adopt(term(), Target.t(), Scope.t(), struct() | nil) ::
           {:ok, struct(), :adopted | :linked} | {:error, term()}
@@ -196,17 +211,22 @@ defmodule AshStorage.Pipeline do
     end
   end
 
-  # A stored blob attached by its signed id is held to the rules of the
-  # attachment it comes to, which can be stricter than the ones it was
-  # stored under
-  defp check_rules(%{state: :stored} = blob, target),
-    do:
-      AshStorage.Pipeline.Rules.check(target.attachment, %{
-        byte_size: blob.byte_size,
-        content_type: blob.content_type
-      })
+  # A blob attached by its signed id is held to the rules of the attachment
+  # it comes to, which can be stricter than the ones it was prepared or
+  # stored under, by what its row knows before the service is asked: the
+  # size of a stored blob, and the declared size of a pending one prepared
+  # with it. A pending blob prepared before the size was declared is held
+  # to the limit by the size the service reports.
+  defp check_rules(blob, target) do
+    known_size =
+      blob.state == :stored or
+        (blob.state == :pending and not is_nil(AshStorage.Pipeline.State.upload(blob)))
 
-  defp check_rules(_blob, _target), do: :ok
+    facts = %{content_type: blob.content_type}
+    facts = if known_size, do: Map.put(facts, :byte_size, blob.byte_size), else: facts
+
+    Rules.check(target.attachment, facts)
+  end
 
   defp verify_signed_id(signed_id, target, scope) do
     case SignedId.verify(signed_id, target, scope) do
@@ -234,30 +254,113 @@ defmodule AshStorage.Pipeline do
   # What the service says about the upload, written in one update together
   # with the move from `:pending` to `:stored`. A blob that is `:stored`
   # already, adopted by a second record, keeps its state, and gets the
-  # reported checksum only if its row has none.
+  # reported checksum only if its row has none. An upload that is not found
+  # may still be on its way; one that does not match is deleted, and the
+  # row is left pending for the right one or the sweep.
   defp confirm(blob, target, scope) do
     with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_blob(blob, scope, target),
-         {:ok, changes} <- check_upload(blob, service_mod, ctx) do
-      changes = if blob.state == :stored, do: changes, else: Map.put(changes, :state, :stored)
+         {:ok, head} <- service_mod.head(blob.key, ctx) do
+      case check_upload(blob, head, target, service_mod, ctx) do
+        {:ok, changes} ->
+          if changes == %{},
+            do: {:ok, blob},
+            else: Rows.update_blob(blob, :update_blob, changes, Scope.to_opts(scope))
 
-      if changes == %{},
-        do: {:ok, blob},
-        else: Rows.update_blob(blob, :update_blob, changes, Scope.to_opts(scope))
-    end
-  end
+        {:error, reason} = error ->
+          if blob.state == :pending and refused_upload?(reason),
+            do: delete_upload(blob, service_mod, ctx)
 
-  # A declared checksum is checked whether or not the service grants
-  # `:logical_checksum`; without the grant none is kept on the row
-  defp check_upload(blob, service_mod, ctx) do
-    with {:ok, head} <- service_mod.head(blob.key, ctx),
-         {:ok, changes} <- compare_checksum(blob, head.checksum, ctx) do
-      cond do
-        logical_checksum?(service_mod, ctx) -> {:ok, changes}
-        is_nil(blob.checksum) -> {:ok, Map.delete(changes, :checksum)}
-        true -> {:ok, Map.put(changes, :checksum, nil)}
+          error
       end
     end
   end
+
+  # A failed deletion is logged: the sweep deletes the key with the row
+  defp delete_upload(blob, service_mod, ctx) do
+    with {:error, message} <- Purge.delete_file({service_mod, ctx, blob.key}) do
+      Logger.warning(
+        "AshStorage could not delete the upload of the blob #{inspect(BlobKey.value(blob))} " <>
+          "of #{inspect(blob.__struct__)} that does not match what was declared: " <> message
+      )
+    end
+  end
+
+  defp refused_upload?({:upload_mismatch, _vars}), do: true
+  defp refused_upload?({:upload_rule, _rule, _vars}), do: true
+  defp refused_upload?(%AshStorage.Error.ChecksumMismatch{}), do: true
+  defp refused_upload?(_reason), do: false
+
+  # A declared checksum is checked whether or not the service grants
+  # `:logical_checksum`; without the grant none is kept on the row
+  defp check_upload(blob, head, target, service_mod, ctx) do
+    with :ok <- compare_upload(blob, head, target),
+         {:ok, changes} <- compare_checksum(blob, head.checksum, ctx) do
+      changes =
+        cond do
+          logical_checksum?(service_mod, ctx) -> changes
+          is_nil(blob.checksum) -> Map.delete(changes, :checksum)
+          true -> Map.put(changes, :checksum, nil)
+        end
+
+      {:ok, stored_changes(blob, head, changes)}
+    end
+  end
+
+  # A pending blob becomes stored with the size the service reports
+  defp stored_changes(%{state: :stored}, _head, changes), do: changes
+
+  defp stored_changes(_blob, %{byte_size: nil}, changes),
+    do: Map.put(changes, :state, :stored)
+
+  defp stored_changes(_blob, head, changes),
+    do: Map.merge(changes, %{state: :stored, byte_size: head.byte_size})
+
+  # A stored blob was compared when it became stored; one whose row holds
+  # no size is held to the limit by the size the service reports. A pending
+  # blob prepared with its size declared, which the `"upload"` entry of its
+  # state tells, is compared with what it declared; one prepared before,
+  # with the limit only.
+  defp compare_upload(%{state: :stored, byte_size: nil}, head, target),
+    do: Rules.check(target.attachment, %{byte_size: head.byte_size})
+
+  defp compare_upload(%{state: :stored}, _head, _target), do: :ok
+
+  defp compare_upload(blob, head, target) do
+    with :ok <- compare_kind(head) do
+      if AshStorage.Pipeline.State.upload(blob) do
+        with :ok <- compare(:byte_size, blob.byte_size, head.byte_size),
+             :ok <- Rules.check(target.attachment, %{byte_size: head.byte_size}) do
+          compare_type(blob.content_type, head.content_type)
+        end
+      else
+        Rules.check(target.attachment, %{byte_size: head.byte_size})
+      end
+    end
+  end
+
+  # An object the service's targets do not store, such as an Azure blob
+  # that is not a block blob or that a copy created
+  defp compare_kind(%{mismatch: {reason, expected, actual}}),
+    do: mismatch(reason, expected, actual)
+
+  defp compare_kind(_head), do: :ok
+
+  defp compare(_reason, value, value), do: :ok
+  defp compare(reason, expected, actual), do: mismatch(reason, expected, actual)
+
+  # A service that reports no content type is not compared
+  defp compare_type(_declared, nil), do: :ok
+
+  defp compare_type(declared, reported) do
+    declared = declared || "application/octet-stream"
+
+    if Rules.normalize_type(declared) == Rules.normalize_type(reported),
+      do: :ok,
+      else: mismatch(:content_type, declared, reported)
+  end
+
+  defp mismatch(reason, expected, actual),
+    do: {:error, {:upload_mismatch, [reason: reason, expected: expected, actual: actual]}}
 
   @doc false
   # Whether the blob's row keeps a checksum of the bytes for this service
@@ -267,11 +370,11 @@ defmodule AshStorage.Pipeline do
 
   # What the row declares against what the service reports: nothing
   # declared takes the service's checksum, if any; a declared checksum must
-  # equal the service's in the same algorithm. A pending blob's cannot be
-  # verified against another algorithm or none. A blob that is `:stored`
+  # equal the service's in the same algorithm. A blob that is `:stored`
   # already was confirmed when it became stored, so a second record
   # adopting it compares where the service reports the same algorithm and
   # passes otherwise, as for a row written before the upgrade with an MD5.
+  # For a pending blob another algorithm, or none, is a mismatch.
   defp compare_checksum(blob, reported, ctx) do
     case AshStorage.Checksum.parse(blob.checksum) do
       {:ok, nil} when is_nil(reported) ->
@@ -306,8 +409,19 @@ defmodule AshStorage.Pipeline do
   defp compare_declared(%{state: :stored}, _algorithm, _declared, _reported, _ctx),
     do: {:ok, %{}}
 
-  defp compare_declared(_blob, _algorithm, _declared, _reported, _ctx),
-    do: {:error, :checksum_unverifiable}
+  # The service reports no checksum in the declared algorithm, so the upload
+  # cannot be shown to be the declared one
+  defp compare_declared(blob, algorithm, declared, _reported, ctx) do
+    {:error,
+     %AshStorage.Error.ChecksumMismatch{
+       service: ctx.service,
+       operation: :head,
+       key: blob.key,
+       algorithm: algorithm,
+       expected: declared,
+       actual: nil
+     }}
+  end
 
   @doc """
   Links `blob` to `record`. A row that already links them is kept, and

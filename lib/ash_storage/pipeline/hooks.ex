@@ -204,6 +204,14 @@ defmodule AshStorage.Pipeline.Hooks do
   defp input_error({:upload_rule, _rule, _vars} = broken, {_attachment, argument}),
     do: Rules.error(broken, argument)
 
+  defp input_error({:upload_mismatch, vars}, {_attachment, argument}) do
+    Ash.Error.Changes.InvalidArgument.exception(
+      field: argument,
+      message: "does not match the upload that was prepared",
+      vars: vars
+    )
+  end
+
   defp input_error(reason, _key), do: reason
 
   defp invalid_argument(argument, message),

@@ -101,10 +101,11 @@ defmodule AshStorage.ChecksumVerificationTest do
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
 
+      # bytes of the declared size that are not the declared ones
       {:ok, _} =
         AshStorage.Service.Test.upload(
           blob.key,
-          source("actual"),
+          source("actually"),
           AshStorage.Service.Context.new([])
         )
 
@@ -125,7 +126,12 @@ defmodule AshStorage.ChecksumVerificationTest do
              } = error
 
       assert expected == encoded_md5("expected")
-      assert actual == encoded_md5("actual")
+      assert actual == encoded_md5("actually")
+
+      assert %{state: :pending} =
+               Ash.get!(AshStorage.Test.Blob, blob.id, action: :read_blobs, authorize?: false)
+
+      refute AshStorage.Service.Test.exists?(blob.key)
     end
 
     test "populates blob.checksum from storage when empty at prepare time" do
@@ -171,6 +177,7 @@ defmodule AshStorage.ChecksumVerificationTest do
         )
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
+      :ok = AshStorage.Service.Test.put_direct(upload, "bytes")
 
       post =
         AshStorage.Test.MultipartEtagPost
@@ -185,7 +192,7 @@ defmodule AshStorage.ChecksumVerificationTest do
                |> Ash.update()
     end
 
-    test "fails with :checksum_unverifiable when service can't report and blob.checksum is set" do
+    test "fails with a checksum mismatch, and removes the upload, when the service can't report one and blob.checksum is set" do
       {:ok, upload} =
         AshStorage.Operations.prepare_direct_upload(
           AshStorage.Test.MultipartEtagPost,
@@ -196,6 +203,7 @@ defmodule AshStorage.ChecksumVerificationTest do
         )
 
       blob = prepared_blob!(upload, AshStorage.Test.Blob)
+      :ok = AshStorage.Service.Test.put_direct(upload, "some bytes")
 
       post =
         AshStorage.Test.MultipartEtagPost
@@ -209,8 +217,14 @@ defmodule AshStorage.ChecksumVerificationTest do
                })
                |> Ash.update()
 
-      assert Exception.message(error) =~ "checksum_unverifiable"
-      refute Exception.message(error) =~ "does not match"
+      assert %Ash.Error.Invalid{
+               errors: [%AshStorage.Error.ChecksumMismatch{algorithm: :md5, actual: nil}]
+             } = error
+
+      assert %{state: :pending} =
+               Ash.get!(AshStorage.Test.Blob, blob.id, action: :read_blobs, authorize?: false)
+
+      refute AshStorage.Service.Test.exists?(blob.key)
     end
   end
 

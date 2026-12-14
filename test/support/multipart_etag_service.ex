@@ -6,7 +6,9 @@ defmodule AshStorage.Test.MultipartEtagService do
   use AshStorage.Test.DelegatingService
 
   @impl true
-  def head(_key, _ctx) do
-    {:ok, %{byte_size: nil, checksum: nil, content_type: nil}}
+  def head(key, ctx) do
+    with {:ok, head} <- AshStorage.Service.Test.head(key, ctx) do
+      {:ok, %{head | checksum: nil}}
+    end
   end
 end

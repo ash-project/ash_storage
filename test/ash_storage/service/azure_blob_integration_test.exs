@@ -39,6 +39,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
   use AshStorage.Service.Conformance,
     service: {AzureBlob, Keyword.put(@service_opts, :presigned, true)},
     fetch: &__MODULE__.fetch/1,
+    send: &__MODULE__.send_target/2,
     tags: [:azure_integration]
 
   setup_all do
@@ -77,6 +78,13 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       headers = for {name, values} <- response.headers, value <- values, do: {name, value}
       {:ok, %{status: response.status, headers: headers, body: response.body}}
     end
+  end
+
+  # The conformance suite's `send`: one `PUT` with the target's headers
+  def send_target(target, body) do
+    with {:ok, response} <-
+           Req.put(target.url, body: body, headers: target.headers, retry: false),
+         do: {:ok, response.status}
   end
 
   defp start_azurite do
@@ -489,6 +497,29 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert put_direct(target, "hello, and more") in 200..299
       assert {:ok, %{byte_size: 15}} = AzureBlob.head(key, ctx())
     end
+
+    test "head/2 reports a page or an append blob as not what a target stores" do
+      {key, target} = direct_target([])
+      assert put_direct(target, "hello") in 200..299
+      refute Map.has_key?(elem(AzureBlob.head(key, ctx()), 1), :mismatch)
+
+      for {type, headers} <- [
+            {"PageBlob", %{"x-ms-blob-content-length" => "512"}},
+            {"AppendBlob", %{}}
+          ] do
+        {key, target} = direct_target([])
+
+        {:ok, %{status: status}} =
+          Req.put(target.url,
+            body: "",
+            headers: Map.merge(Map.put(target.headers, "x-ms-blob-type", type), headers),
+            retry: false
+          )
+
+        assert status in 200..299
+        assert {:ok, %{mismatch: {:blob_type, "BlockBlob", ^type}}} = AzureBlob.head(key, ctx())
+      end
+    end
   end
 
   describe "end-to-end with Operations" do
@@ -589,6 +620,171 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       # Calling :purge_blob directly drives the same code path AshOban would.
       assert :ok = Ash.destroy(blob, action: :purge_blob)
       assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(blob.key, ctx())
+    after
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
+    end
+
+    # Prepares a direct upload of ConfigurablePost's avatar on Azure, and
+    # attaches its signed id to a new post
+    defp prepare_avatar(opts) do
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.AzureBlob, @service_opts}]
+      )
+
+      {:ok, upload} =
+        AshStorage.Operations.prepare_direct_upload(
+          AshStorage.Test.ConfigurablePost,
+          :avatar,
+          Keyword.merge([filename: "direct.txt", content_type: "text/plain"], opts)
+        )
+
+      {upload, AshStorage.Test.Helpers.prepared_blob!(upload, AshStorage.Test.Blob)}
+    end
+
+    defp attach_avatar(upload) do
+      AshStorage.Test.ConfigurablePost
+      |> Ash.create!(%{title: "direct upload post"})
+      |> Ash.Changeset.for_update(:attach_avatar_blob, %{avatar_blob_id: upload.signed_blob_id})
+      |> Ash.update()
+    end
+
+    defp refused!(result, blob) do
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.InvalidArgument{} = error]}} =
+               result
+
+      assert {:error, %AshStorage.Error.NotFound{}} = AzureBlob.head(blob.key, ctx())
+
+      assert %{state: :pending} =
+               Ash.get!(AshStorage.Test.Blob, blob.id, action: :read_blobs, authorize?: false)
+
+      error.vars
+    end
+
+    test "an upload of another size than the declared one is refused at the attach, and deleted" do
+      {upload, blob} = prepare_avatar(byte_size: 5)
+
+      assert {:ok, %{status: status}} =
+               Req.put(upload.url, body: "hello, and more", headers: upload.headers, retry: false)
+
+      assert status in 200..299
+
+      assert refused!(attach_avatar(upload), blob) == [
+               reason: :byte_size,
+               expected: 5,
+               actual: 15
+             ]
+
+      # the target takes the right file once the other is deleted, and the
+      # same signed id attaches it
+      assert {:ok, %{status: status}} =
+               Req.put(upload.url, body: "hello", headers: upload.headers, retry: false)
+
+      assert status in 200..299
+      assert {:ok, _} = attach_avatar(upload)
+    after
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
+    end
+
+    test "an upload stored with another content type is refused at the attach, and deleted" do
+      {upload, blob} = prepare_avatar(byte_size: 5)
+
+      assert {:ok, %{status: status}} =
+               Req.put(upload.url,
+                 body: "hello",
+                 headers: Map.put(upload.headers, "x-ms-blob-content-type", "text/html"),
+                 retry: false
+               )
+
+      assert status in 200..299
+
+      assert refused!(attach_avatar(upload), blob) == [
+               reason: :content_type,
+               expected: "text/plain",
+               actual: "text/html"
+             ]
+    after
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
+    end
+
+    # The SAS lets a client create a page or an append blob in place of the
+    # block blob the target names, and set its MD5 property to the declared
+    # one: the attach refuses it whatever the property says
+    test "a page blob or an append blob that names the declared MD5 is refused at the attach" do
+      md5 = Base.encode64(:erlang.md5("hello"))
+
+      for {type, byte_size, headers} <- [
+            {"PageBlob", 512, %{"x-ms-blob-content-length" => "512"}},
+            {"AppendBlob", 0, %{}}
+          ] do
+        {upload, blob} = prepare_avatar(byte_size: byte_size, checksum: "md5:" <> md5)
+
+        headers =
+          upload.headers
+          |> Map.delete("content-md5")
+          |> Map.merge(headers)
+          |> Map.merge(%{"x-ms-blob-type" => type, "x-ms-blob-content-md5" => md5})
+
+        assert {:ok, %{status: status}} =
+                 Req.put(upload.url, body: "", headers: headers, retry: false)
+
+        assert status in 200..299
+        assert {:ok, %{checksum: {:md5, ^md5}}} = AzureBlob.head(blob.key, ctx())
+
+        assert refused!(attach_avatar(upload), blob) == [
+                 reason: :blob_type,
+                 expected: "BlockBlob",
+                 actual: type
+               ]
+      end
+    after
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
+    end
+
+    # The SAS lets a client copy a blob it holds, whose MD5 property it set
+    # to the declared MD5, to the target's blob: the copy carries
+    # `x-ms-copy-id`, and the attach refuses it
+    test "a copy of a blob whose MD5 property names the declared MD5 is refused at the attach" do
+      md5 = Base.encode64(:erlang.md5("hello"))
+      source_key = unique_key()
+      {:ok, _} = AzureBlob.upload(source_key, source("jello"), ctx())
+
+      source_url =
+        "#{@endpoint_url}/#{@container}/#{source_key}?" <> blob_sas_token(source_key, "rw")
+
+      assert {:ok, %{status: 200}} =
+               Req.put(source_url <> "&comp=properties",
+                 body: "",
+                 headers: %{"x-ms-version" => @service_version, "x-ms-blob-content-md5" => md5},
+                 retry: false
+               )
+
+      assert {:ok, %{checksum: {:md5, ^md5}}} = AzureBlob.head(source_key, ctx())
+
+      {upload, blob} =
+        prepare_avatar(byte_size: 5, content_type: "text/plain", checksum: "md5:" <> md5)
+
+      assert {:ok, %{status: status}} =
+               Req.put(upload.url,
+                 body: "",
+                 headers: %{
+                   "x-ms-version" => @service_version,
+                   "x-ms-copy-source" => source_url,
+                   "x-ms-requires-sync" => "true"
+                 },
+                 retry: false
+               )
+
+      assert status in 200..299
+      assert {:ok, "jello"} = read(AzureBlob, blob.key, ctx())
+
+      assert {:ok, %{byte_size: 5, checksum: {:md5, ^md5}, mismatch: {:copy_id, nil, copy_id}}} =
+               AzureBlob.head(blob.key, ctx())
+
+      assert refused!(attach_avatar(upload), blob) == [
+               reason: :copy_id,
+               expected: nil,
+               actual: copy_id
+             ]
     after
       Application.delete_env(:ash_storage, AshStorage.Test.Blob)
     end
