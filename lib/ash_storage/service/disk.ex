@@ -33,12 +33,16 @@ defmodule AshStorage.Service.Disk do
     `{module, function, args}` that returns one and is called on every
     `url/3`. When set, `url/3` returns signed URLs that
     `AshStorage.Plug.DiskServe` verifies. See [Signed URLs](serving.md#signed-urls).
+    With `:upload_url` it also signs the targets of direct uploads.
   - `:expires_in` - default expiration for signed URLs in seconds (default: 3600)
   - `:owner_only` - when `true` (the default), files are written with mode
     `0600` and directories are created with mode `0700`. Set it to `false` to
     leave the modes to the umask of the process. Any other value raises
     `ArgumentError`. See "File modes" below.
   - `:chunk_size` - bytes per chunk that `stream/3` reads (default: `65_536`).
+  - `:upload_url` - the URL `AshStorage.Plug.DiskUpload` is mounted at.
+    With it and a `:secret`, the service takes direct uploads; see "Direct
+    uploads" below.
 
   ## File modes
 
@@ -69,11 +73,43 @@ defmodule AshStorage.Service.Disk do
   `:enospc`, is `AshStorage.Error.Unavailable` with the POSIX error as its
   `:reason`. `delete/2` returns `:ok` for a key that holds no file.
 
+  ## Direct uploads
+
+  With `:upload_url` and `:secret`, a client can upload a file to the
+  application, which writes it as `upload/3` does, through
+  `AshStorage.Plug.DiskUpload` mounted at `:upload_url`:
+
+      # the blob resource
+      services do
+        service :local,
+                {AshStorage.Service.Disk,
+                 root: "priv/storage",
+                 base_url: "/storage/files",
+                 upload_url: "/storage/uploads",
+                 secret: {MyApp.Secrets, :storage, []}}
+      end
+
+      # the router
+      forward "/storage/uploads", AshStorage.Plug.DiskUpload,
+        blob_resource: MyApp.Storage.Blob,
+        service: :local
+
+  `direct_upload/3` returns a `PUT` target at `<upload_url>/<key>?token=…`,
+  with the key's segments percent-encoded, the header `content-type:
+  application/octet-stream`, and an `upload` token of `AshStorage.Token`,
+  signed with the `:secret`, that names the key, the declared size and a
+  declared SHA-256. The plug takes one body of that size, and of that
+  SHA-256 when one was declared, for a key that holds no file. A declared
+  MD5 is not taken: `head/2` reports a SHA-256, so an MD5 could not be
+  compared when the upload is attached. As the `:secret` also signs the
+  URLs of `url/3`, mount `AshStorage.Plug.DiskServe` with it too. See
+  [Direct uploads](direct-uploads.md#disk).
+
   ## Capabilities
 
-  `:logical_checksum`, `:range` and `:serve_by_key`. Disk takes no direct
-  uploads: no plug receives
-  them, so `AshStorage.Operations.prepare_direct_upload/3` returns
+  `:logical_checksum`, `:range` and `:serve_by_key`. `:direct_upload` with
+  an `:upload_url` and a `:secret`; without them
+  `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
 
   `:url` with a `:base_url`. `:url_disposition` with a `:base_url` and a
@@ -87,6 +123,7 @@ defmodule AshStorage.Service.Disk do
   alias AshStorage.Error
 
   @default_chunk_size 65_536
+  @default_upload_expires_in 900
   @file_mode 0o600
   @directory_mode 0o700
 
@@ -99,47 +136,197 @@ defmodule AshStorage.Service.Disk do
         true -> [:url, :url_disposition]
       end
 
-    [:logical_checksum, :range, :serve_by_key] ++ url
+    direct_upload =
+      if is_nil(Keyword.get(opts, :upload_url)) or is_nil(Keyword.get(opts, :secret)),
+        do: [],
+        else: [:direct_upload]
+
+    direct_upload ++ [:logical_checksum, :range, :serve_by_key] ++ url
   end
 
+  @doc """
+  The target of a direct upload of `key`, for `AshStorage.Plug.DiskUpload`
+  mounted at the `:upload_url`: a `PUT` of `application/octet-stream` to
+  `<upload_url>/<key>?token=…`, valid for the request's `:expires_in`
+  seconds. The token names the key, the declared size and a declared
+  SHA-256, and the target's `:checksum_algorithm` is then `:sha256`. A
+  declared MD5 is not named, and the target's `:checksum_algorithm` is
+  `nil`. A request without a size is `AshStorage.Error.Invalid`; a service
+  without `:upload_url` or `:secret` returns `AshStorage.Error.Unsupported`.
+  """
   @impl true
-  # sobelow_skip ["Traversal.FileModule"]
-  def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
-    owner_only? = owner_only!(ctx.service_opts)
+  def direct_upload(
+        key,
+        %AshStorage.Service.Context{} = ctx,
+        %AshStorage.DirectUpload.Request{} = request
+      ) do
+    with {:ok, upload_url, secret} <- upload_options(ctx, key),
+         :ok <- declared_size(ctx, key, request.byte_size),
+         {:ok, _path} <- direct_upload_path(ctx, key) do
+      expires_in = request.expires_in || @default_upload_expires_in
+      issued_at = System.system_time(:second)
+      sha256 = declared_sha256(request.checksum)
 
-    with {:ok, safe_path} <- path(key, ctx),
-         :ok <- ensure_directory(Path.dirname(safe_path), owner_only?) do
-      # Written beside the file and renamed over it when what was written
-      # matches the source, so a mismatch leaves the key as it was
-      temp_path = safe_path <> ".upload-" <> Base.url_encode64(:crypto.strong_rand_bytes(9))
+      token =
+        AshStorage.Token.sign(
+          %{"s" => key, "z" => request.byte_size, "c" => sha256},
+          secret,
+          purpose: :upload,
+          expires_in: expires_in,
+          issued_at: issued_at
+        )
 
-      result =
-        try do
-          write_checked(temp_path, safe_path, source, owner_only?)
-        after
-          # gone after the rename; there after a mismatch, an error or a raise
-          _ = File.rm(temp_path)
-        end
-
-      case result do
-        :ok -> {:ok, %{}}
-        {:error, error} -> {:error, upload_error(ctx, key, source, error)}
-      end
-    else
-      {:error, reason} -> {:error, error(ctx, :upload, key, reason)}
+      {:ok,
+       %AshStorage.DirectUpload.Target{
+         url: "#{upload_url}/#{encode_key(key)}?token=#{token}",
+         method: :put,
+         headers: %{"content-type" => "application/octet-stream"},
+         expires_at: DateTime.from_unix!(issued_at + expires_in),
+         checksum_algorithm: if(sha256, do: :sha256)
+       }}
     end
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
-  defp write_checked(temp_path, path, source, owner_only?) do
+  defp upload_options(ctx, key) do
+    case {Keyword.get(ctx.service_opts, :upload_url), Keyword.get(ctx.service_opts, :secret)} do
+      {upload_url, secret} when is_binary(upload_url) and not is_nil(secret) ->
+        {:ok, String.trim_trailing(upload_url, "/"), secret}
+
+      _ ->
+        {:error,
+         %Error.Unsupported{
+           service: ctx.service,
+           operation: :direct_upload,
+           key: key,
+           capability: :direct_upload
+         }}
+    end
+  end
+
+  defp declared_size(_ctx, _key, size) when is_integer(size) and size >= 0, do: :ok
+
+  defp declared_size(ctx, key, _size),
+    do:
+      {:error,
+       %Error.Invalid{
+         service: ctx.service,
+         operation: :direct_upload,
+         key: key,
+         reason: :byte_size_required
+       }}
+
+  defp direct_upload_path(ctx, key) do
+    case path(key, ctx) do
+      {:ok, path} -> {:ok, path}
+      {:error, reason} -> {:error, error(ctx, :direct_upload, key, reason)}
+    end
+  end
+
+  defp declared_sha256({:sha256, sha256}), do: sha256
+  defp declared_sha256(_checksum), do: nil
+
+  # Each segment of the key percent-encoded, as `AshStorage.Plug.DiskUpload`
+  # decodes it
+  defp encode_key(key) do
+    key
+    |> String.split("/")
+    |> Enum.map_join("/", fn segment -> URI.encode(segment, &URI.char_unreserved?/1) end)
+  end
+
+  @impl true
+  def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
     {:sha256, expected} = source.checksum
 
-    with :ok <- prepare_file(temp_path, owner_only?),
-         {:ok, ^expected} <- write_file(temp_path, source) do
-      File.rename(temp_path, path)
+    write_chunks = fn file, write ->
+      source
+      |> AshStorage.Service.Source.stream()
+      |> Enum.reduce_while({:ok, file, nil}, fn chunk, {:ok, file, nil} ->
+        case write.(file, chunk) do
+          {:ok, file} -> {:cont, {:ok, file, nil}}
+          {:error, reason} -> {:halt, {:error, reason, nil}}
+        end
+      end)
+    end
+
+    accept = fn _byte_size, sha256 ->
+      if sha256 == expected, do: :ok, else: {:error, {:mismatch, sha256}}
+    end
+
+    case write(key, ctx, write_chunks, accept) do
+      {:ok, _written, nil} -> {:ok, %{}}
+      {:error, reason, nil} -> {:error, upload_error(ctx, key, source, reason)}
+    end
+  end
+
+  @doc false
+  # Writes a file under `key` from the chunks `write_chunks` writes, the
+  # only place that does, shared with `AshStorage.Plug.DiskUpload` so that a
+  # direct upload is written where and as `upload/3` writes. `write_chunks`
+  # is given the open file and a function that writes one chunk to it,
+  # `write.(file, chunk)`, which returns `{:ok, file}` with the file to write
+  # the next chunk to, or `{:error, reason}`. It returns
+  # `{:ok, file, acc}` once it has written them all, or
+  # `{:error, reason, acc}`; `acc` is handed back. The file is written
+  # beside the key, `<key>.upload-<random>`, and renamed over it when
+  # `accept` returns `:ok` for the size and the SHA-256 of what was written,
+  # so a failure leaves the key as it was; the file beside it is removed
+  # after a failure, an error or a raise. With `replace: false` a file the
+  # key holds is not replaced: the file is linked to the key, and a key that
+  # holds one by then is `{:error, :eexist, acc}`. Returns
+  # `{:ok, %{byte_size: size, sha256: base64}, acc}` or
+  # `{:error, reason, acc}`, with a reason of the file system, of
+  # `write_chunks` or of `accept`.
+  @spec write(
+          AshStorage.Service.key(),
+          AshStorage.Service.Context.t(),
+          (file, (file, binary() -> {:ok, file} | {:error, term()}) ->
+             {:ok, file, acc} | {:error, term(), acc}),
+          (non_neg_integer(), String.t() -> :ok | {:error, term()}),
+          keyword()
+        ) ::
+          {:ok, %{byte_size: non_neg_integer(), sha256: String.t()}, acc}
+          | {:error, term(), acc}
+        when acc: term(), file: term()
+  # sobelow_skip ["Traversal.FileModule"]
+  def write(key, %AshStorage.Service.Context{} = ctx, write_chunks, accept, opts \\ []) do
+    owner_only? = owner_only!(ctx.service_opts)
+    replace? = Keyword.get(opts, :replace, true)
+
+    with {:ok, safe_path} <- path(key, ctx),
+         :ok <- ensure_directory(Path.dirname(safe_path), owner_only?) do
+      temp_path = safe_path <> ".upload-" <> Base.url_encode64(:crypto.strong_rand_bytes(9))
+
+      try do
+        with {:ok, written, acc} <- write_temp(temp_path, owner_only?, write_chunks) do
+          case accept.(written.byte_size, written.sha256) do
+            :ok ->
+              case put_in_place(temp_path, safe_path, replace?) do
+                :ok -> {:ok, written, acc}
+                {:error, reason} -> {:error, reason, acc}
+              end
+
+            {:error, reason} ->
+              {:error, reason, acc}
+          end
+        end
+      after
+        # gone after the rename; there after a refusal, an error or a raise
+        _ = File.rm(temp_path)
+      end
     else
-      {:ok, actual} -> {:error, {:mismatch, actual}}
-      {:error, _reason} = error -> error
+      {:error, reason} -> {:error, reason, nil}
+    end
+  end
+
+  defp put_in_place(temp_path, path, true), do: File.rename(temp_path, path)
+  # a hard link fails when the key holds a file; the file beside it is removed after
+  # sobelow_skip ["Traversal.FileModule"]
+  defp put_in_place(temp_path, path, false), do: File.ln(temp_path, path)
+
+  defp write_temp(temp_path, owner_only?, write_chunks) do
+    case prepare_file(temp_path, owner_only?) do
+      :ok -> write_file(temp_path, write_chunks)
+      {:error, reason} -> {:error, reason, nil}
     end
   end
 
@@ -169,26 +356,34 @@ defmodule AshStorage.Service.Disk do
     end
   end
 
-  # Writes the source and returns the SHA-256 of what was written
+  # Writes what `write_chunks` writes, and returns the size and the SHA-256
+  # of what was written
   # sobelow_skip ["Traversal.FileModule"]
-  defp write_file(path, source) do
-    with {:ok, device} <- File.open(path, [:write, :binary]) do
-      try do
-        source
-        |> AshStorage.Service.Source.stream()
-        |> Enum.reduce_while({:ok, :crypto.hash_init(:sha256)}, fn chunk, {:ok, hash} ->
-          case :file.write(device, chunk) do
-            :ok -> {:cont, {:ok, :crypto.hash_update(hash, chunk)}}
-            {:error, _} = error -> {:halt, error}
+  defp write_file(path, write_chunks) do
+    case File.open(path, [:write, :binary]) do
+      {:ok, device} ->
+        try do
+          case write_chunks.({device, 0, :crypto.hash_init(:sha256)}, &write_chunk/2) do
+            {:ok, {_device, size, hash}, acc} ->
+              {:ok, %{byte_size: size, sha256: hash |> :crypto.hash_final() |> Base.encode64()},
+               acc}
+
+            {:error, _reason, _acc} = error ->
+              error
           end
-        end)
-        |> case do
-          {:ok, hash} -> {:ok, hash |> :crypto.hash_final() |> Base.encode64()}
-          error -> error
+        after
+          File.close(device)
         end
-      after
-        File.close(device)
-      end
+
+      {:error, reason} ->
+        {:error, reason, nil}
+    end
+  end
+
+  defp write_chunk({device, size, hash}, chunk) do
+    case :file.write(device, chunk) do
+      :ok -> {:ok, {device, size + IO.iodata_length(chunk), :crypto.hash_update(hash, chunk)}}
+      {:error, _reason} = error -> error
     end
   end
 

@@ -130,14 +130,16 @@ that follows an upload:
 
 | | valid for |
 |---|---|
-| S3 and Azure Blob Storage direct upload | 900 seconds by default, `:upload_expires_in` of `prepare_direct_upload/3` |
+| S3, Azure Blob Storage and Disk direct upload | 900 seconds by default, `:upload_expires_in` of `prepare_direct_upload/3` |
 | Signed blob id | a day by default, never longer than the grace period |
 
 A signed blob id cannot be issued for longer than the grace period: a
 lifetime over it is refused. When the grace period is lowered, an id signed
 under the longer one is refused if its lifetime, from when it was signed to
 when it expires, is over the new grace period; an id with a shorter lifetime
-stays valid. Signing an id for a blob that no
+stays valid. Lowered below the lifetime of upload targets already issued,
+the grace period lets the sweep remove a row whose target still takes an
+upload. Signing an id for a blob that no
 attachment row references and whose grace period would end first stamps the
 blob's `updated_at`.
 

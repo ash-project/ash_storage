@@ -117,6 +117,18 @@ defmodule AshStorage.ServicesGuideTest do
     AshStorage.Services.validate!(MirroredBlob)
   end
 
+  test "the Mirror takes no direct uploads, though its children do" do
+    {:ok, {mirror, opts}} = AshStorage.Services.fetch(MirroredBlob, :durable)
+    ctx = AshStorage.Service.Context.new(opts, service: :durable, blob_resource: MirroredBlob)
+    refute AshStorage.Pipeline.Service.granted?(mirror, ctx, :direct_upload)
+
+    for name <- [:primary, :backup] do
+      {:ok, {child, opts}} = AshStorage.Services.fetch(MirroredBlob, name)
+      ctx = AshStorage.Service.Context.new(opts, service: name, blob_resource: MirroredBlob)
+      assert AshStorage.Pipeline.Service.granted?(child, ctx, :direct_upload), inspect(name)
+    end
+  end
+
   test "the guide's conformance modules run the suite on its services" do
     for module <- [
           AshStorage.ServicesGuideTest.Storage.FolderServiceTest,

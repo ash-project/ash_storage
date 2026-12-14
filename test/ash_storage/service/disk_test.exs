@@ -190,6 +190,146 @@ defmodule AshStorage.Service.DiskTest do
     end
   end
 
+  describe "write/4, which writes a file from chunks" do
+    # Writes `chunks`, and returns `stop` in place of the chunk `:stop`
+    defp writer(chunks, stop \\ nil) do
+      fn file, write ->
+        Enum.reduce_while(chunks, {:ok, file, :acc}, fn
+          :stop, {:ok, _file, acc} ->
+            {:halt, {:error, stop, acc}}
+
+          chunk, {:ok, file, acc} ->
+            case write.(file, chunk) do
+              {:ok, file} -> {:cont, {:ok, file, acc}}
+              {:error, reason} -> {:halt, {:error, reason, acc}}
+            end
+        end)
+      end
+    end
+
+    defp accept_all(_byte_size, _sha256), do: :ok
+
+    test "returns the size and the SHA-256 of what it wrote", %{ctx: ctx, root: root} do
+      sha256 = Base.encode64(:crypto.hash(:sha256, "hello world"))
+
+      assert {:ok, %{byte_size: 11, sha256: ^sha256}, :acc} =
+               Disk.write("a/test.txt", ctx, writer(["hello", " ", "world"]), &accept_all/2)
+
+      assert File.read!(Path.join(root, "a/test.txt")) == "hello world"
+    end
+
+    test "a failure half-way leaves no file and no file beside it", %{ctx: ctx, root: root} do
+      assert {:error, :too_long, :acc} =
+               Disk.write(
+                 "a/test.txt",
+                 ctx,
+                 writer(["hello", :stop, "world"], :too_long),
+                 &accept_all/2
+               )
+
+      assert File.ls!(Path.join(root, "a")) == []
+    end
+
+    test "with replace: false, leaves the file the key holds", %{ctx: ctx, root: root} do
+      {:ok, _} = Disk.upload("test.txt", source("before"), ctx)
+
+      assert {:error, :eexist, :acc} =
+               Disk.write("test.txt", ctx, writer(["after"]), &accept_all/2, replace: false)
+
+      assert File.ls!(root) == ["test.txt"]
+      assert File.read!(Path.join(root, "test.txt")) == "before"
+
+      assert {:ok, %{byte_size: 3}, :acc} =
+               Disk.write("new.txt", ctx, writer(["new"]), &accept_all/2, replace: false)
+
+      assert File.read!(Path.join(root, "new.txt")) == "new"
+      assert Enum.sort(File.ls!(root)) == ["new.txt", "test.txt"]
+    end
+
+    test "a refusal of what was written leaves the file the key held", %{ctx: ctx, root: root} do
+      {:ok, _} = Disk.upload("test.txt", source("before"), ctx)
+
+      assert {:error, {:size, 5}, :acc} =
+               Disk.write("test.txt", ctx, writer(["after"]), fn size, _ ->
+                 {:error, {:size, size}}
+               end)
+
+      assert File.ls!(root) == ["test.txt"]
+      assert File.read!(Path.join(root, "test.txt")) == "before"
+    end
+  end
+
+  describe "direct_upload/3" do
+    alias AshStorage.DirectUpload.Request
+
+    setup %{root: root} do
+      {:ok, ctx: Context.new(root: root, upload_url: "/storage/uploads/", secret: @secret)}
+    end
+
+    defp token_claims(url) do
+      %URI{query: query} = URI.parse(url)
+      %{"token" => token} = URI.decode_query(query)
+      {:ok, claims} = AshStorage.Token.verify(token, @secret, purpose: :upload)
+      claims
+    end
+
+    test "a PUT of application/octet-stream to the key below :upload_url", %{ctx: ctx} do
+      sha256 = Base.encode64(:crypto.hash(:sha256, "hello"))
+      before = System.system_time(:second)
+
+      assert {:ok, target} =
+               Disk.direct_upload(
+                 "covers/a b/été",
+                 ctx,
+                 %Request{byte_size: 5, checksum: {:sha256, sha256}, expires_in: 60}
+               )
+
+      assert %AshStorage.DirectUpload.Target{
+               method: :put,
+               headers: %{"content-type" => "application/octet-stream"},
+               checksum_algorithm: :sha256
+             } = target
+
+      assert "/storage/uploads/covers/a%20b/%C3%A9t%C3%A9?token=" <> _ = target.url
+      assert %{"s" => "covers/a b/été", "z" => 5, "c" => ^sha256} = token_claims(target.url)
+
+      expires_at = DateTime.to_unix(target.expires_at)
+      assert expires_at in (before + 60)..(System.system_time(:second) + 60)
+    end
+
+    test "names no MD5, and its target then verifies no checksum", %{ctx: ctx} do
+      md5 = Base.encode64(:erlang.md5("hello"))
+
+      assert {:ok, %{checksum_algorithm: nil} = target} =
+               Disk.direct_upload("k", ctx, %Request{byte_size: 5, checksum: {:md5, md5}})
+
+      refute Map.has_key?(token_claims(target.url), "c")
+    end
+
+    test "lives 900 seconds without :expires_in", %{ctx: ctx} do
+      assert {:ok, target} = Disk.direct_upload("k", ctx, %Request{byte_size: 5})
+      %{"i" => issued, "e" => expires} = token_claims(target.url)
+      assert expires - issued == 900
+    end
+
+    test "a request without a size is Invalid", %{ctx: ctx} do
+      assert {:error, %Error.Invalid{operation: :direct_upload, reason: :byte_size_required}} =
+               Disk.direct_upload("k", ctx, %Request{})
+    end
+
+    test "a key outside the root is Invalid", %{ctx: ctx} do
+      assert {:error, %Error.Invalid{operation: :direct_upload, reason: :invalid_key}} =
+               Disk.direct_upload("../k", ctx, %Request{byte_size: 5})
+    end
+
+    test "without :upload_url or :secret is Unsupported", %{root: root} do
+      for opts <- [[upload_url: "/u"], [secret: @secret]] do
+        assert {:error, %Error.Unsupported{capability: :direct_upload}} =
+                 Disk.direct_upload("k", Context.new([root: root] ++ opts), %Request{byte_size: 5})
+      end
+    end
+  end
+
   describe "head/2" do
     test "reports the size and the SHA-256 of the file", %{ctx: ctx} do
       {:ok, _} = Disk.upload("test.txt", source("hello"), ctx)
@@ -389,6 +529,15 @@ defmodule AshStorage.Service.DiskTest do
 
       assert [:logical_checksum, :range, :serve_by_key, :url, :url_disposition] ==
                Disk.capabilities(Context.new(root: root, base_url: "/s", secret: @secret))
+    end
+
+    test "grants :direct_upload with an :upload_url and a :secret", %{root: root} do
+      refute :direct_upload in Disk.capabilities(Context.new(root: root, upload_url: "/u"))
+      refute :direct_upload in Disk.capabilities(Context.new(root: root, secret: @secret))
+
+      assert :direct_upload in Disk.capabilities(
+               Context.new(root: root, upload_url: "/u", secret: @secret)
+             )
     end
 
     test "without a :base_url is Invalid", %{root: root} do

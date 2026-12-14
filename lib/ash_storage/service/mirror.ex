@@ -45,6 +45,16 @@ defmodule AshStorage.Service.Mirror do
   `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on a Mirror.
 
+  ## Direct uploads
+
+  A direct upload goes from the client to one service. To a Mirror it
+  would reach one child, and nothing would copy it to the others, so the
+  Mirror would hold a file that only one of its children has. An
+  attachment that is mirrored is uploaded through the application, with
+  `AshStorage.Operations.attach/4` or an `attach_file/2` change, which
+  writes to every child. An attachment that takes direct uploads names a
+  service that grants `:direct_upload` instead of a Mirror.
+
   ## Partial-failure cleanup
 
   If `upload/3` fails on a child, the Mirror deletes the file again from the

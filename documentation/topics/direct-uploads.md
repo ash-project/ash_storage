@@ -13,16 +13,54 @@ The flow has two steps:
 ## Setup
 
 Direct uploads require a storage service that can delegate client uploads via signed URLs or forms.
-`AshStorage.Service.S3` supports S3 presigned URLs/forms, and
-`AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs. A service
+`AshStorage.Service.S3` supports S3 presigned URLs/forms,
+`AshStorage.Service.AzureBlob` supports blob-level Azure SAS URLs, and
+`AshStorage.Service.Disk` receives them in your application through
+`AshStorage.Plug.DiskUpload` (see [Disk](#disk)). A service
 takes direct uploads when it grants `:direct_upload` (see "Capabilities" in
-`AshStorage.Service`): S3, AzureBlob with an account key and the Test
-service do; AzureBlob with a configured SAS token,
-`AshStorage.Service.Disk` and `AshStorage.Service.Mirror` do not, and
+`AshStorage.Service`): S3, AzureBlob with an account key, Disk with an
+`:upload_url` and a `:secret`, and the Test service do; AzureBlob with a
+configured SAS token, Disk without them and `AshStorage.Service.Mirror`
+do not, and
 `AshStorage.Operations.prepare_direct_upload/3` returns
 `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}` for an
-attachment on them, before any blob is created. Declare the service on the
-blob resource:
+attachment on them, before any blob is created.
+
+What each service's target holds the client to, as it receives the
+upload; when the upload is attached, the size, the content type and the
+checksum are compared again (see [What the attach compares](#what-the-attach-compares)):
+
+| Service | Takes direct uploads | Size | Content type | Declared checksum | Target used again |
+|---|---|---|---|---|---|
+| `AshStorage.Service.S3`, `PUT` | yes | exact, signed `content-length` | signed `content-type` | MD5 as `content-md5` or SHA-256 as `x-amz-checksum-sha256`, checked by S3 | while valid; with a checksum, only with the same bytes |
+| `AshStorage.Service.S3`, `POST` | yes | exact, the policy's `content-length-range` | the policy's `Content-Type` | MD5 only, compared when attached; a SHA-256 is refused | while valid |
+| `AshStorage.Service.AzureBlob` | with an account key, not with a SAS token | not held; compared when attached | not held; compared when attached | MD5 only, checked by Azure as `content-md5`, which guards the transfer; a SHA-256 is refused | while valid and nothing is stored under its key |
+| `AshStorage.Service.Disk` | with `:upload_url` and `:secret` | exact, read by `AshStorage.Plug.DiskUpload` | not held; sent as `application/octet-stream` | SHA-256 only, checked by the plug; an MD5 is refused | while valid and nothing is stored under its key |
+| `AshStorage.Service.Mirror` | no | | | | |
+
+S3 was run against RustFS, an S3-compatible server, and not against AWS;
+AzureBlob against Azurite, the Azure Storage emulator, and not against
+Azure; Disk behind Bandit. On Azure the attach refuses a blob that is
+not a block blob or that a copy created, as was run against Azurite; a
+declared MD5 may not hold a client that means to store other bytes than
+it declared: on Azurite `Put Blob From URL` stored the MD5 of the bytes
+it copied and was refused at the attach, but it was not run against
+Azure.
+
+Every target takes an upload again, while it is valid, once nothing is
+stored under its key: after the attach refused an upload and deleted it,
+so that the client can send the right file, and after a blob was purged
+once it was attached. A file sent after such a purge belongs to no blob,
+and no sweep finds it; `:upload_expires_in` bounds how long a target takes one.
+
+A Mirror takes none because a direct upload
+would reach one of its children, and nothing would copy it to the others:
+upload a mirrored attachment through the application with
+`AshStorage.Operations.attach/4`, which writes to every child. The
+sections below say more of each service. `AshStorage.Service.Test` takes
+them for tests (see [In tests](#in-tests)).
+
+Declare the service on the blob resource:
 
 ```elixir
 services do
@@ -271,6 +309,72 @@ An application that reads a file after it is attached, to check or
 process it, declares a checksum and uploads by `PUT`, or keeps
 `:upload_expires_in` short.
 
+### Disk
+
+`AshStorage.Service.Disk` takes direct uploads when it has an
+`:upload_url` and a `:secret`. The client sends the file to your
+application, to `AshStorage.Plug.DiskUpload` mounted at the
+`:upload_url`, which writes it where and as the service writes a file:
+
+```elixir
+# the blob resource
+services do
+  service :local,
+          {AshStorage.Service.Disk,
+           root: "priv/storage",
+           base_url: "/storage/files",
+           upload_url: "/storage/uploads",
+           secret: {MyApp.Secrets, :storage, []}}
+end
+
+# the router
+forward "/storage/uploads", AshStorage.Plug.DiskUpload,
+  blob_resource: MyApp.Storage.Blob,
+  service: :local
+```
+
+The target is a `PUT` of the file as the body, with the target's
+`:headers`: `content-type: application/octet-stream`, whatever the
+declared type, which the blob's row keeps. Its URL holds a token, signed with the `:secret`, that
+names the key, the declared size, and a declared SHA-256. The plug takes
+a body of exactly that size, and of that SHA-256 when one was declared;
+it stops reading as soon as more arrives, and removes what it wrote when
+the body is refused. A declared MD5 is refused with
+`{:error, :checksum_unverifiable}`: the attach compares the SHA-256 that
+`head/2` reports. The plug's moduledoc lists its answers. The `:secret`
+also signs the service's URLs, so `AshStorage.Plug.DiskServe` at the
+`:base_url` is mounted with the same `:secret` (see
+[Signed URLs](serving.md#signed-urls)).
+
+Limits:
+
+- The body must reach the plug unread. Behind `Plug.Parsers`, a body sent
+  as JSON or as a form is read by the parser, and the plug answers `415`;
+  send the file as `application/octet-stream`, which a parser with
+  `pass: ["*/*"]` leaves alone.
+- The plug answers requests from the page's origin. An application
+  that uploads across origins puts its CORS plug in front of it.
+- A Disk service whose options come from the tenant (`:tenant_opts`)
+  takes no direct uploads through the plug: a request has a key and no
+  tenant, and the mount refuses it.
+- A target takes an upload while it is valid and nothing is stored under
+  its key: a key that holds a file gets `409`. An upload that failed, or
+  that the attach refused and deleted, can be sent again to the same
+  target while it is valid.
+- A file sent to the target of a blob that was purged after it was
+  attached belongs to no blob, and no sweep finds it.
+  `:upload_expires_in` bounds how long a target takes one.
+- The root must be on a file system with hard links: the plug links the
+  file it wrote to the key, and without them every upload gets `500`.
+- A request whose handler is killed, as when the server shuts down with
+  an upload in flight, leaves the file beside the key,
+  `<key>.upload-<random>`, and nothing removes it.
+- The `:max_lifetime_seconds` option of the plug refuses a target issued
+  for longer, as it does for the serving plugs' URLs.
+
+This was run behind Bandit, with bodies sent whole and in chunks, and not
+behind Cowboy.
+
 ## Step 2: Client uploads and attaches
 
 Send the signed URL and the signed blob id to your client. The client uploads directly to storage, then includes the signed blob id in a normal create or update:
@@ -324,8 +428,8 @@ reports:
 - the size, which must be the declared one, and within the attachment's
   `max_size`;
 - the content type, which must be the declared one, compared as the
-  rules compare it, where the service reports one: S3 and Azure do, the
-  Test service does not;
+  rules compare it, where the service reports one: S3 and Azure do, Disk
+  and the Test service do not;
 - the checksum, which must be the declared one in the same algorithm; a
   service that reports no checksum in that algorithm does not match.
 

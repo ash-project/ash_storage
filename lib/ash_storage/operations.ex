@@ -120,6 +120,7 @@ defmodule AshStorage.Operations do
     an identity
   - `%AshStorage.Error.Unsupported{capability: :direct_upload}` - the
     service does not grant `:direct_upload`, as `AshStorage.Service.Disk`
+    without an `:upload_url`
   - `{:invalid_storage_key, reason, key}` - the key from the attachment's
     `path`, called with a `nil` changeset, breaks the rules in
     `AshStorage.Key`

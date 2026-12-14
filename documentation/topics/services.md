@@ -170,8 +170,14 @@ end
 An upload goes to the primary, then to each mirror; a read goes to the
 primary and falls through to the next child when the file is not there;
 a delete goes to every child. A Mirror grants what every child grants,
-and URLs from the primary. It takes no direct uploads. See
-`AshStorage.Service.Mirror`.
+and URLs from the primary.
+
+A Mirror takes no direct uploads. A direct upload goes from the client to
+one service; to a Mirror it would reach one child, and nothing would copy
+it to the others. Upload a mirrored attachment through the application,
+with `AshStorage.Operations.attach/4` or an `attach_file/2` change, which
+writes to every child; an attachment that takes direct uploads names
+another service. See `AshStorage.Service.Mirror`.
 
 ## Writing a service
 
@@ -497,7 +503,8 @@ for each entry of `binds:` sends a target what it does not take and
 expects a refusal, with nothing stored. Without `send:` it looks at the
 targets' shape only. The library's tests give the Test service and an
 S3 target by `PUT` all three, an S3 form by `POST` the size and the type,
-and an Azure target none, since its SAS binds neither the size nor the
+a Disk target, sent through `AshStorage.Plug.DiskUpload`, the size and the
+checksum, and an Azure target none, since its SAS binds neither the size nor the
 type; S3 was run against RustFS and Azure against Azurite. See
 `AshStorage.Service.Conformance`.
 
