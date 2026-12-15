@@ -149,6 +149,54 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:ok, ^data} = read(AzureBlob, key, ctx())
     end
 
+    test "stream/3 hands over a large blob in more than one chunk" do
+      key = unique_key()
+      data = :crypto.strong_rand_bytes(20 * 1024 * 1024)
+      assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx())
+
+      assert {:ok, stream} = AzureBlob.stream(key, ctx(), [])
+      chunks = Enum.to_list(stream)
+
+      assert length(chunks) > 1
+      assert IO.iodata_to_binary(chunks) == data
+    end
+
+    test "reads that fill the read pool fail the next read, and not the other requests" do
+      key = unique_key()
+      data = :crypto.strong_rand_bytes(20 * 1024 * 1024)
+      assert {:ok, %{}} = AzureBlob.upload(key, source(data), ctx())
+
+      # The wait is an option of the request, not of the pool: both contexts
+      # read on one pool, and only the read that must fail waits briefly.
+      ctx = ctx(read_pool_size: 2, read_pool_timeout: 30_000)
+      assert {:ok, first} = AzureBlob.stream(key, ctx, [])
+      assert {:ok, second} = AzureBlob.stream(key, ctx, [])
+
+      assert {:error, %AshStorage.Error.Unavailable{reason: :pool_timeout}} =
+               AzureBlob.stream(key, ctx(read_pool_size: 2, read_pool_timeout: 50), [])
+
+      other = unique_key()
+      assert {:ok, %{byte_size: 20_971_520}} = AzureBlob.head(key, ctx)
+      assert {:ok, %{}} = AzureBlob.upload(other, source("other"), ctx)
+      assert :ok = AzureBlob.delete(other, ctx)
+
+      for stream <- [first, second] do
+        assert {:halted, nil} =
+                 Enumerable.reduce(stream, {:halt, nil}, fn _, acc -> {:halt, acc} end)
+      end
+
+      assert {:ok, ^data} = read(AzureBlob, key, ctx)
+    end
+
+    test "stream/3 reads a range of a blob" do
+      key = unique_key()
+      assert {:ok, %{}} = AzureBlob.upload(key, source("0123456789"), ctx())
+
+      assert {:ok, stream} = AzureBlob.stream(key, ctx(), range: {2, 5})
+      assert "2345" == Enum.join(stream)
+      assert {:ok, []} = AzureBlob.stream(key, ctx(), range: {10, nil})
+    end
+
     test "download returns not_found for missing key" do
       assert {:error, %AshStorage.Error.NotFound{operation: :stream}} =
                read(AzureBlob, unique_key(), ctx())
@@ -179,7 +227,8 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:ok, %{}} =
                AzureBlob.upload(key, source(json), ctx(content_type: "application/json"))
 
-      assert {:ok, [^json]} = AzureBlob.stream(key, ctx(decode_body: true), [])
+      assert {:ok, stream} = AzureBlob.stream(key, ctx(decode_body: true), [])
+      assert json == Enum.join(stream)
     end
 
     test "accepts an upload with the MD5 of its body, and head/2 reports it" do

@@ -386,11 +386,10 @@ conn
 end)
 ```
 
-Every service reads through `c:AshStorage.Service.stream/3`. Disk reads the
-file in chunks as the enumerable is consumed; S3 and AzureBlob fetch the
-whole object and yield it as a single chunk. `range: {first, last}` reads
-part of a file, from a service that grants `:range` (Disk, Test, and a
-Mirror whose children do). No checksum verification happens on this path;
+Every service reads through `c:AshStorage.Service.stream/3`, in chunks as
+the enumerable is consumed. `range: {first, last}` reads part of a file,
+from a service that grants `:range`: Disk, S3, AzureBlob and Test do, and
+a Mirror whose children do. No checksum verification happens on this path;
 use `download/2` when the blob's `:checksum` must be verified.
 
 ### Mirroring across multiple backends

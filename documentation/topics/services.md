@@ -179,6 +179,37 @@ with `AshStorage.Operations.attach/4` or an `attach_file/2` change, which
 writes to every child; an attachment that takes direct uploads names
 another service. See `AshStorage.Service.Mirror`.
 
+## What the bundled services grant
+
+Every bundled service grants `:logical_checksum` and `:serve_by_key`, a
+Mirror when every child does. The other capabilities depend on the
+service and its options:
+
+| Service | `:direct_upload` | `:range` | `:url` | `:url_disposition` |
+|---|---|---|---|---|
+| `AshStorage.Service.Disk` | with `:upload_url` and `:secret` | yes | with `:base_url` | with `:base_url` and `:secret` |
+| `AshStorage.Service.S3` | yes | yes | yes | with `presigned: true` |
+| `AshStorage.Service.AzureBlob` | unless a SAS token is configured | yes | yes | with `presigned: true`, unless a SAS token is configured |
+| `AshStorage.Service.Mirror` | no | when every child does | as its primary | as its primary |
+| `AshStorage.Service.Test` | yes | yes | yes | yes |
+
+Disk, S3 and AzureBlob read a file as the stream is consumed, a chunk at
+a time. S3 reads a range with its `Range` header and AzureBlob with
+`x-ms-range`. A stream from S3 or AzureBlob can be read once, and is
+closed when no chunk is taken for 60 seconds; a read after either raises
+`AshStorage.Error.Unavailable` with the reason `:closed`.
+
+S3 and AzureBlob read on a pool of connections apart from their other
+requests: a read, whole or streamed, holds one until it ends, so
+`:read_pool_size` (50 by default) reads of an endpoint can be open at
+once. A read that finds no connection free within `:read_pool_timeout`
+milliseconds (5000 by default) is `AshStorage.Error.Unavailable` with the
+reason `:pool_timeout`; uploads, `head/2` and deletes do not wait for
+reads.
+
+This was run with Req 0.7.5 and Finch 0.25.0 against RustFS and Azurite
+over plain HTTP, not against AWS or Azure.
+
 ## Writing a service
 
 A service is a module that `use`s `AshStorage.Service` and implements its

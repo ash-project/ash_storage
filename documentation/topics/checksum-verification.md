@@ -96,10 +96,10 @@ against `blob.checksum`, in the algorithm it names, and returns
 callers (analyzers, variant generation) use it. A service's `stream/3`
 does not verify.
 
-`AshStorage.Plug.Proxy` deliberately does NOT verify. The plug streams
-bytes back to a client mid-response; a checksum-mismatch error after the
-body has begun would surface as a 502 with a partial body, worse than
-serving the bytes uncheckable.
+`AshStorage.Plug.Proxy` deliberately does NOT verify. The plug sends
+bytes to the client as it reads them; a checksum mismatch found at the
+end could only close the connection after the whole body was sent, worse
+than serving the bytes uncheckable.
 
 `AshStorage.Operations.stream_download/2` does not verify either: a
 chunked body cannot be hashed before the caller has seen part of it.

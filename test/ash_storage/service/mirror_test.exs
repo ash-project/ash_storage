@@ -505,7 +505,16 @@ defmodule AshStorage.Service.MirrorTest do
            ":m is defined with `:content_type`, which AshStorage.Service.S3 no longer reads"},
           {"`:max_size` on S3", S3MaxSize,
            "service :m, {AshStorage.Service.S3, bucket: \"b\", max_size: 10}",
-           ":m is defined with `:max_size`, which AshStorage.Service.S3 no longer reads"}
+           ":m is defined with `:max_size`, which AshStorage.Service.S3 no longer reads"},
+          {"a `:read_pool_size` of S3 that is not a positive integer", S3ReadPoolSize,
+           "service :m, {AshStorage.Service.S3, bucket: \"b\", read_pool_size: 0}",
+           ":m is defined with `:read_pool_size` that is not a positive integer"},
+          {"a `:read_pool_timeout` of S3 that is not a positive integer", S3ReadPoolTimeout,
+           "service :m, {AshStorage.Service.S3, bucket: \"b\", read_pool_timeout: \"5\"}",
+           ":m is defined with `:read_pool_timeout` that is not a positive integer"},
+          {"a `:read_pool_size` of AzureBlob that is not a positive integer", AzureReadPoolSize,
+           "service :m, {AshStorage.Service.AzureBlob, account: \"a\", read_pool_size: -1}",
+           ":m is defined with `:read_pool_size` that is not a positive integer"}
         ] do
       test "in the services section: #{title}" do
         {module, output} = compile(unquote(name), unquote(services))
@@ -545,6 +554,26 @@ defmodule AshStorage.Service.MirrorTest do
 
         assert error.message =~
                  ":configured is defined with `#{inspect(key)}`, which AshStorage.Service.Test"
+      end
+
+      for service <- [AshStorage.Service.S3, AshStorage.Service.AzureBlob],
+          option <- [:read_pool_size, :read_pool_timeout] do
+        Application.put_env(:ash_storage, module,
+          services: [configured: {service, [{option, "pool-option-value"}]}]
+        )
+
+        error = assert_raise ArgumentError, fn -> AshStorage.Services.validate!(module) end
+
+        assert error.message =~
+                 ":configured is defined with `#{inspect(option)}` that is not a positive integer"
+
+        refute error.message =~ "pool-option-value"
+
+        Application.put_env(:ash_storage, module,
+          services: [configured: {service, [{option, 3}]}]
+        )
+
+        assert :ok = AshStorage.Services.validate!(module)
       end
 
       for service <- [AshStorage.Service.S3, AshStorage.Service.AzureBlob] do

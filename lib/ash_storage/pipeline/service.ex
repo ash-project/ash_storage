@@ -185,6 +185,13 @@ defmodule AshStorage.Pipeline.Service do
     AshStorage.Error.UnknownService
   ]
 
+  @doc """
+  The exceptions of `AshStorage.Error` that a service may raise in the
+  middle of a read.
+  """
+  @spec errors() :: [module()]
+  def errors, do: @errors
+
   defp collect(enumerable) do
     {:ok, enumerable |> Enum.into([]) |> IO.iodata_to_binary()}
   rescue

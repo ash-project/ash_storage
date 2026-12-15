@@ -182,6 +182,56 @@ defmodule AshStorage.Service.S3IntegrationTest do
       assert {:ok, ^data} = read(S3, key, ctx())
     end
 
+    test "stream/3 hands over a large object in more than one chunk" do
+      key = unique_key()
+      data = :crypto.strong_rand_bytes(20 * 1024 * 1024)
+      assert {:ok, %{}} = S3.upload(key, source(data), ctx())
+
+      assert {:ok, stream} = S3.stream(key, ctx(), [])
+      chunks = Enum.to_list(stream)
+
+      assert length(chunks) > 1
+      assert IO.iodata_to_binary(chunks) == data
+    end
+
+    test "reads that fill the read pool fail the next read, and not the other requests" do
+      key = unique_key()
+      data = :crypto.strong_rand_bytes(20 * 1024 * 1024)
+      assert {:ok, %{}} = S3.upload(key, source(data), ctx())
+
+      # The wait is an option of the request, not of the pool: both contexts
+      # read on one pool, and only the read that must fail waits briefly.
+      ctx = ctx(read_pool_size: 2, read_pool_timeout: 30_000)
+      assert {:ok, first} = S3.stream(key, ctx, [])
+      assert {:ok, second} = S3.stream(key, ctx, [])
+
+      assert {:error, %AshStorage.Error.Unavailable{reason: :pool_timeout}} =
+               S3.stream(key, ctx(read_pool_size: 2, read_pool_timeout: 50), [])
+
+      other = unique_key()
+      assert {:ok, %{byte_size: 20_971_520}} = S3.head(key, ctx)
+      assert {:ok, %{}} = S3.upload(other, source("other"), ctx)
+      assert :ok = S3.delete(other, ctx)
+
+      for stream <- [first, second],
+          do:
+            assert(
+              {:halted, nil} =
+                Enumerable.reduce(stream, {:halt, nil}, fn _, acc -> {:halt, acc} end)
+            )
+
+      assert {:ok, ^data} = read(S3, key, ctx)
+    end
+
+    test "stream/3 reads a range of an object" do
+      key = unique_key()
+      assert {:ok, %{}} = S3.upload(key, source("0123456789"), ctx())
+
+      assert {:ok, stream} = S3.stream(key, ctx(), range: {2, 5})
+      assert "2345" == Enum.join(stream)
+      assert {:ok, []} = S3.stream(key, ctx(), range: {10, nil})
+    end
+
     test "download returns not_found for missing key" do
       assert {:error, %AshStorage.Error.NotFound{operation: :stream}} =
                read(S3, unique_key(), ctx())
@@ -201,7 +251,8 @@ defmodule AshStorage.Service.S3IntegrationTest do
 
       :ok = raw_put_with_content_type(key, json, "application/json")
 
-      assert {:ok, [^json]} = S3.stream(key, ctx(decode_body: true), [])
+      assert {:ok, stream} = S3.stream(key, ctx(decode_body: true), [])
+      assert json == Enum.join(stream)
     end
 
     test "accepts an upload whose source's SHA-256 matches the body, and head/2 reports it" do

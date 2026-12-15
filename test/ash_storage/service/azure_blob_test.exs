@@ -765,6 +765,88 @@ defmodule AshStorage.Service.AzureBlobTest do
                 operation: :delete,
                 reason: "AuthorizationPermissionMismatch"
               }} = AzureBlob.delete("k", http_context(endpoint_url))
+
+      assert {:error,
+              %AshStorage.Error.Denied{
+                operation: :stream,
+                reason: "AuthorizationPermissionMismatch"
+              }} = AzureBlob.stream("k", http_context(endpoint_url), [])
+    end
+
+    test "a read sends no range, and a range is Azure's x-ms-range header" do
+      ctx = http_context(FixedHttpServer.start(200, [], "0123456789"))
+      assert {:ok, stream} = AzureBlob.stream("k", ctx, [])
+      assert "0123456789" == Enum.join(stream)
+      assert_receive {:fixed_http_request, "GET " <> _ = whole}
+      refute whole =~ ~r/\r\nx-ms-range:/i
+
+      ctx = http_context(FixedHttpServer.start(206, [], "2345"))
+      assert {:ok, stream} = AzureBlob.stream("k", ctx, range: {2, 5})
+      assert "2345" == Enum.join(stream)
+      assert_receive {:fixed_http_request, "GET " <> _ = part}
+      assert part =~ ~r/\r\nx-ms-range: bytes=2-5(\r\n|$)/i
+
+      ctx = http_context(FixedHttpServer.start(206, [], "789"))
+      assert {:ok, _stream} = AzureBlob.stream("k", ctx, range: {7, nil})
+      assert_receive {:fixed_http_request, "GET " <> _ = rest}
+      assert rest =~ ~r/\r\nx-ms-range: bytes=7-(\r\n|$)/i
+    end
+
+    test "a full read pool fails reads within `:read_pool_timeout`, and not the other requests" do
+      url =
+        FixedHttpServer.start_script([
+          {200, [{"content-length", "100000"}], ["abc", :stall]},
+          # head/2, upload/3 and delete/2, in that order
+          {200, [], ""},
+          {201, [], ""},
+          {202, [], ""}
+        ])
+
+      # The wait is an option of the request, not of the pool: the read that
+      # holds the pool waits long, the reads that must fail briefly, on one pool.
+      held_ctx = http_context(url, read_pool_size: 1, read_pool_timeout: 30_000)
+      assert {:ok, held} = AzureBlob.stream("k", held_ctx, [])
+      ctx = http_context(url, read_pool_size: 1, read_pool_timeout: 50)
+
+      assert {:ok, _} = AzureBlob.head("k", ctx)
+      assert {:ok, %{}} = AzureBlob.upload("other", source("data"), ctx)
+      assert :ok = AzureBlob.delete("other", ctx)
+
+      full = %AshStorage.Error.Unavailable{operation: :stream, key: "k", reason: :pool_timeout}
+      started = System.monotonic_time(:millisecond)
+      assert {:error, ^full} = AzureBlob.stream("k", ctx, [])
+      waited = System.monotonic_time(:millisecond) - started
+      # 50 ms asked, where the default is 5 seconds
+      assert waited < 2_000
+      # a whole read goes through the read pool too
+      assert {:error, ^full} = read(AzureBlob, "k", ctx)
+
+      assert {:halted, nil} = Enumerable.reduce(held, {:halt, nil}, fn _, acc -> {:halt, acc} end)
+    end
+
+    test "a read pool option that is not a positive integer is Invalid, and nothing is sent" do
+      for {option, reason} <- [
+            read_pool_size: :invalid_read_pool_size,
+            read_pool_timeout: :invalid_read_pool_timeout
+          ],
+          value <- [0, "5"] do
+        ctx = http_context(FixedHttpServer.start(200, [], "data"), [{option, value}])
+
+        assert {:error, %AshStorage.Error.Invalid{operation: :stream, key: "k", reason: ^reason}} =
+                 AzureBlob.stream("k", ctx, [])
+
+        refute_received {:fixed_http_request, _}
+      end
+    end
+
+    test "a range past the end is empty, and a range answered with the whole blob is Unavailable" do
+      ctx = http_context(FixedHttpServer.start(416, [{"x-ms-error-code", "InvalidRange"}]))
+      assert {:ok, []} = AzureBlob.stream("k", ctx, range: {12, 14})
+
+      ctx = http_context(FixedHttpServer.start(200, [], "0123456789"))
+
+      assert {:error, %AshStorage.Error.Unavailable{operation: :stream, reason: :range_ignored}} =
+               AzureBlob.stream("k", ctx, range: {2, 5})
     end
 
     test "a request that gets no response is Unavailable, with the transport's reason" do

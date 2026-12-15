@@ -48,6 +48,10 @@ if Code.ensure_loaded?(Req) do
       (default: `"2020-12-06"`)
     - `:signed_protocol` - SAS protocol restriction. Defaults to `"https"`, or
       `"https,http"` for `http://` endpoints
+    - `:read_pool_size` - the most reads of the endpoint open at once, a
+      positive integer (default: `50`). See "Reads" below
+    - `:read_pool_timeout` - how long a read waits for a connection of the
+      read pool, in milliseconds (default: `5000`)
 
     ## Azure setup
 
@@ -93,10 +97,11 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum`, `:serve_by_key` and `:url`. Not
-    `:range` yet: `stream/3` reads the whole blob. Not `:direct_upload`
-    when a SAS token is configured, by `:sas_token` or the environment
-    variable `:sas_token_env` names.
+    `:direct_upload`, `:logical_checksum`, `:range`, `:serve_by_key` and
+    `:url`. `stream/3` reads the blob as the stream is consumed, a chunk at
+    a time, and a range with Azure's `x-ms-range` header. Not
+    `:direct_upload` when a SAS token is configured, by `:sas_token` or the
+    environment variable `:sas_token_env` names.
 
     `:url_disposition` with `presigned: true` and no configured SAS token,
     so that the service signs each URL: the disposition, the filename and
@@ -104,12 +109,32 @@ if Code.ensure_loaded?(Req) do
     as `rscd` and `rsct`, which Azure returns as the response's headers. A
     configured SAS token cannot carry them, and an unsigned URL neither.
     Missing credentials for a SAS URL are `AshStorage.Error.Invalid`.
+
+    ## Reads
+
+    A read holds one connection of a pool apart from the service's other
+    requests until it is read to the end, halted, or left for 60 seconds
+    without a chunk taken. The pool has `:read_pool_size` connections and
+    is shared by the services with the same size that talk to the same
+    endpoint: every container of an account. Whole reads go through it
+    too: `AshStorage.Operations.download/2`, analyzers and variants. Each
+    distinct `:read_pool_size` starts a pool that is not stopped while the
+    application runs, so a size that comes from `:tenant_opts` should take
+    few values; tenants with the same size share a pool. A read that finds
+    no connection free within `:read_pool_timeout` is
+    `AshStorage.Error.Unavailable` with the reason `:pool_timeout`;
+    uploads, `head/2` and deletes are not held up by reads. A stream can be
+    read once: a second read raises `AshStorage.Error.Unavailable` with the
+    reason `:closed`, as does a read after the 60 seconds. A server that
+    answers a range with the whole blob gives
+    `AshStorage.Error.Unavailable` with the reason `:range_ignored`. Run
+    with Req 0.7.5 and Finch 0.25.0 against Azurite, over plain HTTP.
     """
 
     use AshStorage.Service
 
     alias AshStorage.Error
-    alias AshStorage.Service.HttpErrors
+    alias AshStorage.Service.{HttpErrors, HttpStream}
 
     @default_account_key_env "AZURE_STORAGE_ACCOUNT_KEY"
     @default_sas_token_env "AZURE_STORAGE_SAS_TOKEN"
@@ -119,13 +144,13 @@ if Code.ensure_loaded?(Req) do
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       cond do
         resolve_sas_token(opts) != :error ->
-          [:logical_checksum, :serve_by_key, :url]
+          [:logical_checksum, :range, :serve_by_key, :url]
 
         Keyword.get(opts, :presigned, false) ->
-          [:direct_upload, :logical_checksum, :serve_by_key, :url, :url_disposition]
+          [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition]
 
         true ->
-          [:direct_upload, :logical_checksum, :serve_by_key, :url]
+          [:direct_upload, :logical_checksum, :range, :serve_by_key, :url]
       end
     end
 
@@ -173,25 +198,29 @@ if Code.ensure_loaded?(Req) do
       end
     end
 
-    # Azure does not grant `:range` yet: the body is read whole, in one chunk
+    # The body is read as the stream is consumed, one chunk for each demand.
+    # A range is Azure's `x-ms-range` header.
     @impl true
-    def stream(key, %AshStorage.Service.Context{} = ctx, _opts) do
+    def stream(key, %AshStorage.Service.Context{} = ctx, opts) do
       full_key = prefixed_key(key, ctx)
+      range = Keyword.get(opts, :range)
 
-      with {:ok, url} <-
-             signed_url(full_key, ctx, :stream, key, permissions: "r", expires_in: 900),
-           {:ok, %{status: 200, body: body}} <-
-             Req.get(url, headers: base_headers(ctx), decode_body: false) do
-        {:ok, if(body == "", do: [], else: [body])}
-      else
-        {:ok, %{status: _} = response} ->
-          {:error, response_error(ctx, :stream, key, response)}
+      headers =
+        if range,
+          do: Map.put(base_headers(ctx), "x-ms-range", HttpStream.bytes(range)),
+          else: base_headers(ctx)
 
-        {:error, %Error.Invalid{} = error} ->
-          {:error, error}
-
-        {:error, exception} ->
-          {:error, HttpErrors.from_transport(ctx.service, :stream, key, exception)}
+      with {:ok, {size, timeout}} <- read_pool(ctx, key),
+           {:ok, url} <-
+             signed_url(full_key, ctx, :stream, key, permissions: "r", expires_in: 900) do
+        [method: :get, url: url, headers: headers, finch: HttpStream.read_pool(size, timeout)]
+        |> Req.new()
+        |> HttpStream.open(
+          service: ctx.service,
+          key: key,
+          range: range,
+          error: &response_error(ctx, :stream, key, &1)
+        )
       end
     end
 
@@ -410,6 +439,17 @@ if Code.ensure_loaded?(Req) do
     defp head_md5(_value), do: nil
 
     # The code Azure gives in `x-ms-error-code`, else in the XML body
+    defp read_pool(ctx, key) do
+      case HttpStream.read_pool_options(ctx.service_opts) do
+        {:ok, pool} ->
+          {:ok, pool}
+
+        {:error, reason} ->
+          {:error,
+           %Error.Invalid{service: ctx.service, operation: :stream, key: key, reason: reason}}
+      end
+    end
+
     defp response_error(ctx, operation, key, %{status: status} = response, checksum \\ []) do
       code =
         header(Map.get(response, :headers, %{}), ["x-ms-error-code"]) ||
