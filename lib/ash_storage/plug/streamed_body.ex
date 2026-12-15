@@ -33,24 +33,51 @@ defmodule AshStorage.Plug.StreamedBody do
   end
 
   @doc """
-  Sends the body on a response begun with `Plug.Conn.send_chunked/2`, until
-  the stream ends or the client leaves, and closes the stream in the second
-  case.
-  """
-  @spec write(Plug.Conn.t(), t()) :: Plug.Conn.t()
-  def write(conn, :empty), do: conn
+  Sends the body on a response begun with `Plug.Conn.send_chunked/2`, at
+  most `limit` bytes. Returns how it ended and the bytes sent:
 
-  def write(conn, {chunk, continuation}) do
+  - `:done` - the stream ended
+  - `:closed` - the client left; the stream is closed
+  - `:cut` - the stream had more than `limit` bytes; the rest is not read
+  """
+  @spec write(Plug.Conn.t(), t(), non_neg_integer() | :infinity) ::
+          {:done | :closed | :cut, Plug.Conn.t(), non_neg_integer()}
+  def write(conn, body, limit \\ :infinity)
+
+  def write(conn, :empty, _limit), do: {:done, conn, 0}
+  def write(conn, {chunk, continuation}, limit), do: write(conn, chunk, continuation, limit, 0)
+
+  defp write(conn, chunk, continuation, limit, sent) do
+    {chunk, over?} = fit(chunk, limit, sent)
+
     case Plug.Conn.chunk(conn, chunk) do
       {:ok, conn} ->
-        case continuation.({:cont, nil}) do
-          {:suspended, chunk, continuation} -> write(conn, {chunk, continuation})
-          {_done, _acc} -> conn
+        sent = sent + IO.iodata_length(chunk)
+
+        if over? do
+          continuation.({:halt, nil})
+          {:cut, conn, sent}
+        else
+          case continuation.({:cont, nil}) do
+            {:suspended, chunk, continuation} -> write(conn, chunk, continuation, limit, sent)
+            {_done, _acc} -> {:done, conn, sent}
+          end
         end
 
       {:error, _reason} ->
         continuation.({:halt, nil})
-        conn
+        {:closed, conn, sent}
     end
+  end
+
+  # The part of `chunk` within `limit`, and whether some of it was beyond
+  defp fit(chunk, :infinity, _sent), do: {chunk, false}
+
+  defp fit(chunk, limit, sent) do
+    size = IO.iodata_length(chunk)
+
+    if sent + size <= limit,
+      do: {chunk, false},
+      else: {binary_part(IO.iodata_to_binary(chunk), 0, limit - sent), true}
   end
 end

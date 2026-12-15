@@ -195,7 +195,10 @@ defmodule AshStorage.Plug.Proxy do
   # learns of the failure only when the connection closes; to an HTTP/1.0
   # request the body ends at the close. A client that leaves stops the
   # read.
-  defp send_body(conn, body), do: StreamedBody.write(conn, body)
+  defp send_body(conn, body) do
+    {_ended, conn, _sent} = StreamedBody.write(conn, body)
+    conn
+  end
 
   # On an unsigned mount the filename comes from the query, and the requester
   # does not get to choose the content type with it.
