@@ -1,7 +1,7 @@
 defmodule AshStorage.Plug.Blobs do
   @moduledoc """
   A Plug that serves the blobs of a blob resource through the application,
-  at signed URLs.
+  at the URLs that `AshStorage.Operations.blob_url/2` makes.
 
   ## Usage
 
@@ -11,10 +11,12 @@ defmodule AshStorage.Plug.Blobs do
         blob_resource: MyApp.Storage.Blob,
         inline: ["image/png", "image/jpeg", "application/pdf"]
 
-  The blob resource needs a `signing_secret`:
+  The blob resource needs a `signing_secret`, and the same path as its
+  `base_url` for `blob_url/2`:
 
       blob do
         signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+        base_url "/storage/blobs"
       end
 
   A URL is `<mount>/<token>/<name>`. The token is an `AshStorage.Token` of
@@ -22,20 +24,12 @@ defmodule AshStorage.Plug.Blobs do
   `signing_secret`, with the claims of the table there: the blob's primary
   key, the blob resource, the tenant, and the disposition when the URL asks
   for one. The name is for people and logs, and the plug does not read it.
-  Whoever holds the URL can fetch the file until the token expires. One
-  made with `AshStorage.Token.sign/3`:
+  Whoever holds the URL can fetch the file until the token expires.
+  `AshStorage.Operations.blob_url/2` makes one:
 
-      token =
-        AshStorage.Token.sign(
-          %{"b" => to_string(blob.id), "m" => inspect(MyApp.Storage.Blob)},
-          Application.fetch_env!(:my_app, :blob_signing_secret),
-          purpose: :serve_blob,
-          expires_in: 600
-        )
+      {:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
 
-      "/storage/blobs/" <> token <> "/" <> URI.encode(blob.filename, &URI.char_unreserved?/1)
-
-  See
+  The plug does not need `base_url`, which only the URLs use. See
   [Serving blobs through the application](serving.md#serving-blobs-through-the-application).
 
   ## Options
@@ -48,13 +42,16 @@ defmodule AshStorage.Plug.Blobs do
     download, and so is every file whose URL asks for one.
   - `:max_lifetime_seconds` - the longest lifetime a token may have been
     issued with, a positive integer. A token issued for longer gets `403`,
-    however much time it has left. A token signed without a lifetime lives
-    an hour, so a cap below 3,600 seconds refuses every such token.
+    however much time it has left. It must be at least the blob resource's
+    `app_url_lifetime`, the lifetime of a URL from `blob_url/2` without
+    `:expires_in`.
 
   `init/1` raises `ArgumentError` on an option it does not know, on a module
-  that is not a blob resource, and on a blob resource without a
-  `signing_secret`. Under `Plug.Router` and `Plug.Builder` that is when
-  they compile; under a Phoenix router it is on each request to the mount.
+  that is not a blob resource, on a blob resource without a
+  `signing_secret`, and on a `:max_lifetime_seconds` below the blob
+  resource's `app_url_lifetime`. Under `Plug.Router` and `Plug.Builder`
+  that is when they compile; under a Phoenix router it is on each request
+  to the mount.
 
   ## Responses
 
@@ -131,11 +128,32 @@ defmodule AshStorage.Plug.Blobs do
               "blob section, which signs the URLs the plug serves"
     end
 
+    max_lifetime = SignedRequest.max_lifetime!(Keyword.get(opts, :max_lifetime_seconds))
+    check_lifetime!(blob_resource, max_lifetime)
+
     %{
       blob_resource: blob_resource,
       inline: ResponseMetadata.inline_types!(Keyword.get(opts, :inline, :none)),
-      max_lifetime_seconds: SignedRequest.max_lifetime!(Keyword.get(opts, :max_lifetime_seconds))
+      max_lifetime_seconds: max_lifetime
     }
+  end
+
+  # A cap below the lifetime of the URLs `blob_url/2` makes would refuse
+  # every one made without `:expires_in`
+  defp check_lifetime!(_blob_resource, nil), do: :ok
+
+  defp check_lifetime!(blob_resource, max_lifetime) do
+    lifetime = BlobInfo.seconds(BlobInfo.app_url_lifetime(blob_resource))
+
+    if max_lifetime < lifetime do
+      raise ArgumentError,
+            "#{inspect(__MODULE__)}: `:max_lifetime_seconds` is #{max_lifetime}, and " <>
+              "#{inspect(blob_resource)} issues URLs for #{lifetime} seconds " <>
+              "(`app_url_lifetime` in its blob section). The mount would refuse every URL " <>
+              "made without `:expires_in`. Lower `app_url_lifetime` or raise the cap"
+    end
+
+    :ok
   end
 
   defp blob_resource!(module) when is_atom(module) and not is_nil(module) do

@@ -269,6 +269,31 @@ defmodule AshStorage.BlobResource do
         It also signs the URLs of blobs served through the application, which
         `AshStorage.Plug.Blobs` verifies with it.
         """
+      ],
+      base_url: [
+        type: {:custom, __MODULE__, :validate_base_url, []},
+        doc: """
+        Where `AshStorage.Plug.Blobs` is mounted: a path such as
+        `"/storage/blobs"`, or an absolute URL such as
+        `"https://files.example.com/blobs"`, without a trailing slash. The
+        URLs of blobs served through the application start with it (see
+        `AshStorage.Operations.blob_url/2`). A `base_url` in the
+        application's configuration for the blob resource,
+        `config :my_app, MyApp.Storage.Blob, base_url: "..."`, wins over
+        this one, so that the host can differ between environments.
+        """
+      ],
+      app_url_lifetime: [
+        type: {:tuple, [:pos_integer, {:one_of, [:second, :minute, :hour, :day, :week]}]},
+        default: {1, :hour},
+        doc: """
+        How long a URL of a blob served through the application is valid
+        when the call that makes it gives no `:expires_in` (see
+        `AshStorage.Operations.blob_url/2`). A mount of
+        `AshStorage.Plug.Blobs` with `:max_lifetime_seconds` must allow at
+        least this long. It does not change the URLs a service makes; those
+        live as the service's options say.
+        """
       ]
     ]
   }
@@ -342,6 +367,31 @@ defmodule AshStorage.BlobResource do
       do: {:ok, value}
 
   def validate_signing_secret(_value), do: signing_secret_error()
+
+  @doc false
+  # A path or an absolute http(s) URL, without a trailing slash, a query, a
+  # fragment, whitespace, a control character or a backslash.
+  def validate_base_url(value) when is_binary(value) do
+    uri = URI.parse(value)
+
+    valid? =
+      String.valid?(value) and not String.ends_with?(value, "/") and
+        not String.contains?(value, ["?", "#", "\\"]) and
+        not String.match?(value, ~r/[\s\x00-\x1F\x7F]/u) and
+        ((is_nil(uri.scheme) and String.starts_with?(value, "/") and
+            not String.starts_with?(value, "//")) or
+           (uri.scheme in ["http", "https"] and is_binary(uri.host) and uri.host != ""))
+
+    if valid?, do: {:ok, value}, else: base_url_error()
+  end
+
+  def validate_base_url(_value), do: base_url_error()
+
+  defp base_url_error do
+    {:error,
+     "expected a path such as \"/storage/blobs\" or an absolute http or https URL, " <>
+       "without a trailing slash, a query, a fragment, whitespace or a backslash"}
+  end
 
   defp signing_secret_error do
     {:error,

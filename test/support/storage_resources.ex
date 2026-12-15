@@ -36,6 +36,8 @@ defmodule AshStorage.Test.StorageResources do
   #   * `:signing_secret` - `Blob`'s `signing_secret`, by default the one
   #     `AshStorage.Test.Helpers.signing_secret/0` returns; `nil` leaves it out
   #   * `:grace_period` - `Blob`'s `grace_period`, default the library's
+  #   * `:base_url` - `Blob`'s `base_url`, default none
+  #   * `:app_url_lifetime` - `Blob`'s `app_url_lifetime`, default the library's
   #   * `:services` - services `Blob` declares, `[name: {module, opts}]`, in
   #     addition to `:test` (`AshStorage.Service.Test`), `:refusing`
   #     (`AshStorage.Test.RefusingUploadService`) and `:failing_delete`
@@ -86,6 +88,8 @@ defmodule AshStorage.Test.StorageResources do
       Keyword.get(opts, :signing_secret, "ash-storage-test-signing-secret-0123456789")
 
     grace_period = Keyword.get(opts, :grace_period)
+    base_url = Keyword.get(opts, :base_url)
+    app_url_lifetime = Keyword.get(opts, :app_url_lifetime)
     services = services(Keyword.get(opts, :services, []))
     blob_key = blob_key(Keyword.get(opts, :blob_key, :uuid))
 
@@ -113,6 +117,8 @@ defmodule AshStorage.Test.StorageResources do
             blob do
               unquote(signing_secret_option(signing_secret))
               unquote(grace_period_option(grace_period))
+              unquote(base_url_option(base_url))
+              unquote(app_url_lifetime_option(app_url_lifetime))
             end
 
             unquote(services)
@@ -259,6 +265,14 @@ defmodule AshStorage.Test.StorageResources do
       end
     end
   end
+
+  defp base_url_option(nil), do: nil
+  defp base_url_option(url), do: quote(do: base_url(unquote(url)))
+
+  defp app_url_lifetime_option(nil), do: nil
+
+  defp app_url_lifetime_option(lifetime),
+    do: quote(do: app_url_lifetime(unquote(Macro.escape(lifetime))))
 
   defp grace_period_option(nil), do: nil
   defp grace_period_option(period), do: quote(do: grace_period(unquote(period)))

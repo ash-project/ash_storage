@@ -657,6 +657,45 @@ defmodule AshStorage.Operations do
   end
 
   @doc """
+  The URL of a blob: the service's, or one that the application serves
+  through `AshStorage.Plug.Blobs`.
+
+  Returns `{:ok, url}` or `{:error, error}`. An application URL is
+  `<base_url>/<token>/<filename>`: the blob resource's `base_url`, a token
+  signed with its `signing_secret` that names the blob and its tenant, and
+  the blob's filename, percent-encoded, which the plug does not read. Whoever
+  holds the URL can fetch the file until it expires. See
+  [Serving blobs through the application](serving.md#serving-blobs-through-the-application).
+
+  ## Options
+
+  - `:serve_through` - `:service` or `:app`. Without it, the service's URL
+    when the service grants `:url`, else the application's.
+  - `:disposition` - `:inline` or `:attachment`. A service URL with one needs
+    the service's `:url_disposition`, else the result is
+    `AshStorage.Error.Unsupported`. An application URL carries it to the
+    plug, whose `:inline` list still decides whether a file is shown in the
+    page.
+  - `:expires_in` - seconds an application URL is valid, a positive integer
+    (default: the blob resource's `app_url_lifetime`). It may be longer or
+    shorter; a mount's `:max_lifetime_seconds` is what refuses a URL. A
+    service URL keeps the service's lifetime.
+  - `:actor` - the current actor
+  - `:tenant` - the current tenant; without one, the tenant of the blob's row
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+
+  An application URL without a `base_url` or a `signing_secret` on the blob
+  resource is `AshStorage.Error.Invalid` with the reason `:missing_base_url`
+  or `:missing_signing_secret`; a configured `base_url` of the wrong form,
+  `:invalid_base_url`. Raises `ArgumentError` on an option of the wrong form.
+  """
+  @spec blob_url(struct(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def blob_url(blob, opts \\ []) do
+    AshStorage.Pipeline.BlobUrl.url(blob, Scope.from_opts(opts), opts)
+  end
+
+  @doc """
   Run a specific analyzer on a blob, downloading the file from storage if needed.
 
   `name` is the analyzer's name, as an atom or a string, such as

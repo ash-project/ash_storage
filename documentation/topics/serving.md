@@ -8,7 +8,8 @@ response headers they send and how to choose what may render in the browser.
 - `AshStorage.Plug.DiskServe` serves files written by `AshStorage.Service.Disk`, using `send_file`.
 - `AshStorage.Plug.Proxy` reads a file from any service and sends it through your application as it reads it, without `Content-Length`. See [How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file).
 - `AshStorage.Plug.Redirect` redirects to the service's own URL for the file.
-- `AshStorage.Plug.Blobs` serves a blob, found by its row, at a signed URL. See
+- `AshStorage.Plug.Blobs` serves a blob, found by its row, at a signed URL
+  from `AshStorage.Operations.blob_url/2`. See
   [Serving blobs through the application](#serving-blobs-through-the-application).
 
 `Plug.Proxy` and `Plug.Redirect` are mounted on a `{module, options}`
@@ -70,7 +71,8 @@ or serve by redirect.
 ## Serving blobs through the application
 
 `AshStorage.Plug.Blobs` serves the blobs of one blob resource. Mount it,
-and give the blob resource a `signing_secret`:
+and give the blob resource a `signing_secret` and the same path as its
+`base_url`:
 
 ```elixir
 # router
@@ -81,19 +83,42 @@ forward "/storage/blobs", AshStorage.Plug.Blobs,
 # blob resource
 blob do
   signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+  base_url "/storage/blobs"
+  app_url_lifetime {10, :minute}
 end
 ```
 
-Without a `signing_secret`, `init/1` raises, which under a Phoenix
-router is on each request to the mount. A URL is
-`<mount>/<token>/<name>`: the token is an `AshStorage.Token` of the
-purpose `serve_blob`, signed with the `signing_secret`, which names the
-blob, its blob resource and its tenant, and when asked for one, a
+`base_url` is a path, or an absolute URL such as
+`"https://files.example.com/storage/blobs"` when the plug answers on
+another host. A `base_url` in the application's configuration for the
+blob resource wins over the one in the section, so that the host can
+differ between environments:
+
+```elixir
+config :my_app, MyApp.Storage.Blob, base_url: "https://files.example.com/storage/blobs"
+```
+
+The plug needs the `signing_secret`: without one `init/1` raises, which
+under a Phoenix router is on each request to the mount. It does not need
+`base_url`, which only the URLs use.
+`AshStorage.Operations.blob_url/2` makes a URL:
+
+```elixir
+{:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
+# "/storage/blobs/v1.<payload>.<signature>/report.pdf"
+```
+
+A URL is `<mount>/<token>/<name>`: the token is an `AshStorage.Token` of
+the purpose `serve_blob`, signed with the `signing_secret`, which names
+the blob, its blob resource and its tenant, and when asked for one, a
 disposition. The last segment is the blob's filename, for people and
-logs; the plug does not read it. A token signed without a lifetime lives
-an hour; the mount's `:max_lifetime_seconds` refuses a token issued for
-longer, so a cap below 3,600 seconds refuses every such token. The token
-is in the path, not in a query, so that a cache keys on it and a
+logs; the plug does not read it, and a filename of `.` or `..` is `_`
+there. A URL is valid for the blob resource's `app_url_lifetime`, an
+hour by default, unless `:expires_in` says otherwise. A mount's
+`:max_lifetime_seconds` has to allow at least that long, and `init/1`
+raises when it does not, which under a Phoenix router is on each request
+to the mount; a URL made with a longer `:expires_in` gets `403`. The
+token is in the path, not in a query, so that a cache keys on it and a
 relative link beside it keeps it. It also ends up in request logs, for
 as long as it is valid.
 
@@ -144,7 +169,7 @@ On S3 and Azure each download holds one connection of the service's read
 pool, as through `Plug.Proxy` (see
 [How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file)): whoever
 holds valid URLs can hold the pool. Raise `:read_pool_size`, or keep
-the tokens' lifetime short.
+`app_url_lifetime` short.
 
 ## Keys from the request
 

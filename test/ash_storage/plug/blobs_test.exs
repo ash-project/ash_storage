@@ -6,6 +6,7 @@ defmodule AshStorage.Plug.BlobsTest do
   import ExUnit.CaptureLog
   import Plug.Test
 
+  alias AshStorage.Operations
   alias AshStorage.Pipeline.Rows
   alias AshStorage.Plug.Blobs
   alias AshStorage.Service.Context
@@ -60,12 +61,16 @@ defmodule AshStorage.Plug.BlobsTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       attachment: false,
+      base_url: "/blobs",
       services: [chunked: {AshStorage.Plug.BlobsTest.ChunkService, []}]
   end
 
   defmodule TenantStorage do
     @moduledoc false
-    use AshStorage.Test.StorageResources, attachment: false, multitenancy: :context
+    use AshStorage.Test.StorageResources,
+      attachment: false,
+      base_url: "/blobs",
+      multitenancy: :context
   end
 
   # A second blob resource with the same secret
@@ -78,6 +83,20 @@ defmodule AshStorage.Plug.BlobsTest do
   defmodule ActorStorage do
     @moduledoc false
     use AshStorage.Test.StorageResources, attachment: false, policies: :actor
+  end
+
+  # URLs from `blob_url/2` live ten minutes, or a minute
+  defmodule TenMinutes do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      attachment: false,
+      base_url: "/blobs",
+      app_url_lifetime: {10, :minute}
+  end
+
+  defmodule OneMinute do
+    @moduledoc false
+    use AshStorage.Test.StorageResources, attachment: false, app_url_lifetime: {1, :minute}
   end
 
   # Rows that allow nothing but the library's calls, and a primary read that
@@ -199,6 +218,15 @@ defmodule AshStorage.Plug.BlobsTest do
       assert header(conn, "cache-control") == "private, no-cache"
       assert header(conn, "referrer-policy") == "no-referrer"
       assert conn.halted
+    end
+
+    test "is answered at a URL from `Operations.blob_url/2`" do
+      blob = stored!("data")
+      {:ok, "/blobs" <> path} = Operations.blob_url(blob, serve_through: :app)
+      conn = request(path)
+
+      assert conn.status == 200
+      assert conn.resp_body == "data"
     end
 
     test "is answered with or without the name, whatever the name" do
@@ -380,11 +408,22 @@ defmodule AshStorage.Plug.BlobsTest do
     end
 
     test "with a token issued for longer than `:max_lifetime_seconds` gets 403" do
-      blob = stored!("data")
-      opts = @opts ++ [max_lifetime_seconds: 60]
+      blob = stored!("data", %{}, resource: OneMinute.Blob)
+      opts = [blob_resource: OneMinute.Blob, max_lifetime_seconds: 60]
 
-      assert request(path(blob), opts).status == 403
+      assert request(path(blob, expires_in: 120), opts).status == 403
       assert request(path(blob, expires_in: 60), opts).status == 200
+    end
+
+    test "with a URL from `blob_url/2` made for longer than the cap gets 403" do
+      blob = stored!("data", %{}, resource: TenMinutes.Blob)
+      opts = [blob_resource: TenMinutes.Blob, max_lifetime_seconds: 600]
+
+      {:ok, "/blobs" <> path} = Operations.blob_url(blob, serve_through: :app)
+      assert request(path, opts).status == 200
+
+      {:ok, "/blobs" <> path} = Operations.blob_url(blob, serve_through: :app, expires_in: 601)
+      assert request(path, opts).status == 403
     end
 
     test "with a token that names a variant gets 403, not the blob" do
@@ -486,6 +525,14 @@ defmodule AshStorage.Plug.BlobsTest do
 
     test "is served with a token of its tenant", %{blob: blob} do
       conn = request(path(blob, tenant: "org_a"), blob_resource: TenantStorage.Blob)
+
+      assert conn.status == 200
+      assert conn.resp_body == "tenant data"
+    end
+
+    test "is served at a URL from `Operations.blob_url/2` of its tenant", %{blob: blob} do
+      {:ok, "/blobs" <> path} = Operations.blob_url(blob, serve_through: :app, tenant: "org_a")
+      conn = request(path, blob_resource: TenantStorage.Blob)
 
       assert conn.status == 200
       assert conn.resp_body == "tenant data"
@@ -638,6 +685,29 @@ defmodule AshStorage.Plug.BlobsTest do
           Blobs.init(@opts ++ [max_lifetime_seconds: value])
         end
       end
+    end
+
+    test "refuses a `:max_lifetime_seconds` below the blob resource's `app_url_lifetime`" do
+      error =
+        assert_raise ArgumentError, fn ->
+          Blobs.init(blob_resource: TenMinutes.Blob, max_lifetime_seconds: 599)
+        end
+
+      assert Exception.message(error) =~ "`:max_lifetime_seconds` is 599"
+      assert Exception.message(error) =~ "issues URLs for 600 seconds"
+      assert Exception.message(error) =~ "`app_url_lifetime`"
+
+      assert_raise ArgumentError, ~r/is 3599, .* for 3600 seconds/, fn ->
+        Blobs.init(@opts ++ [max_lifetime_seconds: 3599])
+      end
+
+      assert Blobs.init(blob_resource: TenMinutes.Blob, max_lifetime_seconds: 600)
+      assert Blobs.init(blob_resource: TenMinutes.Blob)
+    end
+
+    test "needs no base_url" do
+      # AshStorage.Test.Blob declares none
+      assert Blobs.init(blob_resource: AshStorage.Test.Blob).blob_resource == AshStorage.Test.Blob
     end
   end
 end
