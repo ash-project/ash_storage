@@ -67,13 +67,29 @@ defmodule AshStorage.Plug.Blobs do
 
   The headers come from the blob's row: the content type, the disposition
   with the blob's filename (`:inline` decides, and a URL may only ask for a
-  download), `Content-Length` from its `byte_size`,
-  `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-cache`,
-  so that a browser may keep the file and a shared cache does not keep what
-  a signed URL returned. They also carry `Referrer-Policy: no-referrer`:
-  the token is in the path, and a document shown in the page would
-  otherwise hand its URL to whatever it links to. A `HEAD` is answered from
-  the row, without asking the service.
+  download), `Content-Length` from its `byte_size`, `ETag` from its
+  checksum when it has one, `Accept-Ranges: bytes` when the service grants
+  `:range` and the row has a `byte_size`, `X-Content-Type-Options: nosniff`
+  and `Cache-Control: private, no-cache`, so that a browser may keep the
+  file and asks again with the `ETag`, and a shared cache does not keep
+  what a signed URL returned. They also carry
+  `Referrer-Policy: no-referrer`: the token is in the path, and a document
+  shown in the page would otherwise hand its URL to whatever it links to.
+  A `HEAD` is answered from the row, without asking the service.
+
+  ## Conditional and range requests
+
+  An `If-None-Match` that matches the `ETag`, or is `*`, gets `304` without
+  asking the service, on a `GET` and on a `HEAD`. One range on a `GET`,
+  `bytes=first-last`, `bytes=first-` or `bytes=-length`, gets `206` with
+  `Content-Range` when the service grants `:range` and the row has a
+  `byte_size`, and one that starts past the end gets `416` with
+  `Content-Range: bytes */<size>`. Several ranges, a range of another form,
+  a service without `:range`, and any range of an empty file get the whole
+  file with `200`. An `If-Range` is compared with the `ETag`: when it does
+  not match, or is a date, the whole file is sent. A `HEAD` weighs neither
+  `Range` nor `If-Range`, and gets `200` with the whole length.
+  `If-Match` and `If-Unmodified-Since` are not weighed.
 
   ## Sending
 
@@ -187,7 +203,7 @@ defmodule AshStorage.Plug.Blobs do
          scope = %Scope{tenant: claims["n"], authorize?: false},
          {:ok, blob} <- read(claims, scope, opts),
          {:ok, service} <- service(blob, scope) do
-      respond(conn, blob, service, fn conn -> put_headers(conn, blob, claims, opts) end)
+      respond(conn, blob, service, claims, opts)
     else
       {:error, status} -> send_status(conn, status)
     end
@@ -241,8 +257,119 @@ defmodule AshStorage.Plug.Blobs do
     end
   end
 
+  # `If-None-Match` is weighed before `Range`, as RFC 9110 orders them
+  defp respond(conn, blob, {module, ctx} = service, claims, opts) do
+    etag = etag(blob)
+
+    ranges? =
+      is_integer(blob.byte_size) and AshStorage.Pipeline.Service.granted?(module, ctx, :range)
+
+    validators = &(&1 |> put_etag(etag) |> put_accept_ranges(ranges?))
+
+    if none_match?(conn, etag) do
+      conn
+      |> validators.()
+      |> Plug.Conn.put_resp_header("cache-control", "private, no-cache")
+      |> Plug.Conn.send_resp(304, "")
+      |> Plug.Conn.halt()
+    else
+      case part(conn, blob.byte_size, etag, ranges?) do
+        :unsatisfiable ->
+          conn
+          |> validators.()
+          |> Plug.Conn.put_resp_header("content-range", "bytes */#{blob.byte_size}")
+          |> send_status(416)
+
+        part ->
+          headers = &(&1 |> validators.() |> put_headers(blob, claims, part, opts))
+          send_part(conn, blob, service, part, headers)
+      end
+    end
+  end
+
+  # The row's checksum, when it can be an entity tag
+  defp etag(%{checksum: checksum}) when is_binary(checksum) do
+    if Regex.match?(~r/\A[\x21\x23-\x7E]+\z/, checksum), do: ~s("#{checksum}")
+  end
+
+  defp etag(_blob), do: nil
+
+  defp put_etag(conn, nil), do: conn
+  defp put_etag(conn, etag), do: Plug.Conn.put_resp_header(conn, "etag", etag)
+
+  defp put_accept_ranges(conn, true),
+    do: Plug.Conn.put_resp_header(conn, "accept-ranges", "bytes")
+
+  defp put_accept_ranges(conn, false), do: conn
+
+  # `*`, or an entity tag that matches by the weak comparison
+  defp none_match?(conn, etag) do
+    case Plug.Conn.get_req_header(conn, "if-none-match") do
+      [] ->
+        false
+
+      values ->
+        tags = values |> Enum.flat_map(&String.split(&1, ",")) |> Enum.map(&String.trim/1)
+        "*" in tags or (etag != nil and Enum.any?(tags, &(weak(&1) == etag)))
+    end
+  end
+
+  defp weak("W/" <> tag), do: tag
+  defp weak(tag), do: tag
+
+  # What of the file the response is: all of it, one range, or a range that
+  # cannot be satisfied. Only a `GET` is given a range. Several ranges, a
+  # range of another unit or of another form, a stale `If-Range`, a service
+  # without `:range` and an empty file get all of it.
+  defp part(conn, size, etag, ranges?) do
+    with true <- conn.method == "GET" and ranges? and size > 0,
+         [value] <- Plug.Conn.get_req_header(conn, "range"),
+         true <- if_range?(conn, etag),
+         [unit, spec] <- String.split(value, "=", parts: 2),
+         "bytes" <- unit |> String.trim() |> String.downcase() do
+      range(String.trim(spec), size)
+    else
+      _ -> :whole
+    end
+  end
+
+  # A date never matches: the plug sends no `Last-Modified`
+  defp if_range?(conn, etag) do
+    case Plug.Conn.get_req_header(conn, "if-range") do
+      [] -> true
+      [value] -> etag != nil and String.trim(value) == etag
+      _ -> false
+    end
+  end
+
+  defp range(spec, size) do
+    case Regex.run(~r/\A(\d*)-(\d*)\z/, spec) do
+      [_, "", ""] ->
+        :whole
+
+      [_, "", suffix] ->
+        case String.to_integer(suffix) do
+          length when length > 0 -> {:range, max(size - length, 0), size - 1}
+          _ -> :unsatisfiable
+        end
+
+      [_, first, last] ->
+        first = String.to_integer(first)
+        last = if last == "", do: nil, else: String.to_integer(last)
+
+        cond do
+          last != nil and last < first -> :whole
+          first >= size -> :unsatisfiable
+          true -> {:range, first, min(last || size - 1, size - 1)}
+        end
+
+      nil ->
+        :whole
+    end
+  end
+
   # sobelow_skip ["XSS.ContentType"]
-  defp put_headers(conn, blob, claims, opts) do
+  defp put_headers(conn, blob, claims, part, opts) do
     content_type =
       ResponseMetadata.content_type(declared: blob.content_type, filename: blob.filename)
 
@@ -256,29 +383,37 @@ defmodule AshStorage.Plug.Blobs do
     |> ResponseMetadata.put_file_headers(content_type, opts.inline, request)
     |> Plug.Conn.put_resp_header("cache-control", "private, no-cache")
     |> Plug.Conn.put_resp_header("referrer-policy", "no-referrer")
-    |> put_length(blob.byte_size)
+    |> put_length(part, blob.byte_size)
   end
 
-  defp put_length(conn, size) when is_integer(size),
+  defp put_length(conn, {:range, first, last}, size) do
+    conn
+    |> Plug.Conn.put_resp_header("content-range", "bytes #{first}-#{last}/#{size}")
+    |> Plug.Conn.put_resp_header("content-length", Integer.to_string(last - first + 1))
+  end
+
+  defp put_length(conn, :whole, size) when is_integer(size),
     do: Plug.Conn.put_resp_header(conn, "content-length", Integer.to_string(size))
 
-  defp put_length(conn, _size), do: conn
+  defp put_length(conn, :whole, _size), do: conn
 
-  # The headers go on once the status is known to be 200
-  defp respond(%Plug.Conn{method: "HEAD"} = conn, _blob, _service, headers),
-    do: conn |> headers.() |> Plug.Conn.send_chunked(200) |> Plug.Conn.halt()
+  defp status(:whole), do: 200
+  defp status({:range, _first, _last}), do: 206
 
-  defp respond(conn, blob, {module, ctx}, headers) do
-    case open(module, blob, ctx) do
-      {:ok, :empty} when is_integer(blob.byte_size) and blob.byte_size > 0 ->
-        log_error(blob, "its file is empty, and its byte_size is #{blob.byte_size}", nil)
-        send_status(conn, 502)
+  # The headers go on once the status is known
+  defp send_part(%Plug.Conn{method: "HEAD"} = conn, _blob, _service, part, headers),
+    do: conn |> headers.() |> Plug.Conn.send_chunked(status(part)) |> Plug.Conn.halt()
+
+  defp send_part(conn, blob, {module, ctx}, part, headers) do
+    case open(module, blob, ctx, part) do
+      {:ok, :empty} ->
+        empty(conn, blob, part, headers)
 
       {:ok, body} ->
         conn
         |> headers.()
-        |> Plug.Conn.send_chunked(200)
-        |> send_body(body, blob)
+        |> Plug.Conn.send_chunked(status(part))
+        |> send_body(body, blob, part)
         |> Plug.Conn.halt()
 
       {:error, %AshStorage.Error.NotFound{}} ->
@@ -291,24 +426,43 @@ defmodule AshStorage.Plug.Blobs do
     end
   end
 
-  defp open(module, blob, ctx) do
-    with {:ok, enumerable} <- AshStorage.Pipeline.Service.stream(module, blob.key, ctx) do
+  # An empty file where the response would announce bytes is known before
+  # the response starts
+  defp empty(conn, blob, part, headers) do
+    case expected(part, blob.byte_size) do
+      expected when is_integer(expected) and expected > 0 ->
+        log_error(blob, "its file is empty, and its byte_size is #{blob.byte_size}", nil)
+        send_status(conn, 502)
+
+      _ ->
+        conn |> headers.() |> Plug.Conn.send_chunked(status(part)) |> Plug.Conn.halt()
+    end
+  end
+
+  defp open(module, blob, ctx, part) do
+    opts = if match?({:range, _, _}, part), do: [range: Tuple.delete_at(part, 0)], else: []
+
+    with {:ok, enumerable} <- AshStorage.Pipeline.Service.stream(module, blob.key, ctx, opts) do
       StreamedBody.open(enumerable)
     end
   end
 
+  defp expected(:whole, size), do: size
+  defp expected({:range, first, last}, _size), do: last - first + 1
+
   # A failure of the service from here on is raised, as is a file shorter
   # than the row says: the response is not completed, and the client gets
   # fewer bytes than `Content-Length` announced.
-  defp send_body(conn, body, blob) do
-    size = blob.byte_size
+  defp send_body(conn, body, blob, part) do
+    expected = expected(part, blob.byte_size)
 
-    case StreamedBody.write(conn, body, size || :infinity) do
-      {:done, _conn, sent} when is_integer(size) and sent < size ->
+    case StreamedBody.write(conn, body, expected || :infinity) do
+      {:done, _conn, sent} when is_integer(expected) and sent < expected ->
         message =
           "AshStorage.Plug.Blobs cut the response for the blob " <>
             "#{inspect(BlobKey.value(blob))} of #{inspect(blob.__struct__)}: its file ended " <>
-            "after #{sent} bytes, and its byte_size is #{size}"
+            "after #{sent} bytes, where the response announced #{expected}; its byte_size " <>
+            "is #{blob.byte_size}"
 
         Logger.error(message)
         raise message
@@ -316,8 +470,8 @@ defmodule AshStorage.Plug.Blobs do
       {:cut, conn, sent} ->
         Logger.error(
           "AshStorage.Plug.Blobs cut the response for the blob " <>
-            "#{inspect(BlobKey.value(blob))} of #{inspect(blob.__struct__)} at its byte_size, " <>
-            "#{sent} bytes: its file is longer"
+            "#{inspect(BlobKey.value(blob))} of #{inspect(blob.__struct__)} " <>
+            "#{cut_at(part)}, #{sent} bytes: its file is longer"
         )
 
         conn
@@ -326,6 +480,9 @@ defmodule AshStorage.Plug.Blobs do
         conn
     end
   end
+
+  defp cut_at(:whole), do: "at its byte_size"
+  defp cut_at({:range, _first, _last}), do: "at the end of the range"
 
   defp log_error(blob, what, error) do
     Logger.error(
@@ -344,6 +501,7 @@ defmodule AshStorage.Plug.Blobs do
       case status do
         403 -> "Forbidden"
         404 -> "Not Found"
+        416 -> "Range Not Satisfiable"
         502 -> "Bad Gateway"
       end
 

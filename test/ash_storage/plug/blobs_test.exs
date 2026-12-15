@@ -57,12 +57,27 @@ defmodule AshStorage.Plug.BlobsTest do
     end
   end
 
+  defmodule EmptyRangeService do
+    @moduledoc false
+    # Grants `:range` and yields nothing, whatever is asked
+    use AshStorage.Test.StubService
+
+    @impl true
+    def capabilities(_ctx), do: [:serve_by_key, :range]
+
+    @impl true
+    def stream(_key, _ctx, _opts), do: {:ok, []}
+  end
+
   defmodule Storage do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       attachment: false,
       base_url: "/blobs",
-      services: [chunked: {AshStorage.Plug.BlobsTest.ChunkService, []}]
+      services: [
+        chunked: {AshStorage.Plug.BlobsTest.ChunkService, []},
+        empty_range: {AshStorage.Plug.BlobsTest.EmptyRangeService, []}
+      ]
   end
 
   defmodule TenantStorage do
@@ -648,6 +663,233 @@ defmodule AshStorage.Plug.BlobsTest do
       assert conn.status == 200
       assert conn.resp_body == ""
       assert header(conn, "content-length") == "0"
+    end
+  end
+
+  defp checksum(data), do: "sha256:" <> Base.encode64(:crypto.hash(:sha256, data))
+
+  defp request_with(path, headers, method \\ :get, opts \\ @opts) do
+    conn =
+      Enum.reduce(headers, conn(method, path), fn {name, value}, conn ->
+        Plug.Conn.put_req_header(conn, name, value)
+      end)
+
+    Blobs.call(conn, Blobs.init(opts))
+  end
+
+  describe "the entity tag" do
+    test "is the row's checksum in quotes" do
+      blob = stored!("0123456789", %{checksum: checksum("0123456789")})
+      conn = request(path(blob))
+
+      assert header(conn, "etag") == ~s("#{checksum("0123456789")}")
+      assert header(request(path(blob), @opts, :head), "etag") == header(conn, "etag")
+    end
+
+    test "is left out for a row without a checksum" do
+      assert header(request(path(stored!("data"))), "etag") == nil
+    end
+
+    test "is left out for a checksum that cannot be an entity tag" do
+      blob =
+        stored!("data")
+        |> Ash.Changeset.for_update(:update_blob, %{})
+        |> Ash.Changeset.force_change_attribute(:checksum, ~s(sha256:a "b"))
+        |> Ash.update!(authorize?: false)
+
+      conn = request(path(blob))
+
+      assert conn.status == 200
+      assert header(conn, "etag") == nil
+    end
+  end
+
+  describe "`If-None-Match`" do
+    setup do
+      blob = chunked!(["0123456789"], 10, %{checksum: checksum("0123456789")})
+      %{blob: blob, etag: ~s("#{checksum("0123456789")}")}
+    end
+
+    test "that matches gets 304, without asking the service", %{blob: blob, etag: etag} do
+      for value <- [etag, "W/" <> etag, ~s("other", #{etag}), "*"], method <- [:get, :head] do
+        conn = request_with(path(blob), [{"if-none-match", value}], method)
+
+        assert conn.status == 304
+        assert conn.resp_body == ""
+        assert header(conn, "etag") == etag
+        assert header(conn, "cache-control") == "private, no-cache"
+        assert header(conn, "content-disposition") == nil
+        assert header(conn, "content-length") == nil
+      end
+
+      refute_received {:stream, _}
+    end
+
+    test "that does not match gets the file", %{blob: blob} do
+      conn = request_with(path(blob), [{"if-none-match", ~s("other")}])
+
+      assert conn.status == 200
+      assert conn.resp_body == "0123456789"
+    end
+
+    test "is weighed before `Range`", %{etag: etag} do
+      blob = stored!("0123456789", %{checksum: checksum("0123456789")})
+      conn = request_with(path(blob), [{"if-none-match", etag}, {"range", "bytes=20-"}])
+
+      assert conn.status == 304
+    end
+
+    test "never matches a row without a checksum but for `*`" do
+      blob = stored!("data")
+
+      assert request_with(path(blob), [{"if-none-match", ~s("")}]).status == 200
+      assert request_with(path(blob), [{"if-none-match", "*"}]).status == 304
+    end
+  end
+
+  describe "a range" do
+    setup do
+      %{blob: stored!("0123456789", %{checksum: checksum("0123456789")})}
+    end
+
+    test "is announced for a service that grants :range", %{blob: blob} do
+      assert header(request(path(blob)), "accept-ranges") == "bytes"
+      assert header(request(path(chunked!(["ab"], 2))), "accept-ranges") == nil
+    end
+
+    test "is neither announced nor weighed for a row without a byte_size" do
+      blob = stored!("0123456789", %{byte_size: nil})
+      conn = request_with(path(blob), [{"range", "bytes=2-5"}])
+
+      assert conn.status == 200
+      assert conn.resp_body == "0123456789"
+      assert header(conn, "accept-ranges") == nil
+      assert header(conn, "content-range") == nil
+    end
+
+    test "in each of its three forms gets 206 with that part", %{blob: blob} do
+      for {range, body, content_range} <- [
+            {"bytes=2-5", "2345", "bytes 2-5/10"},
+            {"bytes=7-", "789", "bytes 7-9/10"},
+            {"bytes=-3", "789", "bytes 7-9/10"},
+            {"bytes=8-100", "89", "bytes 8-9/10"},
+            {"bytes=-100", "0123456789", "bytes 0-9/10"},
+            {"Bytes = 0-0", "0", "bytes 0-0/10"}
+          ] do
+        conn = request_with(path(blob), [{"range", range}])
+
+        assert conn.status == 206, range
+        assert conn.resp_body == body
+        assert header(conn, "content-range") == content_range
+        assert header(conn, "content-length") == Integer.to_string(byte_size(body))
+        assert header(conn, "content-type") == "application/pdf; charset=utf-8"
+        assert header(conn, "accept-ranges") == "bytes"
+      end
+    end
+
+    test "is not weighed for a HEAD, which gets the whole length", %{blob: blob} do
+      etag = ~s("#{checksum("0123456789")}")
+
+      for headers <- [
+            [{"range", "bytes=2-5"}],
+            [{"range", "bytes=20-"}],
+            [{"range", "bytes=2-5"}, {"if-range", etag}]
+          ] do
+        conn = request_with(path(blob), headers, :head)
+
+        assert conn.status == 200
+        assert conn.resp_body == ""
+        assert header(conn, "content-length") == "10"
+        assert header(conn, "content-range") == nil
+        assert header(conn, "etag") == etag
+        assert header(conn, "accept-ranges") == "bytes"
+      end
+
+      assert request_with(path(blob), [{"if-none-match", etag}], :head).status == 304
+    end
+
+    test "that cannot be satisfied gets 416", %{blob: blob} do
+      for range <- ["bytes=10-", "bytes=10-20", "bytes=-0"] do
+        conn = request_with(path(blob), [{"range", range}])
+
+        assert conn.status == 416, range
+        assert header(conn, "content-range") == "bytes */10"
+        assert header(conn, "content-disposition") == nil
+      end
+    end
+
+    test "of an empty file gets the whole file with 200" do
+      empty = stored!("")
+
+      for range <- ["bytes=-1", "bytes=0-", "bytes=0-0", "bytes=5-"] do
+        conn = request_with(path(empty), [{"range", range}])
+
+        assert conn.status == 200, range
+        assert conn.resp_body == ""
+        assert header(conn, "content-length") == "0"
+        assert header(conn, "content-range") == nil
+      end
+    end
+
+    test "several, or of another form, get the whole file with 200", %{blob: blob} do
+      for range <- ["bytes=0-1,4-5", "bytes=5-2", "items=0-1", "bytes=a-b", "bytes=-", "bytes"] do
+        conn = request_with(path(blob), [{"range", range}])
+
+        assert conn.status == 200, range
+        assert conn.resp_body == "0123456789"
+        assert header(conn, "content-range") == nil
+      end
+
+      # two fields
+      conn = conn(:get, path(blob))
+
+      conn = %{
+        conn
+        | req_headers: [{"range", "bytes=0-1"}, {"range", "bytes=4-5"} | conn.req_headers]
+      }
+
+      assert Blobs.call(conn, Blobs.init(@opts)).status == 200
+    end
+
+    test "of a file that is empty where the row has a size gets 502, logged" do
+      blob = stored!("", %{service_name: "empty_range", byte_size: 10})
+
+      log =
+        capture_log(fn ->
+          conn = request_with(path(blob), [{"range", "bytes=0-3"}])
+          assert conn.status == 502
+          assert header(conn, "content-range") == nil
+        end)
+
+      assert log =~ "could not serve the blob #{inspect(blob.id)}"
+      assert log =~ "its file is empty, and its byte_size is 10"
+    end
+
+    test "from a service without :range gets the whole file with 200" do
+      blob = chunked!(["0123456789"], 10)
+      conn = request_with(path(blob), [{"range", "bytes=2-5"}])
+
+      assert conn.status == 200
+      assert conn.resp_body == "0123456789"
+      assert header(conn, "accept-ranges") == nil
+    end
+
+    test "with an `If-Range` that matches the entity tag gets the part, else the whole file",
+         %{blob: blob} do
+      etag = ~s("#{checksum("0123456789")}")
+
+      assert request_with(path(blob), [{"range", "bytes=2-5"}, {"if-range", etag}]).status == 206
+
+      for if_range <- [~s("other"), "W/" <> etag, "Tue, 15 Dec 2026 02:00:00 GMT"] do
+        conn = request_with(path(blob), [{"range", "bytes=2-5"}, {"if-range", if_range}])
+        assert conn.status == 200, if_range
+        assert conn.resp_body == "0123456789"
+      end
+
+      without = stored!("0123456789")
+
+      assert request_with(path(without), [{"range", "bytes=2-5"}, {"if-range", ~s("")}]).status ==
+               200
     end
   end
 

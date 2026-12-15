@@ -132,6 +132,8 @@ not ask who is fetching. A request:
 | a token that does not verify, has expired, was issued for longer than `:max_lifetime_seconds`, or names another blob resource | `403` |
 | a blob that is missing in the token's tenant, or not `:stored` | `404` |
 | a blob whose service cannot be resolved | `502`, logged |
+| an `If-None-Match` that matches the `ETag`, or is `*` | `304` |
+| a `Range` on a `GET` that cannot be satisfied, such as one that starts past the end | `416` with `Content-Range: bytes */<size>` |
 | a service that has no file for the blob | `404`, logged |
 | any other error of the service before the first chunk | `502`, logged |
 | a file that is empty where the row has a size | `502`, logged |
@@ -141,14 +143,26 @@ whatever the blob resource's primary read is.
 
 The headers come from the blob's row, not from the URL: the content
 type, `Content-Disposition` with the filename, `Content-Length` from its
-`byte_size`, `X-Content-Type-Options: nosniff` and
-`Cache-Control: private, no-cache`. A browser may keep the file, and a
+`byte_size`, `ETag` from its checksum when it has one,
+`X-Content-Type-Options: nosniff` and
+`Cache-Control: private, no-cache`. A browser may keep the file and asks
+again with the `ETag`, which gets `304` while the blob is the same; a
 shared cache does not keep what a signed URL returned. They also carry
 `Referrer-Policy: no-referrer`: the token is in the path, and a document
 shown in the page would otherwise hand its URL to whatever it links to.
 The mount's `:inline` list decides what renders in the page; a URL can
 ask for a download, never for inline. A `HEAD` is answered from the row,
 without asking the service.
+
+When the service grants `:range` and the row has a `byte_size`, the
+response says `Accept-Ranges: bytes`, and one range on a `GET`,
+`bytes=first-last`, `bytes=first-` or `bytes=-length`, is answered with
+`206` and `Content-Range`. Several ranges, a service without `:range`,
+and any range of an empty file get the whole file with `200`. An
+`If-Range` is honoured against the `ETag`; a date never matches, since
+the plug sends no `Last-Modified`. A `HEAD` weighs neither `Range` nor
+`If-Range`: it gets `200` with the whole length. `If-Match` and
+`If-Unmodified-Since` are not weighed.
 
 The body is sent as the service reads it. A failure of the service after
 the first chunk, and a file that ends before the row's `byte_size`, leave
