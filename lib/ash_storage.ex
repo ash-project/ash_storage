@@ -132,6 +132,13 @@ defmodule AshStorage do
           "The name of the storage service for the attachments of this resource, one the blob resource declares in its `services` section. An attachment's `service` overrides it.",
         required: false
       ],
+      serve_through: [
+        type: {:one_of, [:service, :app]},
+        default: :service,
+        doc:
+          "Where the URLs of the attachments of this resource point: `:service` (default), at the URL of the blob's service, or `:app`, at `AshStorage.Plug.Blobs` under the blob resource's `base_url`. With `:service`, a blob whose service makes no URLs gets the application's URL when the blob resource has a `base_url`. An attachment's `serve_through` overrides it. See the serving guide.",
+        required: false
+      ],
       blob_resource: [
         type: :module,
         required: true,

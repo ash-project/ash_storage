@@ -9,6 +9,7 @@ defmodule AshStorage.AttachmentDefinition do
     :sort,
     :max_size,
     :content_types,
+    :serve_through,
     :__spark_metadata__,
     analyzers: [],
     variants: []
@@ -26,6 +27,12 @@ defmodule AshStorage.AttachmentDefinition do
       type: :atom,
       doc:
         "The name of the storage service for this attachment, one the blob resource declares in its `services` section. Overrides the resource's `service`.",
+      required: false
+    ],
+    serve_through: [
+      type: {:one_of, [:service, :app]},
+      doc:
+        "Where the attachment's URLs point: `:service`, at the URL of the blob's service, or `:app`, at `AshStorage.Plug.Blobs` under the blob resource's `base_url`. Overrides the resource's `serve_through`, whose documentation says what `:service` gives for a service that makes no URLs. See the serving guide.",
       required: false
     ],
     dependent: [

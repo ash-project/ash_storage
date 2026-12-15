@@ -64,10 +64,12 @@ defmodule AshStorage.Service do
     raise `ArgumentError` on each request: such a mount cannot work. A
     service that needs a blob's state to read its files does not grant it.
   - `:url` - `c:url/3` may be called: the URL calculations and
-    `AshStorage.Plug.Redirect` hand out the service's URLs. Without it a
-    URL calculation fails with
-    `%AshStorage.Error.Unsupported{capability: :url}`, and the plug raises
-    `ArgumentError`.
+    `AshStorage.Plug.Redirect` hand out the service's URLs. Without it an
+    attachment's URL calculations return URLs served through the
+    application when the blob resource has a `base_url`, and fail with
+    `%AshStorage.Error.Unsupported{capability: :url}` when it has none; a
+    variant's URL calculations fail with it either way, and the plug
+    raises `ArgumentError`.
   - `:url_disposition` - the response to the service's URL carries the
     disposition, filename and content type of the
     `AshStorage.Service.UrlOptions` it was made with. Without it

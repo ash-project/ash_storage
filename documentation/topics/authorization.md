@@ -276,6 +276,15 @@ with the reader's authorization.
 - A variant generated on demand for its URL is created as one of the library's
   calls, so the reader needs no policy for it.
 
+A URL served through the application (`serve_through :app`, see
+[Serving files](serving.md#two-ways-to-serve)) is authorized when it is
+made, not when it is fetched: the calculation reads the attachment row and
+the blob with the reader's policies, as above, and the URL it returns can
+be fetched by whoever holds it until it expires. `AshStorage.Plug.Blobs`
+does not ask who is fetching, and reads the blob as one of the library's
+calls, without an actor and without authorization. Keep the blob
+resource's `app_url_lifetime` as short as the links need.
+
 ## Background jobs
 
 The analyzer, variant and purge jobs carry the actor and tenant of the call

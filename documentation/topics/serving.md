@@ -1,7 +1,83 @@
 # Serving files
 
-AshStorage ships plugs that serve stored files over HTTP. This guide covers the 
-response headers they send and how to choose what may render in the browser.
+This guide covers where the URLs of attachments point, the plugs that
+serve stored files over HTTP, the response headers they send, and how to
+choose what may render in the browser.
+
+## Two ways to serve
+
+The URL calculations, `<name>_url`, `<name>_urls` and the attachment
+resource's `url`, point either at the service or at the application:
+
+- **Through the service**, `serve_through :service`, the default: the URL
+  the blob's service makes, such as a presigned S3 or Azure URL or a URL of
+  `AshStorage.Plug.DiskServe` for Disk with `:base_url`. The browser
+  fetches the file from there.
+- **Through the application**, `serve_through :app`: a signed URL under
+  the blob resource's `base_url`, which `AshStorage.Plug.Blobs` answers by
+  reading the blob's row and streaming the file from its service. See
+  [Serving blobs through the application](#serving-blobs-through-the-application).
+
+Declare `serve_through` in the `storage` section for every attachment of a resource,
+and on an attachment to override the section:
+
+```elixir
+storage do
+  serve_through :app
+
+  has_one_attached :avatar
+  has_one_attached :export, serve_through: :service
+end
+```
+
+| Declared | The blob's service grants `:url` | The calculations return |
+|---|---|---|
+| `:app` | either | the application URL |
+| `:service`, or nothing | yes | the service's URL |
+| `:service`, or nothing | no | the application URL when the blob resource has a `base_url`; else the calculation fails with `AshStorage.Error.Unsupported` |
+
+So a service that makes no URLs, such as Disk without `:base_url` or a
+custom service that does not grant `:url`, is served through the
+application once the blob resource has a `base_url` and the plug is
+mounted, with no `serve_through`. An application URL needs the blob
+resource's `base_url` and `signing_secret`; without either, the
+calculation fails with `AshStorage.Error.Invalid`, for every record it is
+loaded on. An application URL from a calculation carries no
+disposition, so the mount's `:inline` list decides, and it is valid for
+the blob resource's `app_url_lifetime`. For a download link or another
+lifetime, call `AshStorage.Operations.blob_url/2` with
+`serve_through: :app`: it takes a blob, does not read the attachment's
+`serve_through`, and without the option returns the service's URL where
+the service makes one.
+
+How to choose. Through the service, a download does not pass through
+the application. Through the application, the browser sees only the
+application's host, a service without URLs can serve, and the response
+headers come from the blob's row and the mount, not from the service;
+each download passes through the application and, on S3 and Azure,
+holds a connection of the service's read pool while it lasts (see
+[Serving blobs through the application](#serving-blobs-through-the-application)).
+Either way, a URL is not checked against who fetches it (see
+[Reads](authorization.md#reads)).
+
+Variant URLs, `<name>_<variant>_url` and `<name>_<variant>_urls`, point at
+the service whatever `serve_through` says, and a variant that is not
+generated yet is generated when its URL is read. On a service that makes
+no URLs, a variant's URL calculation fails with
+`AshStorage.Error.Unsupported`, with or without a `base_url`.
+
+Rows of files uploaded directly before 1.0 can hold a `byte_size` that the
+client declared and nothing checked. One such row recorded `0`, from an
+upload that declared no size: `Plug.Blobs` serves it as an empty file,
+`200` with `Content-Length: 0`. The plug sends the row's size as
+`Content-Length`, so any such file is cut at that size when it is
+longer, its response fails part-way when it is shorter, and an empty one
+gets `502`; the plug logs each with the blob's id. Check such rows
+before serving them through the application. Correcting such a row
+does not change its `ETag`, which is the row's checksum when it has one
+and does not depend on the size: a client that kept a copy and asks
+again with that `ETag` in `If-None-Match` gets `304`. A row without a
+checksum has no `ETag`.
 
 ## The plugs
 
@@ -9,7 +85,7 @@ response headers they send and how to choose what may render in the browser.
 - `AshStorage.Plug.Proxy` reads a file from any service and sends it through your application as it reads it, without `Content-Length`. See [How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file).
 - `AshStorage.Plug.Redirect` redirects to the service's own URL for the file.
 - `AshStorage.Plug.Blobs` serves a blob, found by its row, at a signed URL
-  from `AshStorage.Operations.blob_url/2`. See
+  from the URL calculations or `AshStorage.Operations.blob_url/2`. See
   [Serving blobs through the application](#serving-blobs-through-the-application).
 
 `Plug.Proxy` and `Plug.Redirect` are mounted on a `{module, options}`

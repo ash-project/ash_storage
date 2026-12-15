@@ -29,12 +29,13 @@ defmodule AshStorage.Calculations.Url do
 
     BlobUrl.values(fn ->
       Enum.map(records, fn attachment ->
-        # a blob the reader may not read gives `nil`
+        # a blob the reader may not read, or a row that no attachment
+        # declares, gives `nil`
         with %{blob: %{}} <- attachment,
              {:ok, resource} <- resolve_parent_resource(attachment, parent_resources, hosts),
              {:ok, attachment_def} <- attachment_def(resource, attachment.name),
              {:ok, target} <- AshStorage.Pipeline.resolve(resource, attachment_def.name) do
-          BlobUrl.url!(attachment.blob, scope, target)
+          BlobUrl.attachment_url!(attachment.blob, scope, target)
         else
           _ -> nil
         end

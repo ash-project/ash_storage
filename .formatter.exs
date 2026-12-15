@@ -25,6 +25,7 @@ spark_locals_without_parens = [
   max_size: 1,
   module: 1,
   path: 1,
+  serve_through: 1,
   service: 1,
   service: 2,
   service: 3,

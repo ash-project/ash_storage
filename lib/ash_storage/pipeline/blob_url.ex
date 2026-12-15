@@ -41,6 +41,32 @@ defmodule AshStorage.Pipeline.BlobUrl do
     end
   end
 
+  @doc """
+  The URL of `blob` for an attachment's URL calculations, as the
+  attachment's `serve_through` says: `:app` gives the application URL;
+  `:service` gives the service's URL when the service grants `:url`, else
+  the application URL when the blob resource has a `base_url`, else the
+  error of the service's `url/3`. The URL carries no disposition, and an
+  application URL lives the blob resource's `app_url_lifetime`.
+  """
+  @spec for_attachment(struct(), Scope.t(), AshStorage.Pipeline.Target.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def for_attachment(blob, %Scope{} = scope, %AshStorage.Pipeline.Target{} = target) do
+    case AshStorage.Info.serve_through(target.resource, target.attachment) do
+      :app ->
+        app_url(blob, scope, nil, nil)
+
+      :service ->
+        with {:ok, {module, ctx} = service} <-
+               AshStorage.Pipeline.Service.for_blob(blob, scope, target) do
+          if AshStorage.Pipeline.Service.granted?(module, ctx, :url) or
+               is_nil(BlobInfo.base_url(blob.__struct__)),
+             do: service_url(blob, service, nil),
+             else: app_url(blob, scope, nil, nil)
+        end
+    end
+  end
+
   defp option!(opts, name, allowed) do
     value = Keyword.get(opts, name)
 

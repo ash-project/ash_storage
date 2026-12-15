@@ -12,8 +12,8 @@ defmodule AshStorage.Token do
   - `upload` - the target of a direct upload to `AshStorage.Service.Disk`,
     which `AshStorage.Plug.DiskUpload` receives.
   - `serve_blob` - a URL of a blob served through the application, which
-    `AshStorage.Operations.blob_url/2` makes and `AshStorage.Plug.Blobs`
-    serves.
+    the URL calculations and `AshStorage.Operations.blob_url/2` make and
+    `AshStorage.Plug.Blobs` serves.
 
   ## Format
 
