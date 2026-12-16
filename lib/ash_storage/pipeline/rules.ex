@@ -65,6 +65,18 @@ defmodule AshStorage.Pipeline.Rules do
   end
 
   @doc """
+  A content type that is a media type, `type/subtype`, with or without
+  parameters, as `normalize_type/1` writes it; `:error` for anything else.
+  """
+  @spec media_type(term()) :: {:ok, String.t()} | :error
+  def media_type(content_type) when is_binary(content_type) do
+    normalized = normalize_type(content_type)
+    if Regex.match?(@media_type, normalized), do: {:ok, normalized}, else: :error
+  end
+
+  def media_type(_content_type), do: :error
+
+  @doc """
   A content type as it is compared: trimmed, lower-cased, and without its
   parameters, so that `"Text/Plain; charset=utf-8"` is `"text/plain"`.
   """

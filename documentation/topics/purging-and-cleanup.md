@@ -51,7 +51,8 @@ resource, up to `:limit` (1,000 by default) per call, in the caller's tenant:
 ```
 
 `restored` counts blobs it found marked while an attachment row references
-them; they are put back to `:stored`. Each entry of `errors` is a
+them; they are put back to `:stored`. It also counts variants that an
+attach put back after the call read them. Each entry of `errors` is a
 `{blob_id, reason}` for a blob that stays `:purging`, and is also logged.
 Call it on a schedule when there is no `:purge_blob` trigger: it purges what
 a failed purge left `:purging` and what was marked inside a transaction you
@@ -101,7 +102,7 @@ The result counts both passes:
 | `unattached` | blobs found that qualify |
 | `marked` | blobs this call marked |
 | `purged` | blobs this call removed |
-| `restored` | `:purging` blobs that an attachment row references, put back to `:stored` |
+| `restored` | `:purging` blobs that an attachment row references, put back to `:stored`, and variants that an attach put back after the call read them |
 | `errors` | `{blob_id, reason}` for each blob that could not be marked or purged |
 
 `dry_run?: true` counts `purging` and `unattached` and changes nothing.
@@ -187,6 +188,71 @@ From a shell, `mix ash_storage.sweep` runs one sweep:
 ```console
 $ mix ash_storage.sweep MyApp.Storage.Blob --dry-run
 $ mix ash_storage.sweep MyApp.Storage.Blob --limit 500 --tenant acme
+```
+
+It prints the counts and one line per error, and exits with a non-zero
+status when there was an error.
+
+## Variants of an older definition
+
+A variant row stays when its declaration changes: its options or its
+`version` (which change its digest), its name, or the attachment or host
+that holds its source. The sweep never removes it, since its source is
+still attached, and nothing else does on its own: while a deploy rolls out,
+the old and the new definition are both running, and each one's variants
+are stale to the other.
+
+`AshStorage.Operations.prune_variants/2` removes them once the deploy has
+finished. A variant is stale when its name and digest are not among the
+variants that the attachments holding its source declare now.
+
+```elixir
+{:ok, %{stale: stale, purged: purged, restored: restored, errors: errors}} =
+  AshStorage.Operations.prune_variants(MyApp.Storage.Blob)
+```
+
+- Only a source that an attachment row references is judged. The variants
+  of a source with none go with it when the sweep removes it.
+- A row of an attachment, or of a host, that is no longer declared counts
+  for nothing: its source's variants are all stale.
+- Rows of every status are taken, except one being generated whose
+  `variant_timeout` has not passed, and one that an attachment row
+  references, which is not counted either.
+- Each stale variant is checked again and marked `:purging` under the lock
+  on its source's row, which an attach takes when it links, so a variant
+  that became current before the mark is kept. With a `:purge_blob`
+  trigger its job is enqueued; without one the call purges it, the file
+  before the row. One that could not be purged stays `:purging` and is
+  taken again by the next call, or by `purge_marked/2` and the sweep.
+- An attach that links the source after the mark makes the attachment's
+  variants current again. Under the same lock it puts the rows of its eager
+  and `:oban` variants back from `:purging`, and their purge leaves them:
+  the call counts them in `restored`, and a `:purge_blob` job ends without
+  doing anything. An eager variant that the attach generated before its
+  transaction and whose row the purge has already removed fails the
+  attach, with an error that says so; attaching the file again makes it.
+  An `:oban` variant's missing row is written again by the attach, as
+  always.
+- A host that an attachment resource lists but that cannot be loaded, or
+  that does not use that attachment resource, fails the call with an error
+  that names it, before anything is changed: it would otherwise look like a
+  host that declares nothing, and its variants would all be stale.
+- `:limit` (1,000 by default) bounds the stale variants taken. The call
+  reads the variant rows by key, in pages of `:limit` rows and at least
+  100, until it has found that many or the rows end; for each source it
+  meets, one read for whether a row references it and one per attachment
+  declaration, and one per stale variant for whether a row references it.
+  Variants whose file cannot be deleted stay `:purging` and count towards
+  `:limit` on every call until they are purged. Run it as a task, not in a
+  request.
+- `dry_run?: true` counts the stale variants and changes nothing.
+- One call prunes one tenant, as the sweep does.
+
+From a shell, after the deploy:
+
+```console
+$ mix ash_storage.variants.prune MyApp.Storage.Blob --dry-run
+$ mix ash_storage.variants.prune MyApp.Storage.Blob --limit 500 --tenant acme
 ```
 
 It prints the counts and one line per error, and exits with a non-zero

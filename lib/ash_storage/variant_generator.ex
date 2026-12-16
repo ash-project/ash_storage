@@ -254,6 +254,60 @@ defmodule AshStorage.VariantGenerator do
     end
   end
 
+  ## Rows an attach keeps
+
+  @doc """
+  For an attach that links `source`, under the lock on the source's row,
+  which the caller holds: puts the row of each of `variant_defs` that is
+  marked for purge back to `:stored` (`:pending` for a variant not ready),
+  under the lock on that row, taken after the source's. A prune marks the
+  variants no declaration produces; this attach makes them current again.
+  Returns the names of the variants that have no row.
+  """
+  @spec keep(struct(), [VariantDefinition.t()], Scope.t()) :: {:ok, [atom()]} | {:error, term()}
+  def keep(source, variant_defs, %Scope{} = scope) do
+    Enum.reduce_while(variant_defs, {:ok, []}, fn variant_def, {:ok, missing} ->
+      digest = VariantDefinition.digest(variant_def)
+
+      with {:ok, %{} = row} <- existing(source, variant_def.name, digest, scope),
+           :ok <- unmark(row, scope) do
+        {:cont, {:ok, missing}}
+      else
+        {:ok, nil} -> {:cont, {:ok, missing ++ [variant_def.name]}}
+        :gone -> {:cont, {:ok, missing ++ [variant_def.name]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp unmark(%{state: :purging} = row, scope) do
+    case Lock.blob(row, scope) do
+      {:ok, %{state: :purging} = locked} ->
+        state = if locked.variant_status in [:ready, nil], do: :stored, else: :pending
+
+        case Rows.update_blob(
+               locked,
+               :update_blob,
+               %{state: state},
+               Scope.to_opts(scope, authorize?: false)
+             ) do
+          {:ok, _} -> :ok
+          {:error, _} = error -> error
+        end
+
+      {:ok, _} ->
+        :ok
+
+      {:error, :blob_not_found} ->
+        :gone
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp unmark(_row, _scope), do: :ok
+
   ## Pending rows
 
   @doc """
@@ -631,7 +685,8 @@ defmodule AshStorage.VariantGenerator do
     result =
       with {:ok, source_data} <-
              AshStorage.Operations.download(source_blob, Scope.to_opts(scope)),
-           {:ok, transform_result, variant_data} <- run_transform(module, opts, source_data) do
+           {:ok, transform_result, variant_data} <-
+             run_transform(module, opts, source_blob, source_data) do
         upload(source_blob, claimed, transform_result, variant_data, service_mod, ctx)
       end
 
@@ -664,7 +719,7 @@ defmodule AshStorage.VariantGenerator do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
-  defp run_transform(module, opts, source_data) do
+  defp run_transform(module, opts, source_blob, source_data) do
     source_path =
       Path.join(System.tmp_dir!(), "ash_storage_variant_src_#{AshStorage.generate_key()}")
 
@@ -674,19 +729,88 @@ defmodule AshStorage.VariantGenerator do
     File.write!(source_path, source_data)
 
     try do
-      case module.transform(source_path, dest_path, opts) do
-        {:ok, metadata} ->
-          variant_data = File.read!(dest_path)
-          {:ok, metadata, variant_data}
-
-        {:error, reason} ->
-          {:error, reason}
+      with {:ok, metadata} <- call_transform(module, source_path, dest_path, opts, source_blob),
+           {:ok, metadata} <- checked(module, metadata) do
+        variant_data = File.read!(dest_path)
+        {:ok, metadata, variant_data}
       end
     after
       File.rm(source_path)
       File.rm(dest_path)
     end
   end
+
+  # `transform/4` where the module has it, with what is known of the source
+  defp call_transform(module, source_path, dest_path, opts, source_blob) do
+    Code.ensure_loaded(module)
+
+    cond do
+      function_exported?(module, :transform, 4) ->
+        module.transform(source_path, dest_path, opts, source_info(source_blob))
+
+      function_exported?(module, :transform, 3) ->
+        module.transform(source_path, dest_path, opts)
+
+      true ->
+        {:error,
+         "the variant module #{inspect(module)} defines neither transform/3 nor transform/4"}
+    end
+  end
+
+  defp source_info(source_blob) do
+    Map.take(source_blob, [:filename, :content_type, :byte_size, :metadata, :analysis])
+  end
+
+  # What the transform returned for the variant's content type and filename,
+  # where it returned them; `nil` is not returned. The content type is kept
+  # as it is compared.
+  defp checked(module, metadata) do
+    with {:ok, metadata} <- checked_content_type(module, metadata) do
+      checked_filename(module, metadata)
+    end
+  end
+
+  defp checked_content_type(module, metadata) do
+    case Map.get(metadata, :content_type) do
+      nil ->
+        {:ok, Map.delete(metadata, :content_type)}
+
+      content_type ->
+        case AshStorage.Pipeline.Rules.media_type(content_type) do
+          {:ok, normalized} ->
+            {:ok, Map.put(metadata, :content_type, normalized)}
+
+          :error ->
+            {:error,
+             "the variant module #{inspect(module)} returned the content type " <>
+               "#{inspect(content_type)}, which is not a media type written type/subtype"}
+        end
+    end
+  end
+
+  defp checked_filename(module, metadata) do
+    case Map.get(metadata, :filename) do
+      nil ->
+        {:ok, Map.delete(metadata, :filename)}
+
+      filename ->
+        if filename?(filename) do
+          {:ok, metadata}
+        else
+          {:error,
+           "the variant module #{inspect(module)} returned the filename #{inspect(filename)}; " <>
+             "a variant's filename is a non-empty string without /, \\ or control characters"}
+        end
+    end
+  end
+
+  defp filename?(filename) when is_binary(filename) do
+    filename != "" and String.valid?(filename) and
+      not String.contains?(filename, ["/", "\\"]) and
+      not String.match?(filename, ~r/[\x00-\x1f\x7f]/u)
+  end
+
+  defp filename?(_filename), do: false
 
   defp upload(source_blob, claimed, transform_metadata, variant_data, service_mod, ctx) do
     content_type = Map.get(transform_metadata, :content_type, source_blob.content_type)

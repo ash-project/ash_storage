@@ -215,14 +215,14 @@ defmodule AshStorage.VariantJobPgTest do
     refute_received {:missing_delete, _}
   end
 
-  # The uppercase transform gives "NONAME" no filename, so the variant's
-  # finished row cannot be written
+  # The uppercase transform returns a reference with "NONAME", so the
+  # variant's finished row cannot be written on Postgres
   test "a variant whose finished row cannot be written is retried by the job, and :failed after the last attempt" do
     {_post, blob} = attach!(:report, "noname")
 
     assert %{failure: 2} = drain(Blob, :generate_variant)
     assert %{variant_status: :pending, ash_storage: state} = rows(blob)["upper"]
-    assert state["variant"]["error"] =~ "filename"
+    assert state["variant"]["error"] =~ "Jason.Encoder"
 
     drain(Blob, :generate_variant, with_scheduled: true, with_recursion: true)
     assert %{variant_status: :failed, key: key} = rows(blob)["upper"]

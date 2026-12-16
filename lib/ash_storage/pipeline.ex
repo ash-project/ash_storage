@@ -152,7 +152,7 @@ defmodule AshStorage.Pipeline do
 
   @doc """
   Records the target's `analyze: :oban` analyzers on `blob` as pending, and
-  marks the blob for the analyzer job. Called after `link/4`, in the
+  marks the blob for the analyzer job. Called after `link/5`, in the
   transaction that writes the attachment row, so that the mark and the row
   commit together: a job that ran between them would find no declaration
   for the analyzer.
@@ -428,8 +428,15 @@ defmodule AshStorage.Pipeline do
   `kept?` says so. For a `has_one` the other rows are removed through
   `unlink/4`, and the blobs that marks for purge are returned as `marked`. When the action has
   just created `record`, its analyzers learn the record's key here.
+
+  Before any row is removed or written, under the lock on the blob's row,
+  it keeps the attachment's variants of the blob through `keep_variants/4`,
+  with `generated`, the eager variants the attach generated before its
+  transaction; an attach that generated none passes `[]`. A refusal there
+  leaves every row as it was, also where the data layer has no
+  transactions.
   """
-  @spec link(struct(), struct(), Target.t(), Scope.t()) ::
+  @spec link(struct(), struct(), Target.t(), Scope.t(), [atom()]) ::
           {:ok,
            %{
              attachment: struct(),
@@ -438,12 +445,13 @@ defmodule AshStorage.Pipeline do
              kept?: boolean()
            }}
           | {:error, term()}
-  def link(record, blob, %Target{} = target, %Scope{} = scope) do
+  def link(record, blob, %Target{} = target, %Scope{} = scope, generated) do
     # A row written through an attachment resource that its blob resource
     # cannot find would not keep its blob
     AshStorage.Registry.ensure!(target.attachment_resource, target.blob_resource)
 
     with :ok <- lock_stored(blob, scope),
+         :ok <- keep_variants(blob, target, scope, generated),
          {:ok, existing} <- attachments(record, target, scope, link_filters(target, blob)),
          blob_id = BlobKey.value(blob),
          {linked, others} = Enum.split_with(existing, &(&1.blob_id == blob_id)),
@@ -489,19 +497,20 @@ defmodule AshStorage.Pipeline do
   the blob's content type is skipped, and so is one that another call is
   generating or has taken over from this one. A variant that failed before
   is tried again. Runs before the action's transaction, so the claims and
-  the generation hold no lock of the action's.
+  the generation hold no lock of the action's. Returns the names of the
+  variants it got, for `link/5` to find again.
   """
-  @spec generate_eager(struct(), Target.t(), Scope.t()) :: :ok | {:error, term()}
+  @spec generate_eager(struct(), Target.t(), Scope.t()) :: {:ok, [atom()]} | {:error, term()}
   def generate_eager(blob, %Target{} = target, %Scope{} = scope) do
     target
     |> variants(:eager)
-    |> Enum.reduce_while(:ok, fn variant, :ok ->
+    |> Enum.reduce_while({:ok, []}, fn variant, {:ok, generated} ->
       case AshStorage.VariantGenerator.generate(blob, variant, target, scope, :attach) do
         {:ok, _variant_blob} ->
-          {:cont, :ok}
+          {:cont, {:ok, generated ++ [variant.name]}}
 
         {:error, reason} when reason in [:not_accepted, :not_claimable, :claim_lost] ->
-          {:cont, :ok}
+          {:cont, {:ok, generated}}
 
         {:error, _} = error ->
           {:halt, error}
@@ -510,10 +519,38 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
+  Keeps the rows of the attachment's eager and background variants of a
+  blob that `link/5` is about to link, in its transaction and under the
+  lock on the blob's row that it holds: a row that a prune marked for purge in
+  the meantime is put back. An eager variant in `generated`, which
+  `generate_eager/3` got before the transaction, whose row is gone fails
+  the attach: it is made by attaching the file again. A background
+  variant's missing row is left to `start_background/3`, which writes it,
+  once the blob is linked.
+  """
+  @spec keep_variants(struct(), Target.t(), Scope.t(), [atom()]) :: :ok | {:error, term()}
+  def keep_variants(blob, %Target{} = target, %Scope{} = scope, generated) do
+    variant_defs = variants(target, :eager) ++ variants(target, :oban)
+
+    with {:ok, missing} <- AshStorage.VariantGenerator.keep(blob, variant_defs, scope) do
+      case Enum.filter(missing, &(&1 in generated)) do
+        [] ->
+          :ok
+
+        [name | _] ->
+          {:error,
+           "AshStorage removed the variant #{inspect(name)} of the blob " <>
+             "#{inspect(BlobKey.value(blob))} while the blob was being attached through " <>
+             "#{inspect(target.attachment.name)}; attaching the blob again makes it"}
+      end
+    end
+  end
+
+  @doc """
   Starts what the attachment's background work needs once the blob is
   linked: a `:pending` row for each `generate: :oban` variant that has none
   (a `:failed` one is put back to `:pending`), and a job for each of those
-  rows and for the `analyze: :oban` analyzers. Called after `link/4`, in the
+  rows and for the `analyze: :oban` analyzers. Called after `link/5`, in the
   transaction that writes the attachment row and holds the lock on the
   blob's row, so that the rows, the jobs and the attachment row commit
   together; both read the blob as it is under that lock, not the copy the
