@@ -17,8 +17,6 @@ the library's calls:
 
 - its calls to blob and attachment rows: storing, analyzing, linking,
   replacing and purging a file, generating variants, and the background jobs;
-- on a read that generates a variant on demand for its URL, the create of that
-  variant's blob;
 - the blob that `AshStorage.Operations.prepare_direct_upload/3` creates.
 
 The policy check `AshStorage.Checks.AshStorageInteraction` matches that private
@@ -273,8 +271,10 @@ with the reader's authorization.
   `actor_attribute_equals/2`, fails the whole read with `Ash.Error.Forbidden`
   instead of hiding the row. Prefer `accessing_from` and filter policies for
   reads.
-- A variant generated on demand for its URL is created as one of the library's
-  calls, so the reader needs no policy for it.
+- Loading a variant's URL creates nothing. Where the URL goes through the
+  application, it is made without reading the variant's row; at the service,
+  the variant's row is read with the reader's policies, through the source
+  blob's `variants`.
 
 A URL served through the application (`serve_through :app`, see
 [Serving files](serving.md#two-ways-to-serve)) is authorized when it is
@@ -331,10 +331,11 @@ makes, including the jobs it enqueues.
   for a caller a field policy refuses, they come back as `Ash.ForbiddenField`,
   with or without a `field_policy_bypass` for
   `AshStorage.Checks.AshStorageInteraction`. The attach still succeeds and the
-  plain URL still works, but silently: eager analyzers stay `"pending"`, and
-  on-demand variant URLs are `nil`. With `private_fields :hide` or `:include`
-  on these resources, attaching, the URL calculations and purging raise.
+  plain URL from the service still works, but silently: eager analyzers stay
+  `"pending"`, eager variants are not generated, and a variant's URL through
+  the application is `nil` for a reader who may not read `content_type`. With `private_fields :hide` or
+  `:include` on these resources, attaching, the URL calculations and purging
+  raise.
 - Who may download a file. That is decided by whoever holds its URL and by the
-  serving plug, not by policies; see [Serving files](serving.md). Serving that
-  looks up the blob, and could check policies on it, is proposed in
-  [ash_storage#116](https://github.com/ash-project/ash_storage/issues/116).
+  serving plug, not by policies; see [Serving files](serving.md).
+  `AshStorage.Plug.Blobs` looks the blob up, and checks no policy on it.

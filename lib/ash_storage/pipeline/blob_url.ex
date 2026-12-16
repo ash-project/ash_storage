@@ -52,17 +52,33 @@ defmodule AshStorage.Pipeline.BlobUrl do
   @spec for_attachment(struct(), Scope.t(), AshStorage.Pipeline.Target.t()) ::
           {:ok, String.t()} | {:error, term()}
   def for_attachment(blob, %Scope{} = scope, %AshStorage.Pipeline.Target{} = target) do
+    case destination(blob, scope, target) do
+      {:ok, :app} -> app_url(blob, scope, nil, nil)
+      {:ok, {:service, service}} -> service_url(blob, service, nil)
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Where the URLs of an attachment's `blob` point, by the rule of
+  `for_attachment/3`: `{:ok, :app}`, without resolving the service under
+  `serve_through :app`, or `{:ok, {:service, {module, ctx}}}`, also for a
+  service that does not grant `:url` where no `base_url` stands in.
+  """
+  @spec destination(struct(), Scope.t(), AshStorage.Pipeline.Target.t()) ::
+          {:ok, :app | {:service, {module(), AshStorage.Service.Context.t()}}} | {:error, term()}
+  def destination(blob, %Scope{} = scope, %AshStorage.Pipeline.Target{} = target) do
     case AshStorage.Info.serve_through(target.resource, target.attachment) do
       :app ->
-        app_url(blob, scope, nil, nil)
+        {:ok, :app}
 
       :service ->
         with {:ok, {module, ctx} = service} <-
                AshStorage.Pipeline.Service.for_blob(blob, scope, target) do
           if AshStorage.Pipeline.Service.granted?(module, ctx, :url) or
                is_nil(BlobInfo.base_url(blob.__struct__)),
-             do: service_url(blob, service, nil),
-             else: app_url(blob, scope, nil, nil)
+             do: {:ok, {:service, service}},
+             else: {:ok, :app}
         end
     end
   end
@@ -108,21 +124,44 @@ defmodule AshStorage.Pipeline.BlobUrl do
   defp disposition_granted(module, ctx, _disposition),
     do: AshStorage.Pipeline.Service.check_grant(module, ctx, :url_disposition, :url)
 
-  defp app_url(%blob_resource{} = blob, scope, disposition, expires_in) do
+  @doc """
+  The URL of the variant route for `variant_def` of `source`, an attachment's
+  blob of `target`: `<base_url>/<token>/<variant>`, where the token names
+  the source blob, its tenant, the host, the attachment and the variant,
+  and lives the blob resource's `app_url_lifetime`. Reads nothing.
+  """
+  @spec variant_url(struct(), Scope.t(), AshStorage.Pipeline.Target.t(), struct()) ::
+          {:ok, String.t()} | {:error, term()}
+  def variant_url(source, %Scope{} = scope, target, variant_def) do
+    variant = %{
+      "r" => inspect(target.resource),
+      "a" => to_string(target.attachment.name),
+      "v" => to_string(variant_def.name)
+    }
+
+    sign(source, scope, variant, nil, to_string(variant_def.name))
+  end
+
+  defp app_url(blob, scope, disposition, expires_in) do
+    claims = %{"d" => disposition && Atom.to_string(disposition)}
+    sign(blob, scope, claims, expires_in, blob.filename)
+  end
+
+  defp sign(%blob_resource{} = blob, scope, claims, expires_in, filename) do
     with {:ok, base_url} <- base_url(blob),
          {:ok, secret} <- secret(blob) do
       tenant = scope.tenant || Services.blob_tenant(blob_resource, blob)
 
-      claims = %{
-        "b" => to_string(BlobKey.value(blob)),
-        "m" => inspect(blob_resource),
-        "n" => tenant_claim(tenant, blob_resource),
-        "d" => disposition && Atom.to_string(disposition)
-      }
+      claims =
+        Map.merge(claims, %{
+          "b" => to_string(BlobKey.value(blob)),
+          "m" => inspect(blob_resource),
+          "n" => tenant_claim(tenant, blob_resource)
+        })
 
       expires_in = expires_in || BlobInfo.seconds(BlobInfo.app_url_lifetime(blob_resource))
       token = Token.sign(claims, secret, purpose: :serve_blob, expires_in: expires_in)
-      {:ok, base_url <> "/" <> token <> "/" <> name(blob.filename)}
+      {:ok, base_url <> "/" <> token <> "/" <> name(filename)}
     end
   end
 

@@ -52,12 +52,12 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
         attachment_resource(AshStorage.PolymorphicRecordTypeTest.Storage.Attachment)
 
         has_one_attached :image do
-          variant(:uppercase, AshStorage.Test.UppercaseVariant)
+          variant(:uppercase, AshStorage.Test.UppercaseVariant, generate: :eager)
         end
 
         has_many_attached :files do
           sort blob_id: :asc
-          variant(:uppercase, AshStorage.Test.UppercaseVariant)
+          variant(:uppercase, AshStorage.Test.UppercaseVariant, generate: :eager)
         end
       end
 
@@ -197,12 +197,12 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
 
       {:ok, _} = Operations.attach(profile, :files, "profile's", text(filename: "f.txt"))
 
+      # the file's variant exists, and the other host does not reach it
+      assert [_] = Ash.load!(blob, :variants).variants
+
       article = Ash.load!(article, [:image_uppercase_url, :files_uppercase_urls])
       assert article.image_uppercase_url == nil
       assert article.files_uppercase_urls == []
-
-      # reading through the other host generated no variant of the file
-      assert Ash.load!(blob, :variants).variants == []
 
       profile = Ash.load!(profile, [:image_uppercase_url, :files_uppercase_urls])
       assert is_binary(profile.image_uppercase_url)

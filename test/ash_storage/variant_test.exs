@@ -18,6 +18,27 @@ defmodule AshStorage.VariantTest do
     end
   end
 
+  # Tells the process in `:hold_for` that it runs, and waits for `:go`
+  defmodule HeldVariant do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def transform(source_path, dest_path, _opts) do
+      send(Process.get(:hold_for), {:transforming, self()})
+
+      receive do
+        :go -> :ok
+      end
+
+      File.cp!(source_path, dest_path)
+      {:ok, %{}}
+    end
+  end
+
   defp create_post_with_document(content \\ "hello world") do
     post =
       AshStorage.Test.VariantPost
@@ -48,7 +69,8 @@ defmodule AshStorage.VariantTest do
                post.document.blob,
                variant_def,
                target,
-               %AshStorage.Pipeline.Scope{}
+               %AshStorage.Pipeline.Scope{},
+               :request
              )
 
     assert variant.analysis == %{"transform" => %{"pages" => 3, "info" => %{"dpi" => 72}}}
@@ -66,8 +88,8 @@ defmodule AshStorage.VariantTest do
       blob = post.document.blob
       variants = blob.variants
 
-      # eager_uppercase and custom should be generated, uppercase is on_demand
-      assert length(variants) == 2
+      # uppercase, eager_uppercase and custom
+      assert length(variants) == 3
 
       eager = Enum.find(variants, &(&1.variant_name == "eager_uppercase"))
       assert eager != nil
@@ -119,28 +141,7 @@ defmodule AshStorage.VariantTest do
     end
   end
 
-  describe "on-demand variant generation" do
-    test "generates variant via URL calculation on first load" do
-      post = create_post_with_document()
-
-      # The :uppercase variant is on_demand, so no variant blob yet
-      blob = post.document.blob
-      on_demand = Enum.find(blob.variants, &(&1.variant_name == "uppercase"))
-      assert on_demand == nil
-
-      # Loading the URL calculation triggers generation
-      post = Ash.load!(post, :document_uppercase_url)
-      assert post.document_uppercase_url =~ "http://test.local/storage/"
-
-      # Now the variant blob should exist
-      post = Ash.load!(post, document: [blob: :variants])
-      on_demand = Enum.find(post.document.blob.variants, &(&1.variant_name == "uppercase"))
-      assert on_demand != nil
-
-      {:ok, data} = AshStorage.Service.Test.download(on_demand.key, [])
-      assert data == "HELLO WORLD"
-    end
-
+  describe "variant URLs" do
     test "returns nil when attachment is nil" do
       post =
         AshStorage.Test.VariantPost
@@ -151,14 +152,13 @@ defmodule AshStorage.VariantTest do
       assert post.document_uppercase_url == nil
     end
 
-    test "reuses existing variant blob on subsequent loads" do
+    test "give the same URL on each load" do
       post = create_post_with_document()
 
-      # First load generates
       post = Ash.load!(post, :document_uppercase_url)
       url1 = post.document_uppercase_url
+      assert url1 =~ "http://test.local/storage/"
 
-      # Second load should reuse (same URL)
       post = Ash.load!(post, :document_uppercase_url)
       assert post.document_uppercase_url == url1
     end
@@ -197,7 +197,8 @@ defmodule AshStorage.VariantTest do
                  blob,
                  variant_def,
                  target,
-                 %AshStorage.Pipeline.Scope{}
+                 %AshStorage.Pipeline.Scope{},
+                 :request
                )
 
       assert Enum.sort(AshStorage.Service.Test.list_keys()) == keys
@@ -381,5 +382,48 @@ defmodule AshStorage.VariantTest do
         assert error.message =~ shown
       end
     end
+  end
+
+  # The rows of a private ETS table are the process's, and the watcher's
+  # process sees none of them
+  test "a claimant that dies on a private ETS table leaves its watcher nothing to do, and nothing is logged" do
+    test = self()
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        pid =
+          spawn(fn ->
+            Process.put(:hold_for, test)
+            post = create_post_with_document()
+            {:ok, target} = AshStorage.Pipeline.resolve(AshStorage.Test.VariantPost, :document)
+            variant_def = %AshStorage.VariantDefinition{name: :held, module: HeldVariant}
+            send(test, {:ready, self()})
+            receive do: (:start -> :ok)
+
+            AshStorage.VariantGenerator.generate(
+              post.document.blob,
+              variant_def,
+              target,
+              %AshStorage.Pipeline.Scope{},
+              :attach
+            )
+          end)
+
+        # the spawns of the generation, from its start
+        assert_receive {:ready, ^pid}, 5_000
+        :erlang.trace(pid, true, [:procs])
+        send(pid, :start)
+
+        assert_receive {:trace, ^pid, :spawn, watcher, {:erlang, :apply, [fun, []]}}, 5_000
+        assert Function.info(fun, :module) == {:module, AshStorage.VariantGenerator}
+        assert_receive {:transforming, ^pid}, 5_000
+        ref = Process.monitor(watcher)
+
+        Process.exit(pid, :kill)
+
+        assert_receive {:DOWN, ^ref, :process, ^watcher, :normal}, 5_000
+      end)
+
+    assert log == ""
   end
 end

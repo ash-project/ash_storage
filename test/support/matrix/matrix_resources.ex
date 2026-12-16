@@ -3,6 +3,9 @@ defmodule AshStorage.Test.MatrixResources do
   # Defines `Post` under the calling module, the host the attach matrix runs
   # through, over a blob and an attachment resource (`AshStorage.Test.StorageResources`,
   # with `belongs_to_resource`) defined next to it, or over existing ones.
+  # The blob resources defined here have the `base_url` `"/blobs"`: the
+  # `:lazy` attachment, whose variant is generated on demand, serves
+  # through the application.
   #
   # Options:
   #
@@ -52,7 +55,8 @@ defmodule AshStorage.Test.MatrixResources do
                host: unquote(post),
                attachments: unquote(@attachments),
                primary_read: unquote(primary_read),
-               services: unquote(services)
+               services: unquote(services),
+               base_url: "/blobs"
            end}
       end
 
@@ -105,6 +109,7 @@ defmodule AshStorage.Test.MatrixResources do
           has_one_attached(:plain)
 
           has_one_attached :lazy do
+            serve_through(:app)
             variant(:upper, AshStorage.Test.UppercaseVariant)
           end
         end

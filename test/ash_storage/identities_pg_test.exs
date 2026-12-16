@@ -180,12 +180,12 @@ defmodule AshStorage.IdentitiesPgTest do
     variant_def = Enum.find(target.attachment.variants, &(&1.name == :oban_upper))
 
     assert {:ok, one} =
-             AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+             AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{}, :request)
 
     keys = Store.list_keys()
 
     assert {:ok, two} =
-             AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+             AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{}, :request)
 
     assert two.id == one.id
     assert Store.list_keys() == keys
@@ -227,7 +227,7 @@ defmodule AshStorage.IdentitiesPgTest do
         task =
           Task.async(fn ->
             Process.put(:variant_sleep, sleep)
-            AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+            AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{}, :request)
           end)
 
         Process.sleep(100)

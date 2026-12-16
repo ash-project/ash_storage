@@ -16,7 +16,9 @@ defmodule AshStorage.Test.StorageResources do
   #   * `:policies` - `nil`; `:actor` for `authorize_if actor_present()`;
   #     `:deny`, where the rows allow nothing but the library's calls; or
   #     `:through_host`, which is `:deny` plus reads through the host record
-  #     (needs `:attachments`)
+  #     (needs `:attachments`); or `:host_reads_only`, `:through_host` without
+  #     the library's bypass on `Blob`, whose rows then allow no write but one
+  #     that skips authorization
   #   * `:attachment_policies` - the attachment resource's, when they differ
   #     from `:policies`
   #   * `:host` - the host resource of `belongs_to_resource :post`
@@ -417,6 +419,19 @@ defmodule AshStorage.Test.StorageResources do
     end
   end
 
+  defp blob_policies(:host_reads_only, blob, attachment, oban) do
+    quote do
+      policies do
+        unquote(oban_bypass(oban))
+
+        policy action_type(:read) do
+          authorize_if accessing_from(unquote(attachment), :blob)
+          authorize_if accessing_from(unquote(blob), :variants)
+        end
+      end
+    end
+  end
+
   defp blob_policies(:deny, _blob, _attachment, oban) do
     quote do
       policies do
@@ -461,6 +476,9 @@ defmodule AshStorage.Test.StorageResources do
       end
     end
   end
+
+  defp attachment_policies(:host_reads_only, host, attachments),
+    do: attachment_policies(:through_host, host, attachments)
 
   defp attachment_policies(:deny, _host, _attachments) do
     quote do

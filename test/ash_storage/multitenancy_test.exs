@@ -1,6 +1,8 @@
 defmodule AshStorage.MultitenancyTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.Helpers, only: [signing_secret: 0]
+
   alias AshStorage.Operations
 
   # Context multitenancy on the host, the blob and the attachment resource.
@@ -33,11 +35,11 @@ defmodule AshStorage.MultitenancyTest do
 
   describe "URLs inside a tenant" do
     for config <- [:context, :attribute] do
-      test "the URL and an on-demand variant's URL load under #{config}" do
+      test "the URL and an on-demand variant's URL load under #{config}, naming the tenant" do
         m = AshStorage.Test.MatrixConfig.build(unquote(config))
         post = Ash.create!(m.post, %{slug: "lazy"}, m.caller)
 
-        {:ok, _} =
+        {:ok, %{blob: blob}} =
           Operations.attach(
             post,
             :lazy,
@@ -47,8 +49,16 @@ defmodule AshStorage.MultitenancyTest do
 
         post = Ash.load!(post, [:lazy_url, :lazy_upper_url], m.caller)
 
-        assert "http://test.local/storage/" <> _ = post.lazy_url
-        assert "http://test.local/storage/" <> _ = post.lazy_upper_url
+        # the attachment serves through the application
+        for url <- [post.lazy_url, post.lazy_upper_url] do
+          assert ["", "blobs", token, _name] = String.split(url, "/")
+
+          assert {:ok, claims} =
+                   AshStorage.Token.verify(token, signing_secret(), purpose: :serve_blob)
+
+          assert claims["b"] == to_string(blob.id)
+          assert claims["n"] == AshStorage.Pipeline.Scope.to_tenant(m.caller[:tenant], m.blob)
+        end
       end
     end
   end

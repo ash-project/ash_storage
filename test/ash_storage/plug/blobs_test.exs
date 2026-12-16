@@ -441,15 +441,15 @@ defmodule AshStorage.Plug.BlobsTest do
       assert request(path, opts).status == 403
     end
 
-    test "with a token that names a variant gets 403, not the blob" do
+    test "with a token that names only part of a variant gets 403, not the blob" do
       blob = stored!("data")
 
       for claims <- [%{"r" => "MyApp.Post"}, %{"a" => "cover"}, %{"v" => "thumb"}] do
-        token = crafted(Map.put(claims, "b", blob_id(blob)))
+        token = token(Map.put(claims, "b", blob_id(blob)))
         assert request("/" <> token).status == 403
       end
 
-      assert request("/" <> crafted(%{"b" => blob_id(blob)})).status == 200
+      assert request("/" <> token(%{"b" => blob_id(blob)})).status == 200
     end
 
     test "with a token of another blob resource, or of none, gets 403" do
@@ -895,7 +895,7 @@ defmodule AshStorage.Plug.BlobsTest do
 
   describe "the mount" do
     test "refuses an option it does not know" do
-      for option <- [variant_wait_seconds: 15, secret: "s", service: :test] do
+      for option <- [secret: "s", service: :test] do
         error = assert_raise ArgumentError, fn -> Blobs.init(@opts ++ [option]) end
         assert Exception.message(error) =~ "unknown options [#{inspect(elem(option, 0))}]"
       end

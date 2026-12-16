@@ -243,9 +243,11 @@ defmodule AshStorage.BlobResource do
         How long a variant's generation may take. A call that generates a
         variant claims its row for this long; once it has passed without the
         variant being ready, another call may take the row over and generate
-        it again, and the first call's file is discarded. It is also how long
-        a failed variant waits before a read of its URL tries it again. Make
-        it longer than the slowest transform.
+        it again, and the first call's file is discarded. A call whose
+        process dies releases its claim at once; the timeout is for a release
+        that fails, and for a node that stops. It is also how long a failed
+        variant waits before a request to its URL tries it again. Make it longer
+        than the slowest transform.
         """
       ],
       signing_secret: [

@@ -43,7 +43,7 @@ defmodule AshStorage.Test.KeyRulesPost do
     end
 
     has_one_attached :document do
-      variant(:uppercase, AshStorage.Test.UppercaseVariant)
+      variant(:uppercase, AshStorage.Test.UppercaseVariant, generate: :eager)
     end
   end
 

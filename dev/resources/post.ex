@@ -25,7 +25,7 @@ defmodule Demo.Post do
       analyzer Demo.Analyzers.FileInfo
 
       variant :uppercase, Demo.Variants.Uppercase, generate: :eager
-      variant :excerpt, {Demo.Variants.Excerpt, max_chars: 50}
+      variant :excerpt, {Demo.Variants.Excerpt, max_chars: 50}, generate: :oban
     end
   end
 
