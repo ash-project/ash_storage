@@ -132,6 +132,36 @@ defmodule AshStorage.VariantClaimsPgTest do
     refute_received {:trace, ^pid, :spawn, _, _}
   end
 
+  # What `fun` returns, and how many statements that lock rows it ran
+  defp locks_taken(fun) do
+    handler = "claims-test-#{System.unique_integer()}"
+    test = self()
+
+    :telemetry.attach(
+      handler,
+      [:ash_storage, :test_repo, :query],
+      fn _event, _measurements, %{query: query}, _ ->
+        if self() == test and query =~ "FOR UPDATE", do: send(test, {handler, :lock})
+      end,
+      nil
+    )
+
+    try do
+      result = fun.()
+      {result, count_locks(handler, 0)}
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
+  defp count_locks(handler, n) do
+    receive do
+      {^handler, :lock} -> count_locks(handler, n + 1)
+    after
+      0 -> n
+    end
+  end
+
   # What `fun` exited or threw
   defp caught(fun) do
     {:returned, fun.()}
@@ -197,8 +227,10 @@ defmodule AshStorage.VariantClaimsPgTest do
       {task, pid} = held(source, :thumb)
       keys = Store.list_keys()
 
-      for mode <- [:read, :attach, :job] do
-        assert {:error, :not_claimable} = generate(source, :thumb, mode)
+      for mode <- [:read, :attach, :ensure, :job] do
+        # refused on the row it read, without a claim that locks rows
+        assert {{:error, :not_claimable}, 0} =
+                 locks_taken(fn -> generate(source, :thumb, mode) end)
       end
 
       assert Store.list_keys() == keys
@@ -459,7 +491,7 @@ defmodule AshStorage.VariantClaimsPgTest do
             {"TRANSFORM_EXIT", :exit, :transform_exited},
             {"TRANSFORM_THROW", :throw, :transform_threw}
           ],
-          {mode, status} <- [read: :failed, attach: :failed, job: :pending] do
+          {mode, status} <- [read: :failed, attach: :failed, ensure: :failed, job: :pending] do
         source = source!(content)
         assert caught(fn -> generate(source, :thumb, mode) end) == {kind, reason}
 

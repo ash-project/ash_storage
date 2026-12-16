@@ -24,9 +24,13 @@ defmodule AshStorage.VariantGenerator do
   # of the caller's; a refused claim comes back as a value and rolls nothing
   # back.
   #
-  # Who may take over a `:failed` row: an attach that declares the variant,
-  # and a read once `variant_timeout` has passed since the failure; never a
-  # job.
+  # Who may take over a `:failed` row: an attach that declares the variant
+  # and `AshStorage.Operations.ensure_variant/4`, at once, and a read once
+  # `variant_timeout` has passed since the failure; never a job.
+  #
+  # `generate_or_wait/6` waits for a row another call holds by reading it
+  # again, with no lock and no transaction open between the reads, until a
+  # deadline on the monotonic clock.
   #
   # A call that ends without a result, by an exception, an exit or a throw,
   # marks its row as a failure does. A claimant that dies, such as the
@@ -55,13 +59,17 @@ defmodule AshStorage.VariantGenerator do
 
   @max_error_length 500
 
+  # How often a call that waits for a row another call holds reads it again
+  @poll_ms 250
+
   @typedoc """
-  Who generates: `:attach` for the eager variants of an attach, `:read` for
-  a URL calculation, `:job` for a background job and `:last_job` for its
-  last attempt. On a failure the row of `:job` goes back to `:pending`, for
-  the job's next attempt; that of the others becomes `:failed`.
+  Who generates: `:attach` for the eager variants of an attach, `:ensure`
+  for `AshStorage.Operations.ensure_variant/4`, `:read` for a URL
+  calculation, `:job` for a background job and `:last_job` for its last
+  attempt. On a failure the row of `:job` goes back to `:pending`, for the
+  job's next attempt; that of the others becomes `:failed`.
   """
-  @type mode :: :attach | :read | :job | :last_job
+  @type mode :: :attach | :ensure | :read | :job | :last_job
 
   @doc """
   Returns the ready variant of `source_blob` that `variant_def` declares,
@@ -92,7 +100,8 @@ defmodule AshStorage.VariantGenerator do
       not is_nil(Map.get(source_blob, :variant_of_blob_id)) ->
         {:error, :variant_source}
 
-      not module.accept?(content_type) ->
+      # a content type the caller may not read is not accepted
+      not is_binary(content_type) or not module.accept?(content_type) ->
         {:error, :not_accepted}
 
       true ->
@@ -102,12 +111,105 @@ defmodule AshStorage.VariantGenerator do
           {:ok, %{} = variant} when variant.variant_status in [:ready, nil] ->
             {:ok, variant}
 
+          # held by a call that is still within its time: no claim, which
+          # would lock the source's row and the variant's only to be refused
+          {:ok, %{variant_status: :processing} = held} ->
+            if expired?(held),
+              do: claim_and_generate(source_blob, variant_def, target, scope, mode),
+              else: {:error, :not_claimable}
+
           {:ok, _none_or_unready} ->
             claim_and_generate(source_blob, variant_def, target, scope, mode)
 
           {:error, _} = error ->
             error
         end
+    end
+  end
+
+  @doc """
+  As `generate/5`, and waits for a row another call holds: reads it again
+  every 250 ms, with no lock and no transaction open, for at most `wait_ms`
+  milliseconds on the monotonic clock. A row that becomes ready is
+  returned; one that becomes open to this call, or disappears, is claimed
+  and generated as `generate/5` does, within the same bound.
+
+  Returns what `generate/5` returns, except that a row still held at the
+  end is `{:error, :variant_in_progress}`, a `:failed` row not open to
+  `mode` is `{:error, :failed}`, and a `:not_applicable` row is
+  `{:error, :not_applicable}`.
+  """
+  @spec generate_or_wait(
+          struct(),
+          VariantDefinition.t(),
+          Target.t(),
+          Scope.t(),
+          mode(),
+          non_neg_integer()
+        ) :: {:ok, struct()} | {:error, term()}
+  def generate_or_wait(
+        source_blob,
+        variant_def,
+        %Target{} = target,
+        %Scope{} = scope,
+        mode,
+        wait_ms
+      )
+      when is_integer(wait_ms) and wait_ms >= 0 do
+    deadline = System.monotonic_time(:millisecond) + wait_ms
+    generate_until(source_blob, variant_def, target, scope, mode, deadline)
+  end
+
+  defp generate_until(source_blob, variant_def, target, scope, mode, deadline) do
+    case generate(source_blob, variant_def, target, scope, mode) do
+      {:error, reason} when reason in [:not_claimable, :claim_lost] ->
+        wait(source_blob, variant_def, target, scope, mode, deadline)
+
+      result ->
+        result
+    end
+  end
+
+  defp wait(source_blob, variant_def, target, scope, mode, deadline) do
+    digest = VariantDefinition.digest(variant_def)
+
+    case existing(source_blob, variant_def.name, digest, scope) do
+      {:ok, %{variant_status: status} = row} when status in [:ready, nil] ->
+        {:ok, row}
+
+      {:ok, %{variant_status: :not_applicable}} ->
+        {:error, :not_applicable}
+
+      {:ok, %{variant_status: :failed} = row} ->
+        if claimable?(row, mode),
+          do: retry(source_blob, variant_def, target, scope, mode, deadline),
+          else: {:error, :failed}
+
+      {:ok, row} ->
+        if is_nil(row) or claimable?(row, mode),
+          do: retry(source_blob, variant_def, target, scope, mode, deadline),
+          else: sleep_and_wait(source_blob, variant_def, target, scope, mode, deadline)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # A row that turned open, or went, is claimed again while time is left
+  defp retry(source_blob, variant_def, target, scope, mode, deadline) do
+    if System.monotonic_time(:millisecond) < deadline,
+      do: generate_until(source_blob, variant_def, target, scope, mode, deadline),
+      else: {:error, :variant_in_progress}
+  end
+
+  defp sleep_and_wait(source_blob, variant_def, target, scope, mode, deadline) do
+    case deadline - System.monotonic_time(:millisecond) do
+      left when left > 0 ->
+        Process.sleep(min(@poll_ms, left))
+        wait(source_blob, variant_def, target, scope, mode, deadline)
+
+      _ ->
+        {:error, :variant_in_progress}
     end
   end
 
@@ -354,7 +456,7 @@ defmodule AshStorage.VariantGenerator do
 
   defp claimable?(%{variant_status: :pending}, _mode), do: true
   defp claimable?(%{variant_status: :processing} = row, _mode), do: expired?(row)
-  defp claimable?(%{variant_status: :failed}, :attach), do: true
+  defp claimable?(%{variant_status: :failed}, mode) when mode in [:attach, :ensure], do: true
   defp claimable?(%{variant_status: :failed} = row, :read), do: expired?(row)
   defp claimable?(_row, _mode), do: false
 

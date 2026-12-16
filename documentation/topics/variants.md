@@ -100,6 +100,35 @@ post.cover_image_thumbnail_url
 
 For on-demand variants, the first load triggers generation. If the source blob's content type is not accepted by the variant, the URL returns `nil`.
 
+## Generating a variant now
+
+`AshStorage.Operations.ensure_variant/4` generates a variant of a record's
+files when you call it, and returns once it exists:
+
+```elixir
+{:ok, thumbnail} = AshStorage.Operations.ensure_variant(post, :cover_image, :thumbnail)
+{:ok, thumbnails} = AshStorage.Operations.ensure_variant(post, :photos, :thumbnail)
+```
+
+For a `has_one_attached` it returns the variant's blob, or `nil` when no
+file is attached or the variant does not accept it; for a
+`has_many_attached`, the variants of the files the variant accepts, in the
+order the attachment loads them. A variant that is ready is returned as it
+is, whatever its `generate` mode, so the call also suits a task that fills
+in variants after a new one is declared, or a test that needs one.
+
+It generates as an attach does: a variant that failed before is tried
+again at once. A variant another call is generating is waited for: the
+call reads its row again every 250 ms, without holding a lock or a
+transaction open, for up to `:wait_seconds` (15 by default) for each file,
+and then returns `{:error, :variant_in_progress}`. The first failure stops
+the call and is returned.
+
+The attachment and its blobs are read as the caller, with `:actor`,
+`:tenant`, `:authorize?` or `:scope`, so a caller who may not read the
+attachment gets an error or no file. The variant's row is written as the
+library's calls write, with no policy of yours needed for it.
+
 ## How variant blobs are stored
 
 Variant blobs are stored in the same blob resource as source blobs, with four additional fields:
@@ -133,7 +162,7 @@ blob do
 end
 ```
 
-A takeover writes to a new key. Once it is committed, the earlier claimant's file, if that call wrote one, is deleted. A takeover inside a transaction you opened leaves that file in the service, since the transaction may still roll back to the earlier claim; no row names the file afterwards, and no purge finds it. A variant that fails is `:failed`, with the reason in the row, whether the transformation, the upload or the write of the finished row failed; in the last two cases the upload is deleted. An exception, an exit or a throw marks the row in the same way. A call whose process dies, such as that of a request whose client left, has its claim released by a process that watched it: the row goes back to `:pending` and the file under the claim's key is deleted, unless another call has taken the row over; on a background job's last attempt the row becomes `:failed` instead, as it does when that attempt fails. Otherwise the next call generates the variant at once, and on a blob resource with the `:generate_variant` trigger the scheduler finds the row and its job generates it, whatever the variant's mode. A call inside a transaction you opened has no such watcher, since the claim rolls back with it. Only a release that fails, which is logged, a node that stops, or a row that cannot be written at all leave the row `:processing` until `variant_timeout` has passed. An attach of the blob through an attachment that declares the variant tries it again at once, and a read of its URL once `variant_timeout` has passed since the failure. Attaching a blob that the record already holds under the attachment starts nothing, and does not try a failed variant again. Only `:ready` rows are in `variants` and give URLs.
+A takeover writes to a new key. Once it is committed, the earlier claimant's file, if that call wrote one, is deleted. A takeover inside a transaction you opened leaves that file in the service, since the transaction may still roll back to the earlier claim; no row names the file afterwards, and no purge finds it. A variant that fails is `:failed`, with the reason in the row, whether the transformation, the upload or the write of the finished row failed; in the last two cases the upload is deleted. An exception, an exit or a throw marks the row in the same way. A call whose process dies, such as that of a request whose client left, has its claim released by a process that watched it: the row goes back to `:pending` and the file under the claim's key is deleted, unless another call has taken the row over; on a background job's last attempt the row becomes `:failed` instead, as it does when that attempt fails. Otherwise the next call generates the variant at once, and on a blob resource with the `:generate_variant` trigger the scheduler finds the row and its job generates it, whatever the variant's mode. A call inside a transaction you opened has no such watcher, since the claim rolls back with it. Only a release that fails, which is logged, a node that stops, or a row that cannot be written at all leave the row `:processing` until `variant_timeout` has passed. An attach of the blob through an attachment that declares the variant tries it again at once, and so does `ensure_variant/4`; a read of its URL does once `variant_timeout` has passed since the failure. Attaching a blob that the record already holds under the attachment starts nothing, and does not try a failed variant again. Only `:ready` rows are in `variants` and give URLs.
 
 The claims and their ends are written in transactions of their own, or in yours when you run the attach or the read in one. In a transaction of yours, an action's or one opened with `Ash.transact/3`, Ash holds their notifications until that transaction commits, and drops them if it rolls back. Inside `Repo.transaction/1`, or another transaction not opened through Ash such as `Ash.DataLayer.transaction/2`, the notification is not sent, and Ash logs "Missed 1 notifications".
 
