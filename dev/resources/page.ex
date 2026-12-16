@@ -27,7 +27,7 @@ defmodule Demo.Page do
 
       variant :uppercase, Demo.Variants.Uppercase, generate: :eager
       variant :reversed, Demo.Variants.Reversed, generate: :oban
-      variant :excerpt, {Demo.Variants.Excerpt, max_chars: 50}
+      variant :excerpt, {Demo.Variants.Excerpt, max_chars: 50}, generate: :oban
     end
   end
 

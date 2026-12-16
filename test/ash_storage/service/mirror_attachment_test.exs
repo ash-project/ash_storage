@@ -30,7 +30,10 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
       blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.Service.MirrorAttachmentTest.Storage.Attachment)
 
+      # `:upper` is generated on demand, which needs the application to
+      # serve the attachment; the tests generate it with `ensure_variant/4`
       has_one_attached :doc do
+        serve_through(:app)
         analyzer(AshStorage.Test.TestAnalyzer)
         variant(:upper, AshStorage.Test.UppercaseVariant)
         variant(:eager_upper, AshStorage.Test.UppercaseVariant, generate: :eager)
@@ -255,8 +258,7 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
       %{post: post, blob: blob} = mirrored!("variant")
       :ok = TestService.delete(blob.key, AshStorage.Service.Context.new([]))
 
-      post = Ash.load!(post, :doc_upper_url)
-      assert is_binary(post.doc_upper_url)
+      assert {:ok, %{}} = Operations.ensure_variant(post, :doc, :upper)
 
       variants = Ash.load!(blob, :variants).variants
       assert Enum.map(variants, & &1.variant_name) |> Enum.sort() == ["eager_upper", "upper"]

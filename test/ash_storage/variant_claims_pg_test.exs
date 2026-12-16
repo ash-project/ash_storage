@@ -88,12 +88,12 @@ defmodule AshStorage.VariantClaimsPgTest do
     blob
   end
 
-  defp generate(source, name, mode \\ :read),
+  defp generate(source, name, mode \\ :request),
     do: VariantGenerator.generate(source, variant(name), target(), %Scope{}, mode)
 
   # Starts a generation that stops in its transform until the test sends
   # `:go` to the returned pid; with `fail?` the transform then fails
-  defp held(source, name, mode \\ :read, fail? \\ false) do
+  defp held(source, name, mode \\ :request, fail? \\ false) do
     test = self()
 
     task =
@@ -227,7 +227,7 @@ defmodule AshStorage.VariantClaimsPgTest do
       {task, pid} = held(source, :thumb)
       keys = Store.list_keys()
 
-      for mode <- [:read, :attach, :ensure, :request, :job] do
+      for mode <- [:attach, :ensure, :request, :job] do
         # refused on the row it read, without a claim that locks rows
         assert {{:error, :not_claimable}, 0} =
                  locks_taken(fn -> generate(source, :thumb, mode) end)
@@ -261,7 +261,7 @@ defmodule AshStorage.VariantClaimsPgTest do
       source = source!()
       RefusingUploadService.watch_missing_deletes()
 
-      for mode <- [:read, :attach, :job] do
+      for mode <- [:request, :attach, :job] do
         name = :"pending_#{mode}"
         {:ok, ready} = generate(source, name)
         :ok = Store.delete(ready.key, AshStorage.Service.Context.new([]))
@@ -324,7 +324,7 @@ defmodule AshStorage.VariantClaimsPgTest do
 
     test "a late claimant that fails while the call that took over still works leaves the row" do
       source = source!()
-      {late, late_pid} = held(source, :thumb, :read, true)
+      {late, late_pid} = held(source, :thumb, :request, true)
       source |> row(:thumb) |> age!(16)
 
       {taker, taker_pid} = held(source, :thumb)
@@ -354,7 +354,7 @@ defmodule AshStorage.VariantClaimsPgTest do
             %AshStorage.VariantDefinition{name: :eager_upper, module: HeldVariant},
             target(),
             %Scope{},
-            :read
+            :request
           )
         end)
 
@@ -439,9 +439,9 @@ defmodule AshStorage.VariantClaimsPgTest do
       refute Store.exists?(key)
       assert state["variant"]["error"] =~ "filename"
 
-      # an attach that declares the variant tries it again; so does a read
-      # only once the variant_timeout has passed
-      assert {:error, :not_claimable} = generate(source, :thumb, :read)
+      # an attach that declares the variant tries it again; so does a request
+      # to the variant route only once the variant_timeout has passed
+      assert {:error, :not_claimable} = generate(source, :thumb, :request)
       assert {:error, _} = generate(source, :thumb, :attach)
       assert %{variant_status: :failed, key: retried} = row(source, :thumb)
       refute retried == key
@@ -492,7 +492,6 @@ defmodule AshStorage.VariantClaimsPgTest do
             {"TRANSFORM_THROW", :throw, :transform_threw}
           ],
           {mode, status} <- [
-            read: :failed,
             attach: :failed,
             ensure: :failed,
             request: :failed,
@@ -585,12 +584,12 @@ defmodule AshStorage.VariantClaimsPgTest do
       assert state["variant"] == %{"error" => ":refused_content"}
     end
 
-    test "is tried again by an attach at once, by a read after the variant_timeout, never by a job" do
+    test "is tried again by an attach at once, by a request after the variant_timeout, never by a job" do
       source = source!("FAIL")
       assert {:error, :refused_content} = generate(source, :thumb)
 
-      # a read within the timeout gets nothing, and the URL calculation nil
-      assert {:error, :not_claimable} = generate(source, :thumb, :read)
+      # a request within the timeout gets nothing
+      assert {:error, :not_claimable} = generate(source, :thumb, :request)
       assert {:error, :not_claimable} = generate(source, :thumb, :job)
 
       # an attach that declares it tries again, and fails again
@@ -598,10 +597,10 @@ defmodule AshStorage.VariantClaimsPgTest do
       failed = row(source, :thumb)
       assert failed.variant_status == :failed
 
-      # past the timeout, a read tries again; a job still does not
+      # past the timeout, a request tries again; a job still does not
       age!(failed, 16)
       assert {:error, :not_claimable} = generate(source, :thumb, :job)
-      assert {:error, :refused_content} = generate(source, :thumb, :read)
+      assert {:error, :refused_content} = generate(source, :thumb, :request)
     end
   end
 

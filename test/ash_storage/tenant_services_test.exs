@@ -97,7 +97,7 @@ defmodule AshStorage.TenantServicesTest do
       attachment_resource(AshStorage.TenantServicesTest.ContextStorage.Attachment)
 
       has_one_attached :cover do
-        variant(:upper, AshStorage.Test.UppercaseVariant)
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
 
       has_one_attached(:upload, service: :recording)
@@ -142,7 +142,7 @@ defmodule AshStorage.TenantServicesTest do
       attachment_resource(AshStorage.TenantServicesTest.AttributeStorage.Attachment)
 
       has_one_attached :cover do
-        variant(:upper, AshStorage.Test.UppercaseVariant)
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
 
       has_one_attached(:upload, service: :recording)
@@ -216,7 +216,7 @@ defmodule AshStorage.TenantServicesTest do
         assert in_root?(id, blob.key)
       end
 
-      test "the URL and an on-demand variant use the tenant's root", %{tenant: tenant} do
+      test "the URL and a variant's URL use the tenant's root", %{tenant: tenant} do
         {post, blob} = attach!(Ash.create!(@post, %{}, tenant: tenant), tenant)
 
         post = Ash.load!(post, [:cover_url, :cover_upper_url], tenant: tenant)
@@ -225,6 +225,24 @@ defmodule AshStorage.TenantServicesTest do
         prefix = "/files/#{tenant}/"
         assert ^prefix <> variant_key = URI.parse(post.cover_upper_url).path
         assert in_root?(tenant, variant_key)
+      end
+
+      test "ensure_variant/4 generates a variant into the tenant's root", %{
+        tenant: tenant,
+        other: other
+      } do
+        {post, blob} = attach!(Ash.create!(@post, %{}, tenant: tenant), tenant)
+
+        # the variant the attach made goes, as for a file attached before the
+        # variant was declared
+        made = Ash.load!(reread(blob, tenant), :variants, authorize?: false, tenant: tenant)
+        [eager] = made.variants
+        Ash.destroy!(eager, action: :destroy_blob, authorize?: false, tenant: tenant)
+
+        assert {:ok, variant} = Operations.ensure_variant(post, :cover, :upper, tenant: tenant)
+        refute variant.id == eager.id
+        assert in_root?(tenant, variant.key)
+        refute in_root?(other, variant.key)
       end
 
       test "download/2 takes the call's tenant, else the blob's", %{tenant: tenant} do

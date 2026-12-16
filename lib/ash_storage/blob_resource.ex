@@ -246,7 +246,7 @@ defmodule AshStorage.BlobResource do
         it again, and the first call's file is discarded. A call whose
         process dies releases its claim at once; the timeout is for a release
         that fails, and for a node that stops. It is also how long a failed
-        variant waits before a read of its URL tries it again. Make it longer
+        variant waits before a request to its URL tries it again. Make it longer
         than the slowest transform.
         """
       ],

@@ -52,17 +52,33 @@ defmodule AshStorage.Pipeline.BlobUrl do
   @spec for_attachment(struct(), Scope.t(), AshStorage.Pipeline.Target.t()) ::
           {:ok, String.t()} | {:error, term()}
   def for_attachment(blob, %Scope{} = scope, %AshStorage.Pipeline.Target{} = target) do
+    case destination(blob, scope, target) do
+      {:ok, :app} -> app_url(blob, scope, nil, nil)
+      {:ok, {:service, service}} -> service_url(blob, service, nil)
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Where the URLs of an attachment's `blob` point, by the rule of
+  `for_attachment/3`: `{:ok, :app}`, without resolving the service under
+  `serve_through :app`, or `{:ok, {:service, {module, ctx}}}`, also for a
+  service that does not grant `:url` where no `base_url` stands in.
+  """
+  @spec destination(struct(), Scope.t(), AshStorage.Pipeline.Target.t()) ::
+          {:ok, :app | {:service, {module(), AshStorage.Service.Context.t()}}} | {:error, term()}
+  def destination(blob, %Scope{} = scope, %AshStorage.Pipeline.Target{} = target) do
     case AshStorage.Info.serve_through(target.resource, target.attachment) do
       :app ->
-        app_url(blob, scope, nil, nil)
+        {:ok, :app}
 
       :service ->
         with {:ok, {module, ctx} = service} <-
                AshStorage.Pipeline.Service.for_blob(blob, scope, target) do
           if AshStorage.Pipeline.Service.granted?(module, ctx, :url) or
                is_nil(BlobInfo.base_url(blob.__struct__)),
-             do: service_url(blob, service, nil),
-             else: app_url(blob, scope, nil, nil)
+             do: {:ok, {:service, service}},
+             else: {:ok, :app}
         end
     end
   end

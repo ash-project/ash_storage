@@ -103,13 +103,15 @@ defmodule AshStorage.VariantDigestMigrationPgTest do
       attachment_resource(AshStorage.VariantDigestMigrationPgTest.Attachment)
 
       has_one_attached :cover do
-        variant(:thumb, {AshStorage.Test.UppercaseVariant, suffix: "!"})
-        variant(:plain, AshStorage.Test.UppercaseVariant)
+        variant(:thumb, {AshStorage.Test.UppercaseVariant, suffix: "!"}, generate: :eager)
+        variant(:plain, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
 
       # the same name and options as `cover`'s `thumb`, another module
       has_one_attached :photo do
-        variant(:thumb, {AshStorage.VariantDigestMigrationPgTest.LowercaseVariant, suffix: "!"})
+        variant(:thumb, {AshStorage.VariantDigestMigrationPgTest.LowercaseVariant, suffix: "!"},
+          generate: :eager
+        )
       end
     end
 
@@ -141,7 +143,7 @@ defmodule AshStorage.VariantDigestMigrationPgTest do
   # and given `digest`
   defp old_row(source, variant, digest) do
     {:ok, target} = AshStorage.Pipeline.resolve(Post, :cover)
-    {:ok, row} = AshStorage.VariantGenerator.generate(source, variant, target, %Scope{})
+    {:ok, row} = AshStorage.VariantGenerator.generate(source, variant, target, %Scope{}, :request)
 
     row
     |> Ash.Changeset.for_update(:update_blob)

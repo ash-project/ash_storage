@@ -327,7 +327,7 @@ defmodule AshStorage.VariantJobPgTest do
     {_post, blob} = attach!(:report, "x")
     %{"upper" => upper} = rows(blob)
 
-    # a read generates it first
+    # a request to the variant route generates it first
     {:ok, target} = AshStorage.Pipeline.resolve(Post, :report)
     upper_def = Enum.find(target.attachment.variants, &(&1.name == :upper))
 
@@ -336,7 +336,8 @@ defmodule AshStorage.VariantJobPgTest do
                blob,
                upper_def,
                target,
-               %AshStorage.Pipeline.Scope{}
+               %AshStorage.Pipeline.Scope{},
+               :request
              )
 
     assert id == upper.id

@@ -594,7 +594,13 @@ defmodule AshStorage.ChecksumTest do
       scope = %AshStorage.Pipeline.Scope{}
 
       assert {:ok, variant} =
-               AshStorage.VariantGenerator.generate(stored_blob(@md5), variant_def, target, scope)
+               AshStorage.VariantGenerator.generate(
+                 stored_blob(@md5),
+                 variant_def,
+                 target,
+                 scope,
+                 :request
+               )
 
       assert {:ok, "HELLO WORLD"} = Store.download(variant.key, [])
       assert "sha256:" <> _ = variant.checksum
@@ -603,7 +609,13 @@ defmodule AshStorage.ChecksumTest do
       tamper(tampered)
 
       assert {:error, %AshStorage.Error.ChecksumMismatch{}} =
-               AshStorage.VariantGenerator.generate(tampered, variant_def, target, scope)
+               AshStorage.VariantGenerator.generate(
+                 tampered,
+                 variant_def,
+                 target,
+                 scope,
+                 :request
+               )
     end
 
     test "is purged like any other" do

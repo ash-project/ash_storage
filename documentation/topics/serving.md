@@ -60,11 +60,13 @@ holds a connection of the service's read pool while it lasts (see
 Either way, a URL is not checked against who fetches it (see
 [Reads](authorization.md#reads)).
 
-Variant URLs, `<name>_<variant>_url` and `<name>_<variant>_urls`, point at
-the service whatever `serve_through` says, and a variant that is not
-generated yet is generated when its URL is read. On a service that makes
-no URLs, a variant's URL calculation fails with
-`AshStorage.Error.Unsupported`, with or without a `base_url`.
+Variant URLs, `<name>_<variant>_url` and `<name>_<variant>_urls`, point
+where the attachment's URLs point, by the same table. Through the
+application they lead to the variant, which the first request to it
+generates (see
+[Variants through the application](#variants-through-the-application));
+at the service they are `nil` until the variant is ready. Loading them
+generates nothing; see [Variants](variants.md#loading-variant-urls).
 
 Rows of files uploaded directly before 1.0 can hold a `byte_size` that the
 client declared and nothing checked. One such row recorded `0`, from an
@@ -270,7 +272,10 @@ holds valid URLs can hold the pool. Raise `:read_pool_size`, or keep
 
 A URL can name a variant of a blob: its token names the source blob,
 and the host resource, the attachment and the variant that declare it.
-For such a URL the plug reads the source blob as above, then:
+The variant URL calculations give such URLs where the attachment's URLs
+go through the application, valid for the blob resource's
+`app_url_lifetime`. For such a URL the plug reads the source blob as
+above, then:
 
 | Step | Answer |
 |---|---|

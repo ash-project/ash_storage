@@ -69,7 +69,8 @@ defmodule AshStorage.VariantTest do
                post.document.blob,
                variant_def,
                target,
-               %AshStorage.Pipeline.Scope{}
+               %AshStorage.Pipeline.Scope{},
+               :request
              )
 
     assert variant.analysis == %{"transform" => %{"pages" => 3, "info" => %{"dpi" => 72}}}
@@ -87,8 +88,8 @@ defmodule AshStorage.VariantTest do
       blob = post.document.blob
       variants = blob.variants
 
-      # eager_uppercase and custom should be generated, uppercase is on_demand
-      assert length(variants) == 2
+      # uppercase, eager_uppercase and custom
+      assert length(variants) == 3
 
       eager = Enum.find(variants, &(&1.variant_name == "eager_uppercase"))
       assert eager != nil
@@ -140,28 +141,7 @@ defmodule AshStorage.VariantTest do
     end
   end
 
-  describe "on-demand variant generation" do
-    test "generates variant via URL calculation on first load" do
-      post = create_post_with_document()
-
-      # The :uppercase variant is on_demand, so no variant blob yet
-      blob = post.document.blob
-      on_demand = Enum.find(blob.variants, &(&1.variant_name == "uppercase"))
-      assert on_demand == nil
-
-      # Loading the URL calculation triggers generation
-      post = Ash.load!(post, :document_uppercase_url)
-      assert post.document_uppercase_url =~ "http://test.local/storage/"
-
-      # Now the variant blob should exist
-      post = Ash.load!(post, document: [blob: :variants])
-      on_demand = Enum.find(post.document.blob.variants, &(&1.variant_name == "uppercase"))
-      assert on_demand != nil
-
-      {:ok, data} = AshStorage.Service.Test.download(on_demand.key, [])
-      assert data == "HELLO WORLD"
-    end
-
+  describe "variant URLs" do
     test "returns nil when attachment is nil" do
       post =
         AshStorage.Test.VariantPost
@@ -172,14 +152,13 @@ defmodule AshStorage.VariantTest do
       assert post.document_uppercase_url == nil
     end
 
-    test "reuses existing variant blob on subsequent loads" do
+    test "give the same URL on each load" do
       post = create_post_with_document()
 
-      # First load generates
       post = Ash.load!(post, :document_uppercase_url)
       url1 = post.document_uppercase_url
+      assert url1 =~ "http://test.local/storage/"
 
-      # Second load should reuse (same URL)
       post = Ash.load!(post, :document_uppercase_url)
       assert post.document_uppercase_url == url1
     end
@@ -218,7 +197,8 @@ defmodule AshStorage.VariantTest do
                  blob,
                  variant_def,
                  target,
-                 %AshStorage.Pipeline.Scope{}
+                 %AshStorage.Pipeline.Scope{},
+                 :request
                )
 
       assert Enum.sort(AshStorage.Service.Test.list_keys()) == keys

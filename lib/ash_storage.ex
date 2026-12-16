@@ -80,7 +80,7 @@ defmodule AshStorage do
     args: [:name, :module],
     describe: "Declares a named variant transformation for this attachment.",
     examples: [
-      "variant :thumbnail, {MyApp.ImageResize, width: 200, height: 200}",
+      "variant :thumbnail, {MyApp.ImageResize, width: 200, height: 200}, generate: :eager",
       "variant :hero, {MyApp.ImageResize, width: 1200, format: :jpg}, generate: :eager",
       "variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban"
     ],

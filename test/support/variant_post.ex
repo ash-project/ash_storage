@@ -53,7 +53,7 @@ defmodule AshStorage.Test.VariantPost do
     attachment_resource(AshStorage.Test.Attachment)
 
     has_one_attached :document do
-      variant(:uppercase, AshStorage.Test.UppercaseVariant)
+      variant(:uppercase, AshStorage.Test.UppercaseVariant, generate: :eager)
       variant(:eager_uppercase, AshStorage.Test.UppercaseVariant, generate: :eager)
       variant(:custom, {AshStorage.Test.UppercaseVariant, suffix: "!!!"}, generate: :eager)
     end

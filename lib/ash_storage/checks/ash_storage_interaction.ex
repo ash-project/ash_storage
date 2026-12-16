@@ -11,9 +11,7 @@ defmodule AshStorage.Checks.AshStorageInteraction do
 
   - its calls to blob and attachment rows: storing, analyzing, linking,
     replacing and purging a file, generating variants, and the background
-    jobs;
-  - on a read that generates a variant on demand for its URL, the create of
-    that variant's blob, for whoever reads the host record.
+    jobs.
 
   So the blob and attachment resources can allow the library and deny
   everything else:

@@ -25,9 +25,9 @@ defmodule AshStorage.VariantGenerator do
   # back.
   #
   # Who may take over a `:failed` row: an attach that declares the variant
-  # and `AshStorage.Operations.ensure_variant/4`, at once, and a read or a
-  # request to the variant route once `variant_timeout` has passed since the
-  # failure; never a job.
+  # and `AshStorage.Operations.ensure_variant/4`, at once, and a request to
+  # the variant route once `variant_timeout` has passed since the failure;
+  # never a job.
   #
   # `generate_or_wait/6` waits for a row another call holds by reading it
   # again, with no lock and no transaction open between the reads, until a
@@ -66,12 +66,12 @@ defmodule AshStorage.VariantGenerator do
   @typedoc """
   Who generates: `:attach` for the eager variants of an attach, `:ensure`
   for `AshStorage.Operations.ensure_variant/4`, `:request` for a request to
-  the variant route of `AshStorage.Plug.Blobs`, `:read` for a URL
-  calculation, `:job` for a background job and `:last_job` for its last
-  attempt. On a failure the row of `:job` goes back to `:pending`, for the
-  job's next attempt; that of the others becomes `:failed`.
+  the variant route of `AshStorage.Plug.Blobs`, `:job` for a background job
+  and `:last_job` for its last attempt. On a failure the row of `:job` goes
+  back to `:pending`, for the job's next attempt; that of the others
+  becomes `:failed`.
   """
-  @type mode :: :attach | :ensure | :request | :read | :job | :last_job
+  @type mode :: :attach | :ensure | :request | :job | :last_job
 
   @doc """
   Returns the ready variant of `source_blob` that `variant_def` declares,
@@ -94,7 +94,7 @@ defmodule AshStorage.VariantGenerator do
   """
   @spec generate(struct(), VariantDefinition.t(), Target.t(), Scope.t(), mode()) ::
           {:ok, struct()} | {:error, term()}
-  def generate(source_blob, variant_def, %Target{} = target, %Scope{} = scope, mode \\ :read) do
+  def generate(source_blob, variant_def, %Target{} = target, %Scope{} = scope, mode) do
     {module, _opts} = VariantDefinition.normalize(variant_def)
     content_type = source_blob.content_type || "application/octet-stream"
 
@@ -460,8 +460,7 @@ defmodule AshStorage.VariantGenerator do
   defp claimable?(%{variant_status: :processing} = row, _mode), do: expired?(row)
   defp claimable?(%{variant_status: :failed}, mode) when mode in [:attach, :ensure], do: true
 
-  defp claimable?(%{variant_status: :failed} = row, mode) when mode in [:request, :read],
-    do: expired?(row)
+  defp claimable?(%{variant_status: :failed} = row, :request), do: expired?(row)
 
   defp claimable?(_row, _mode), do: false
 
