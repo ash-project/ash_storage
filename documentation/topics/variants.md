@@ -30,11 +30,26 @@ end
 - `accept?/1` receives the source blob's content type. Return `false` to skip this variant for incompatible files.
 - `transform/3` receives the source file path, the destination path to write to, and any opts from the DSL. Return `{:ok, metadata}` or `{:error, reason}`.
 
-The metadata map returned from `transform/3` can include:
+A transform that needs to know the source defines `transform/4` instead, whose fourth argument is a map of the source blob's `:filename`, `:content_type`, `:byte_size`, `:metadata` and `:analysis`. Where a module defines both, `transform/4` is called. `:analysis` holds the results of the analyzers that have run by the time the variant is generated: an eager variant sees the eager analyzers' results, and no `analyze: :oban` analyzer's; an `:oban` variant, or one generated on demand, sees an `analyze: :oban` analyzer's only if its job has finished. See `c:AshStorage.Variant.transform/4`.
 
-- `:content_type` — the MIME type of the output (defaults to the source blob's content type)
-- `:filename` — override the variant blob's filename (defaults to `"variant_name_original_filename"`)
+```elixir
+@impl true
+def transform(source_path, dest_path, opts, source) do
+  quality = if source.byte_size > 5_000_000, do: 60, else: 80
+  # ...
+  {:ok, %{content_type: "image/webp", filename: Path.rootname(source.filename) <> ".webp"}}
+end
+```
+
+A host that declares a variant module with neither `transform/3` nor `transform/4` gets a compile warning, and the variant's generation fails.
+
+The metadata map a transform returns can include:
+
+- `:content_type` — the media type of the output, `type/subtype`. It is stored as it is compared: trimmed, lower-cased and without parameters, so `"Image/WebP; q=1"` is `"image/webp"`. Defaults to the source blob's content type.
+- `:filename` — the variant blob's filename, a non-empty string without `/`, `\` or control characters. Defaults to `"variant_name_original_filename"`.
 - Any other keys are stored in the variant blob's `analysis`, under `"transform"`, with string keys.
+
+A `:content_type` or `:filename` that breaks these rules fails the generation, as `{:error, reason}` does, and the variant's row is `:failed` with the reason. `nil` counts as not returned, so the default applies.
 
 ## Adding variants to attachments
 

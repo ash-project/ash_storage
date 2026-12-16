@@ -21,8 +21,8 @@ defmodule AshStorage.VariantClaimsPgTest do
   # 600 characters on "LONG", and when the calling process says so; it exits
   # on "TRANSFORM_EXIT" and throws on "TRANSFORM_THROW"; it
   # writes the calling process's `:transform_output` instead, when it has one.
-  # An output of "NONAME" gets a `nil` filename, which the variant's row does
-  # not take.
+  # An output of "NONAME" also returns a reference, which the variant's row
+  # cannot store on Postgres.
   defmodule HeldVariant do
     @moduledoc false
     @behaviour AshStorage.Variant
@@ -61,7 +61,7 @@ defmodule AshStorage.VariantClaimsPgTest do
           File.write!(dest, output)
 
           if output == "NONAME",
-            do: {:ok, %{content_type: "text/plain", filename: nil}},
+            do: {:ok, %{content_type: "text/plain", unstorable: make_ref()}},
             else: {:ok, %{content_type: "text/plain"}}
       end
     end
@@ -437,7 +437,7 @@ defmodule AshStorage.VariantClaimsPgTest do
 
       assert %{variant_status: :failed, key: key, ash_storage: state} = row(source, :thumb)
       refute Store.exists?(key)
-      assert state["variant"]["error"] =~ "filename"
+      assert state["variant"]["error"] =~ "Jason.Encoder"
 
       # an attach that declares the variant tries it again; so does a request
       # to the variant route only once the variant_timeout has passed
