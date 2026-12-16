@@ -27,8 +27,28 @@ defmodule AshStorage.VariantGenerator do
   # Who may take over a `:failed` row: an attach that declares the variant,
   # and a read once `variant_timeout` has passed since the failure; never a
   # job.
+  #
+  # A call that ends without a result, by an exception, an exit or a throw,
+  # marks its row as a failure does. A claimant that dies, such as the
+  # process of a request whose client left, cannot: a watcher does. It is a
+  # process that monitors the claimant from before the claim until the call
+  # returns, linked to neither. When the claimant dies holding the claim, it
+  # puts the row back to `:pending` under the row's lock, if the row still
+  # carries the claim's token, and deletes the object under the claim's key;
+  # a claim taken over meanwhile is left alone. A job's last attempt marks
+  # the row `:failed` instead, as a failure there does, so that the
+  # scheduler does not take it up again. The watcher runs in the claim's
+  # scope, as the claim did. Inside a transaction the caller opened there is
+  # no watcher: the claim rolls back with the claimant. A released row is
+  # `:pending`, open to the next call, and due to the `:generate_variant`
+  # trigger where the blob resource has one, whose job then generates it
+  # whatever the variant's mode. A release that fails is logged, and the
+  # death of the node releases nothing; then the row waits for
+  # `variant_timeout`, as before. A file that cannot be deleted is logged
+  # too; the row is released all the same.
 
   require Ash.Query
+  require Logger
 
   alias AshStorage.Pipeline.{BlobKey, Lock, Rows, Scope, State, Target}
   alias AshStorage.VariantDefinition
@@ -58,6 +78,9 @@ defmodule AshStorage.VariantGenerator do
     generated, or the row was purged;
   - what the download, the transform or the upload returned, after which the
     row is `:failed` (`:pending` for a job).
+
+  An exception, exit or throw marks the row in the same way and is raised
+  again.
   """
   @spec generate(struct(), VariantDefinition.t(), Target.t(), Scope.t(), mode()) ::
           {:ok, struct()} | {:error, term()}
@@ -92,10 +115,18 @@ defmodule AshStorage.VariantGenerator do
   # attachment names now
   defp claim_and_generate(source_blob, variant_def, target, scope, mode) do
     with {:ok, {service_mod, ctx}} <-
-           AshStorage.Pipeline.Service.for_blob(source_blob, scope, target),
-         {:ok, claimed, token} <-
-           claim(source_blob, variant_def, {service_mod, ctx}, target, scope, mode) do
-      produce(source_blob, variant_def, claimed, token, {service_mod, ctx}, scope, mode)
+           AshStorage.Pipeline.Service.for_blob(source_blob, scope, target) do
+      token = new_token()
+      watcher = watch(source_blob, variant_def, token, target, scope, mode)
+
+      try do
+        with {:ok, claimed, token} <-
+               claim(source_blob, variant_def, token, {service_mod, ctx}, target, scope, mode) do
+          produce(source_blob, variant_def, claimed, token, {service_mod, ctx}, scope, mode)
+        end
+      after
+        unwatch(watcher)
+      end
     end
   end
 
@@ -224,9 +255,7 @@ defmodule AshStorage.VariantGenerator do
   # `{:ok, row, token}` for a row this call now holds, `{:ok, row, nil}` for
   # one that turned out to be ready. The locked part answers `{:claimed, row,
   # previous}`, with the row as it was before a takeover, or `{:ready, row}`.
-  defp claim(source_blob, variant_def, service, target, scope, mode) do
-    token = new_token()
-
+  defp claim(source_blob, variant_def, token, service, target, scope, mode) do
     result =
       source_blob.__struct__
       |> Ash.transact(fn ->
@@ -371,6 +400,120 @@ defmodule AshStorage.VariantGenerator do
     :ok
   end
 
+  ## The watcher
+
+  # Started before the claim's transaction, so that it covers the claim's
+  # commit and the generation
+  defp watch(source_blob, variant_def, token, target, scope, mode) do
+    if Ash.DataLayer.in_transaction?(source_blob.__struct__) do
+      nil
+    else
+      claimant = self()
+      callers = [claimant | Process.get(:"$callers", [])]
+
+      spawn_monitor(fn ->
+        Process.put(:"$callers", callers)
+        ref = Process.monitor(claimant)
+
+        receive do
+          :stop ->
+            :ok
+
+          {:DOWN, ^ref, :process, ^claimant, reason} ->
+            release(source_blob, variant_def, {token, mode, reason}, target, scope)
+        end
+      end)
+    end
+  end
+
+  # Returns once the watcher is gone
+  defp unwatch(nil), do: :ok
+
+  defp unwatch({pid, ref}) do
+    send(pid, :stop)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    end
+  end
+
+  defp release(source_blob, variant_def, claim, target, scope) do
+    digest = VariantDefinition.digest(variant_def)
+
+    with {:ok, %{} = row} <- existing(source_blob, variant_def.name, digest, scope),
+         {:ok, released} <- release_row(row, claim, scope) do
+      delete_released(source_blob, variant_def, released, target, scope)
+    else
+      {:ok, nil} -> :ok
+      :not_held -> :ok
+      {:error, error} -> log_release(source_blob, variant_def, error)
+    end
+  rescue
+    exception -> log_release(source_blob, variant_def, exception)
+  catch
+    kind, reason -> log_release(source_blob, variant_def, {kind, reason})
+  end
+
+  # `{:ok, row}` for a row put back to `:pending`, or marked `:failed` on a
+  # job's last attempt as a failure there is, so that the scheduler does not
+  # take it up again; `:not_held` for a row that is not this claim's any more
+  defp release_row(row, {token, mode, reason}, scope) do
+    State.update(row, scope, fn fresh ->
+      if fresh.variant_status == :processing and holds?(fresh, token) do
+        state = State.read(fresh)
+
+        {status, state} =
+          if mode == :last_job do
+            {:failed, Map.put(state, "variant", %{"error" => error_text(died(reason))})}
+          else
+            {:pending, Map.delete(state, "variant")}
+          end
+
+        {:ok, %{variant_status: status, state: :pending, ash_storage: state}}
+      else
+        {:error, :not_held}
+      end
+    end)
+    |> case do
+      {:error, :not_held} -> :not_held
+      {:error, :blob_not_found} -> :not_held
+      result -> result
+    end
+  end
+
+  defp died(reason), do: "the process that generated it exited: " <> inspect(reason)
+
+  defp delete_released(source_blob, variant_def, released, target, scope) do
+    with {:ok, {service_mod, ctx}} <-
+           AshStorage.Pipeline.Service.for_blob(released, scope, target),
+         :ok <- AshStorage.Pipeline.Purge.delete_file({service_mod, ctx, released.key}) do
+      :ok
+    else
+      {:error, error} -> log_delete(source_blob, variant_def, released, error)
+    end
+  rescue
+    exception -> log_delete(source_blob, variant_def, released, exception)
+  catch
+    kind, reason -> log_delete(source_blob, variant_def, released, {kind, reason})
+  end
+
+  defp log_delete(source_blob, variant_def, released, error) do
+    Logger.error(
+      "AshStorage released the claim on the variant #{inspect(variant_def.name)} " <>
+        "of the blob #{inspect(BlobKey.value(source_blob))}, whose claimant died, and the " <>
+        "row is #{inspect(released.variant_status)}, but could not delete the file under " <>
+        "the claim's key #{inspect(released.key)}: " <> describe(error)
+    )
+  end
+
+  defp log_release(source_blob, variant_def, error) do
+    Logger.error(
+      "AshStorage could not release the claim on the variant #{inspect(variant_def.name)} " <>
+        "of the blob #{inspect(BlobKey.value(source_blob))}, whose claimant died; it is " <>
+        "claimed again once variant_timeout has passed: " <> describe(error)
+    )
+  end
+
   ## Generating
 
   defp produce(_source_blob, _variant_def, variant, nil, _service, _scope, _mode),
@@ -401,10 +544,17 @@ defmodule AshStorage.VariantGenerator do
       {:error, reason} ->
         fail(claimed, token, reason, {service_mod, ctx}, scope, mode)
     end
-  rescue
-    exception ->
-      fail(claimed, token, exception, {service_mod, ctx}, scope, mode)
-      reraise exception, __STACKTRACE__
+  catch
+    # an exception, an exit (a call that timed out in the transform) or a
+    # throw marks the row as any failure does, and goes on to the caller
+    kind, reason ->
+      failure =
+        if kind == :error,
+          do: Exception.normalize(kind, reason, __STACKTRACE__),
+          else: Exception.format_banner(kind, reason, __STACKTRACE__)
+
+      fail(claimed, token, failure, {service_mod, ctx}, scope, mode)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -480,21 +630,21 @@ defmodule AshStorage.VariantGenerator do
 
   defp upload_file(service_mod, key, source, ctx) do
     AshStorage.Pipeline.Service.upload(service_mod, key, source, ctx)
-  rescue
-    exception ->
+  catch
+    kind, reason ->
       service_mod.delete(key, ctx)
-      reraise exception, __STACKTRACE__
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
-  # An exception on the way to the row takes the upload with it, as no later
-  # claim deletes the key of a row that is not `:processing`. The row is then
-  # marked as any failure is, if it can still be written.
+  # An exception, exit or throw on the way to the row takes the upload with
+  # it, as no later claim deletes the key of a row that is not `:processing`.
+  # The row is then marked as any failure is, if it can still be written.
   defp finish_or_discard(claimed, token, stored, {service_mod, ctx} = service, scope) do
     finish(claimed, token, stored, service, scope)
-  rescue
-    exception ->
+  catch
+    kind, reason ->
       service_mod.delete(claimed.key, ctx)
-      reraise exception, __STACKTRACE__
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   # The row is ready if this call still holds it, with the state the service

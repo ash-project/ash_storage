@@ -18,6 +18,27 @@ defmodule AshStorage.VariantTest do
     end
   end
 
+  # Tells the process in `:hold_for` that it runs, and waits for `:go`
+  defmodule HeldVariant do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def transform(source_path, dest_path, _opts) do
+      send(Process.get(:hold_for), {:transforming, self()})
+
+      receive do
+        :go -> :ok
+      end
+
+      File.cp!(source_path, dest_path)
+      {:ok, %{}}
+    end
+  end
+
   defp create_post_with_document(content \\ "hello world") do
     post =
       AshStorage.Test.VariantPost
@@ -381,5 +402,48 @@ defmodule AshStorage.VariantTest do
         assert error.message =~ shown
       end
     end
+  end
+
+  # The rows of a private ETS table are the process's, and the watcher's
+  # process sees none of them
+  test "a claimant that dies on a private ETS table leaves its watcher nothing to do, and nothing is logged" do
+    test = self()
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        pid =
+          spawn(fn ->
+            Process.put(:hold_for, test)
+            post = create_post_with_document()
+            {:ok, target} = AshStorage.Pipeline.resolve(AshStorage.Test.VariantPost, :document)
+            variant_def = %AshStorage.VariantDefinition{name: :held, module: HeldVariant}
+            send(test, {:ready, self()})
+            receive do: (:start -> :ok)
+
+            AshStorage.VariantGenerator.generate(
+              post.document.blob,
+              variant_def,
+              target,
+              %AshStorage.Pipeline.Scope{},
+              :attach
+            )
+          end)
+
+        # the spawns of the generation, from its start
+        assert_receive {:ready, ^pid}, 5_000
+        :erlang.trace(pid, true, [:procs])
+        send(pid, :start)
+
+        assert_receive {:trace, ^pid, :spawn, watcher, {:erlang, :apply, [fun, []]}}, 5_000
+        assert Function.info(fun, :module) == {:module, AshStorage.VariantGenerator}
+        assert_receive {:transforming, ^pid}, 5_000
+        ref = Process.monitor(watcher)
+
+        Process.exit(pid, :kill)
+
+        assert_receive {:DOWN, ^ref, :process, ^watcher, :normal}, 5_000
+      end)
+
+    assert log == ""
   end
 end

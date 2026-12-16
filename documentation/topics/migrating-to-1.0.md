@@ -1134,9 +1134,12 @@ What changed:
   failure; the next read then tries again.
 - A variant that fails leaves its row `:failed`, with the reason, instead of
   no row, whether the transformation, the upload or the write of the
-  finished row failed. Only a call that stops, or whose row cannot be
-  written at all, leaves it `:processing` until `variant_timeout` has
-  passed. An attach of the blob through an attachment that declares the
+  finished row failed. A call whose process dies has its claim released:
+  the row goes back to `:pending`, and the next call generates the
+  variant; on a background job's last attempt it becomes `:failed`, as
+  when that attempt fails. Only a release that fails, a node that stops,
+  or a row that cannot be written at all leaves it `:processing` until
+  `variant_timeout` has passed. An attach of the blob through an attachment that declares the
   variant tries it again at once; attaching a blob that the record already
   holds there starts nothing, and does not.
 - An eager variant that another call is generating does not hold up or fail

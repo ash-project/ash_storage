@@ -4,6 +4,9 @@ defmodule AshStorage.VariantClaimsPgTest do
   # the order of the locks, on real connections where it matters
   use AshStorage.RepoCase, async: false
 
+  import AshStorage.Test.Helpers, only: [drain: 2]
+  import ExUnit.CaptureLog
+
   require Ash.Query
 
   alias AshStorage.Operations
@@ -15,7 +18,8 @@ defmodule AshStorage.VariantClaimsPgTest do
 
   # A transform that tells the test it runs and waits for `:go`, when the
   # calling process says so. It fails on the content "FAIL", with a reason of
-  # 600 characters on "LONG", and when the calling process says so; it
+  # 600 characters on "LONG", and when the calling process says so; it exits
+  # on "TRANSFORM_EXIT" and throws on "TRANSFORM_THROW"; it
   # writes the calling process's `:transform_output` instead, when it has one.
   # An output of "NONAME" gets a `nil` filename, which the variant's row does
   # not take.
@@ -45,6 +49,12 @@ defmodule AshStorage.VariantClaimsPgTest do
 
         {_, "LONG"} ->
           {:error, String.duplicate("e", 600)}
+
+        {_, "TRANSFORM_EXIT"} ->
+          exit(:transform_exited)
+
+        {_, "TRANSFORM_THROW"} ->
+          throw(:transform_threw)
 
         {_, content} ->
           output = Process.get(:transform_output) || String.upcase(content)
@@ -95,6 +105,38 @@ defmodule AshStorage.VariantClaimsPgTest do
 
     assert_receive {:transforming, ^name, pid}, 5_000
     {task, pid}
+  end
+
+  # The processes that monitor `pid` and name it first among their callers,
+  # as a claim's watcher does
+  # Runs `fun` in a separate process, linked to nothing, whose spawns the
+  # test traces from before `fun` starts
+  defp traced(fun) do
+    pid = spawn(fn -> receive(do: (:start -> fun.())) end)
+    :erlang.trace(pid, true, [:procs])
+    send(pid, :start)
+    pid
+  end
+
+  # The watcher that `pid` spawned
+  defp watcher_of(pid) do
+    assert_receive {:trace, ^pid, :spawn, watcher, {:erlang, :apply, [fun, []]}}, 5_000
+    assert Function.info(fun, :module) == {:module, VariantGenerator}
+    watcher
+  end
+
+  # Fails if `pid` has spawned a process so far
+  defp refute_spawned(pid) do
+    ref = :erlang.trace_delivered(pid)
+    assert_receive {:trace_delivered, ^pid, ^ref}, 5_000
+    refute_received {:trace, ^pid, :spawn, _, _}
+  end
+
+  # What `fun` exited or threw
+  defp caught(fun) do
+    {:returned, fun.()}
+  catch
+    kind, reason when kind in [:exit, :throw] -> {kind, reason}
   end
 
   defp row(source, name) do
@@ -411,6 +453,61 @@ defmodule AshStorage.VariantClaimsPgTest do
       assert {:ok, %{variant_status: :ready}} = Task.await(taker)
     end
 
+    # A call that times out inside a transform is an exit
+    test "of a transform that exits or throws marks the row, for every caller, and goes on" do
+      for {content, kind, reason} <- [
+            {"TRANSFORM_EXIT", :exit, :transform_exited},
+            {"TRANSFORM_THROW", :throw, :transform_threw}
+          ],
+          {mode, status} <- [read: :failed, attach: :failed, job: :pending] do
+        source = source!(content)
+        assert caught(fn -> generate(source, :thumb, mode) end) == {kind, reason}
+
+        assert %{variant_status: ^status, state: :pending, ash_storage: state} =
+                 row(source, :thumb)
+
+        assert state["variant"]["error"] =~ "(#{kind})"
+      end
+    end
+
+    test "of an upload that exits or throws deletes the key it uploaded to, marks the row and goes on" do
+      for {content, kind, reason} <- [
+            {"exit", :exit, :upload_exited},
+            {"throw", :throw, :upload_threw}
+          ] do
+        source = source!(content)
+        assert caught(fn -> generate(source, :thumb) end) == {kind, reason}
+
+        assert %{variant_status: :failed, key: key} = row(source, :thumb)
+        refute Store.exists?(key)
+      end
+    end
+
+    # The row is purged while the call generates; the delete of its upload
+    # then exits or throws once
+    test "of the row's last write that exits or throws deletes the upload and goes on" do
+      for {kind, reason} <- [exit: :delete_exited, throw: :delete_threw] do
+        source = source!()
+        test = self()
+
+        task =
+          Task.async(fn ->
+            Process.put(:hold_for, test)
+            Process.put(:delete_fails, kind)
+            caught(fn -> generate(source, :thumb) end)
+          end)
+
+        assert_receive {:transforming, :thumb, pid}, 5_000
+        claimed = row(source, :thumb)
+        Ash.destroy!(claimed, action: :destroy_blob, authorize?: false)
+
+        send(pid, :go)
+        assert Task.await(task) == {kind, reason}
+        refute Store.exists?(claimed.key)
+        assert row(source, :thumb) == nil
+      end
+    end
+
     # The row's `"variant"` entry broken while the call generates, so that
     # the call raises once its file is uploaded
     test "that raises after the upload deletes the upload" do
@@ -506,6 +603,184 @@ defmodule AshStorage.VariantClaimsPgTest do
     assert due == Enum.sort([rows.pending.id, rows.expired.id])
   end
 
+  describe "a claimant that dies" do
+    # A generation in a separate process, linked to nothing, so that the
+    # test can kill it; it reports its result to the test
+    defp claimant(fun, holds) do
+      test = self()
+
+      traced(fn ->
+        Process.put(:"$callers", [test])
+        Enum.each(holds, fn hold -> Process.put(hold, test) end)
+        send(test, {:claimant_result, self(), fun.()})
+      end)
+    end
+
+    # Kills the claimant and returns once its watcher has done its work
+    defp kill_claimant(pid) do
+      watcher = watcher_of(pid)
+      ref = Process.monitor(watcher)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^watcher, _}, 5_000
+    end
+
+    defp monitors, do: Process.info(self(), :monitored_by)
+
+    test "during the transform: the row is :pending, the next call generates at once" do
+      source = source!()
+      pid = claimant(fn -> generate(source, :thumb) end, [:hold_for])
+      assert_receive {:transforming, :thumb, ^pid}, 5_000
+      claimed = row(source, :thumb)
+
+      kill_claimant(pid)
+
+      released = row(source, :thumb)
+      assert {released.variant_status, released.state} == {:pending, :pending}
+      refute Map.has_key?(released.ash_storage, "variant")
+      refute Store.exists?(claimed.key)
+
+      assert {:ok, %{variant_status: :ready} = ready} = generate(source, :thumb)
+      assert ready.id == claimed.id
+      assert Store.download(ready.key, []) == {:ok, "HELLO"}
+    end
+
+    test "during the upload: the row is :pending, the object gone, the next call generates" do
+      source = source!()
+      pid = claimant(fn -> generate(source, :thumb) end, [:hold_upload])
+      assert_receive {:uploaded, key, ^pid}, 5_000
+      assert Store.exists?(key)
+
+      kill_claimant(pid)
+
+      assert %{variant_status: :pending, key: ^key} = row(source, :thumb)
+      refute Store.exists?(key)
+      assert {:ok, %{variant_status: :ready}} = generate(source, :thumb)
+    end
+
+    test "after another call took the claim over leaves that call's row and file alone" do
+      source = source!()
+      late = claimant(fn -> generate(source, :thumb) end, [:hold_for])
+      assert_receive {:transforming, :thumb, ^late}, 5_000
+      source |> row(:thumb) |> age!(16)
+
+      {taker, taker_pid} = held(source, :thumb)
+      taking = row(source, :thumb)
+
+      kill_claimant(late)
+
+      assert %{variant_status: :processing, ash_storage: state, key: key} = row(source, :thumb)
+      assert state["variant"] == taking.ash_storage["variant"]
+      assert key == taking.key
+
+      send(taker_pid, :go)
+      assert {:ok, %{variant_status: :ready}} = Task.await(taker)
+    end
+
+    # The caller lives on, as the process of an HTTP/1.1 connection or an
+    # Oban worker does
+    test "leaves no watcher behind, whatever the call returns" do
+      before = monitors()
+
+      calls = [
+        ok: fn -> generate(source!(), :thumb) end,
+        error: fn -> generate(source!("FAIL"), :thumb) end,
+        raise: fn -> generate(source!("raise"), :thumb) end,
+        exit: fn -> generate(source!("TRANSFORM_EXIT"), :thumb) end,
+        throw: fn -> generate(source!("TRANSFORM_THROW"), :thumb) end,
+        refused: fn ->
+          source = source!("FAIL")
+          generate(source, :thumb)
+          generate(source, :thumb, :job)
+        end
+      ]
+
+      for {kind, call} <- calls do
+        try do
+          call.()
+        rescue
+          _ -> :raised
+        catch
+          _, _ -> :caught
+        end
+
+        assert monitors() == before, "a watcher is left after #{kind}"
+      end
+    end
+
+    test "a file that cannot be deleted is logged, and the row is :pending" do
+      source = Ash.Seed.update!(source!(), %{service_name: "failing_delete"})
+      pid = claimant(fn -> generate(source, :thumb) end, [:hold_for])
+      assert_receive {:transforming, :thumb, ^pid}, 5_000
+
+      log = capture_log(fn -> kill_claimant(pid) end)
+
+      assert log =~ "AshStorage released the claim on the variant :thumb"
+      assert log =~ "the row is :pending, but could not delete the file"
+      assert row(source, :thumb).variant_status == :pending
+    end
+
+    test "on a job's last attempt leaves the row :failed, and not due" do
+      source = source!()
+      pid = claimant(fn -> generate(source, :thumb, :last_job) end, [:hold_for])
+      assert_receive {:transforming, :thumb, ^pid}, 5_000
+      claimed = row(source, :thumb)
+
+      kill_claimant(pid)
+
+      failed = row(source, :thumb)
+      assert failed.variant_status == :failed
+      assert failed.ash_storage["variant"]["error"] =~ "exited: :killed"
+      refute Store.exists?(claimed.key)
+
+      due =
+        PgBlob
+        |> Ash.Query.filter(variant_of_blob_id == ^source.id and variant_due)
+        |> Ash.read!(action: :read_blobs, authorize?: false)
+
+      assert due == []
+    end
+
+    # The variant is `:eager`; its row, once released, is due to the
+    # blob resource's `:generate_variant` trigger
+    test "a released row is due, and the trigger's job generates it" do
+      post = Ash.create!(PgPost, %{title: "claims"})
+
+      {:ok, %{blob: source}} =
+        Operations.attach(post, :cover_image, "hello",
+          filename: "c.txt",
+          content_type: "text/plain"
+        )
+
+      {:ok, target} = AshStorage.Pipeline.resolve(PgPost, :cover_image)
+      variant_def = Enum.find(target.attachment.variants, &(&1.name == :eager_upper))
+      source |> row(:eager_upper) |> Ash.destroy!(action: :destroy_blob, authorize?: false)
+
+      pid =
+        claimant(
+          fn -> VariantGenerator.generate(source, variant_def, target, %Scope{}, :attach) end,
+          [:hold_upload]
+        )
+
+      assert_receive {:uploaded, _key, ^pid}, 5_000
+      kill_claimant(pid)
+
+      released = row(source, :eager_upper)
+      assert released.variant_status == :pending
+
+      due =
+        PgBlob
+        |> Ash.Query.filter(variant_of_blob_id == ^source.id and variant_due)
+        |> Ash.read!(action: :read_blobs, authorize?: false)
+        |> Enum.map(& &1.id)
+
+      assert released.id in due
+
+      AshOban.run_trigger(released, :generate_variant)
+      assert %{failure: 0} = drain(PgBlob, :generate_variant)
+      assert %{variant_status: :ready} = row(source, :eager_upper)
+    end
+  end
+
   describe "on real connections" do
     defp unboxed(fun), do: Sandbox.unboxed_run(TestRepo, fun)
 
@@ -552,6 +827,58 @@ defmodule AshStorage.VariantClaimsPgTest do
     # the blob, as an attach's link step does. The claim inserts a row that
     # references the blob; were the blob not locked first, the second
     # insert's share lock and the first transaction's lock would deadlock.
+    # The claimant took an earlier claim over inside its caller's
+    # transaction, which rolls back when it dies
+    test "a claimant that dies inside its caller's transaction leaves the earlier claim, and no watcher" do
+      source = unboxed(fn -> source!() end)
+      on_exit(fn -> cleanup([source]) end)
+
+      earlier =
+        unboxed(fn ->
+          {:ok, ready} = generate(source, :thumb)
+
+          ready
+          |> Ash.Seed.update!(%{
+            variant_status: :processing,
+            state: :pending,
+            ash_storage: %{"v" => 1, "variant" => %{"claim" => "earlier"}}
+          })
+          |> age!(16)
+        end)
+
+      test = self()
+
+      pid =
+        traced(fn ->
+          Process.put(:hold_for, test)
+          unboxed(fn -> Ash.transact(PgBlob, fn -> generate(source, :thumb) end) end)
+        end)
+
+      # before the cleanup, whatever the test found
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert_receive {:transforming, :thumb, ^pid}, 5_000
+      refute_spawned(pid)
+
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+      # the rollback restores the earlier claim; the read waits for its lock
+      # at most until then
+      row =
+        unboxed(fn ->
+          PgBlob
+          |> Ash.Query.filter(id == ^earlier.id)
+          |> Ash.Query.lock(:for_update)
+          |> Ash.read_one!(action: :read_blobs, authorize?: false)
+        end)
+
+      assert row.variant_status == :processing
+      assert row.ash_storage["variant"] == %{"claim" => "earlier"}
+      assert row.key == earlier.key
+    end
+
     test "two claims of one blob's variants in transactions that then lock the blob both commit" do
       source = unboxed(fn -> source!() end)
       test = self()
