@@ -96,4 +96,14 @@ defmodule AshStorage.Info do
       name -> {:ok, name}
     end
   end
+
+  @doc """
+  Where the URLs of an attachment point, `:service` or `:app`: its
+  `serve_through`, else the `storage` section's, else `:service`.
+  """
+  @spec serve_through(Ash.Resource.t(), AshStorage.AttachmentDefinition.t()) :: :service | :app
+  def serve_through(resource, %AshStorage.AttachmentDefinition{} = attachment) do
+    attachment.serve_through ||
+      Spark.Dsl.Extension.get_opt(resource, [:storage], :serve_through, :service)
+  end
 end

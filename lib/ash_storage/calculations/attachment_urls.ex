@@ -32,7 +32,7 @@ defmodule AshStorage.Calculations.AttachmentUrls do
                 nil
 
               att ->
-                BlobUrl.url!(att.blob, scope, target)
+                BlobUrl.attachment_url!(att.blob, scope, target)
             end)
 
           _other ->

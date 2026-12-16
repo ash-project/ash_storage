@@ -1,7 +1,8 @@
 defmodule AshStorage.Plug.Blobs do
   @moduledoc """
   A Plug that serves the blobs of a blob resource through the application,
-  at the URLs that `AshStorage.Operations.blob_url/2` makes.
+  at the URLs that the URL calculations and
+  `AshStorage.Operations.blob_url/2` make.
 
   ## Usage
 
@@ -12,7 +13,7 @@ defmodule AshStorage.Plug.Blobs do
         inline: ["image/png", "image/jpeg", "application/pdf"]
 
   The blob resource needs a `signing_secret`, and the same path as its
-  `base_url` for `blob_url/2`:
+  `base_url`, which the URLs start with:
 
       blob do
         signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
@@ -24,8 +25,10 @@ defmodule AshStorage.Plug.Blobs do
   `signing_secret`, with the claims of the table there: the blob's primary
   key, the blob resource, the tenant, and the disposition when the URL asks
   for one. The name is for people and logs, and the plug does not read it.
-  Whoever holds the URL can fetch the file until the token expires.
-  `AshStorage.Operations.blob_url/2` makes one:
+  Whoever holds the URL can fetch the file until the token expires. The
+  URL calculations of an attachment that serves through the application
+  make one (see `serve_through` in the serving guide), and so does
+  `AshStorage.Operations.blob_url/2`:
 
       {:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
 
@@ -43,8 +46,8 @@ defmodule AshStorage.Plug.Blobs do
   - `:max_lifetime_seconds` - the longest lifetime a token may have been
     issued with, a positive integer. A token issued for longer gets `403`,
     however much time it has left. It must be at least the blob resource's
-    `app_url_lifetime`, the lifetime of a URL from `blob_url/2` without
-    `:expires_in`.
+    `app_url_lifetime`, the lifetime of a URL from the URL calculations,
+    and from `blob_url/2` without `:expires_in`.
 
   `init/1` raises `ArgumentError` on an option it does not know, on a module
   that is not a blob resource, on a blob resource without a
@@ -154,8 +157,8 @@ defmodule AshStorage.Plug.Blobs do
     }
   end
 
-  # A cap below the lifetime of the URLs `blob_url/2` makes would refuse
-  # every one made without `:expires_in`
+  # A cap below the blob resource's lifetime would refuse every URL of the
+  # calculations, and every one of `blob_url/2` without `:expires_in`
   defp check_lifetime!(_blob_resource, nil), do: :ok
 
   defp check_lifetime!(blob_resource, max_lifetime) do

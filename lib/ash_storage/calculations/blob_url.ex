@@ -1,13 +1,20 @@
 defmodule AshStorage.Calculations.BlobUrl do
   @moduledoc false
-  # The URL of a blob for the URL calculations, from the service its row
-  # names. A row whose service cannot be resolved, a service that does not
-  # grant `:url`, or an error from its `url/3` fails the calculation with
-  # that error, for every record it is loaded on.
+  # The URL of a blob for the URL calculations: an attachment's, as its
+  # `serve_through` says (`AshStorage.Pipeline.BlobUrl.for_attachment/3`),
+  # or a variant's, from the service its row names. A row whose service
+  # cannot be resolved where the service is asked (not under `:app`, which
+  # signs without it), a service that does not grant `:url` where no
+  # application URL can stand in, an application URL the blob resource
+  # cannot make, or an error from the service's `url/3` fails the
+  # calculation with that error, for every record it is loaded on.
 
   alias AshStorage.Pipeline.{Scope, Target}
 
-  @doc "Runs `fun`, which builds a calculation's values with `url!/3`."
+  @doc """
+  Runs `fun`, which builds a calculation's values with `attachment_url!/3`
+  or `url!/3`.
+  """
   @spec values((-> [term()])) :: {:ok, [term()]} | {:error, term()}
   def values(fun) do
     {:ok, fun.()}
@@ -15,7 +22,16 @@ defmodule AshStorage.Calculations.BlobUrl do
     {__MODULE__, error} -> {:error, error}
   end
 
-  @doc "The URL of `blob`; inside `values/1` only."
+  @doc "The URL of an attachment's `blob`; inside `values/1` only."
+  @spec attachment_url!(struct(), Scope.t(), Target.t()) :: String.t()
+  def attachment_url!(blob, %Scope{} = scope, %Target{} = target) do
+    case AshStorage.Pipeline.BlobUrl.for_attachment(blob, scope, target) do
+      {:ok, url} -> url
+      {:error, error} -> fail!(error)
+    end
+  end
+
+  @doc "The service's URL of `blob`; inside `values/1` only."
   @spec url!(struct(), Scope.t(), Target.t() | nil) :: String.t()
   def url!(blob, %Scope{} = scope, target) do
     # the blob's filename and content type are hints: the service's default

@@ -277,7 +277,10 @@ defmodule AshStorage.BlobResource do
         `"/storage/blobs"`, or an absolute URL such as
         `"https://files.example.com/blobs"`, without a trailing slash. The
         URLs of blobs served through the application start with it (see
-        `AshStorage.Operations.blob_url/2`). A `base_url` in the
+        `serve_through` in the `storage` section and
+        `AshStorage.Operations.blob_url/2`); the URL calculations of an
+        attachment whose service makes no URLs return them too, with no
+        `serve_through`. A `base_url` in the
         application's configuration for the blob resource,
         `config :my_app, MyApp.Storage.Blob, base_url: "..."`, wins over
         this one, so that the host can differ between environments.
@@ -289,7 +292,8 @@ defmodule AshStorage.BlobResource do
         doc: """
         How long a URL of a blob served through the application is valid
         when the call that makes it gives no `:expires_in` (see
-        `AshStorage.Operations.blob_url/2`). A mount of
+        `AshStorage.Operations.blob_url/2`), and of every such URL that the
+        URL calculations make. A mount of
         `AshStorage.Plug.Blobs` with `:max_lifetime_seconds` must allow at
         least this long. It does not change the URLs a service makes; those
         live as the service's options say.
