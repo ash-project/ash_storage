@@ -25,12 +25,14 @@ defmodule AshStorage.Service.Context do
   - `:attachment` - the `%AttachmentDefinition{}` struct, or `nil`
   - `:actor` - the current actor, or `nil`
   - `:tenant` - the current tenant, or `nil`
-  - `:content_type` - set by the URL calculations to the recorded content
-    type of the blob the URL is for; `nil` when unknown. `url/3` gets it in
-    its `AshStorage.Service.UrlOptions` as well, and an upload's content
-    type is in the source `upload/3` gets.
-  - `:filename` - set by the URL calculations to the filename of the blob
-    the URL is for; `nil` when unknown. `url/3` gets it in its
+  - `:content_type` - set by the URL calculations and
+    `AshStorage.Operations.blob_url/2` to the recorded content type of the
+    blob the URL is for; `nil` when unknown. `url/3` gets it in its
+    `AshStorage.Service.UrlOptions` as well, and an upload's content type
+    is in the source `upload/3` gets.
+  - `:filename` - set by the URL calculations and
+    `AshStorage.Operations.blob_url/2` to the filename of the blob the URL
+    is for; `nil` when unknown. `url/3` gets it in its
     `AshStorage.Service.UrlOptions` as well, and an upload's filename is in
     the source `upload/3` gets.
 

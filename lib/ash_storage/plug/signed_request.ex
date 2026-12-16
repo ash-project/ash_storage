@@ -26,23 +26,24 @@ defmodule AshStorage.Plug.SignedRequest do
               "non-empty binaries, a zero-arity function or a {module, function, args} tuple"
     end
 
-    cond do
-      is_nil(max_lifetime) ->
-        :ok
-
-      not (is_integer(max_lifetime) and max_lifetime > 0) ->
-        raise ArgumentError,
-              "invalid :max_lifetime_seconds option #{inspect(max_lifetime)}. " <>
-                "Expected a positive integer"
-
-      is_nil(secret) ->
-        raise ArgumentError, "the :max_lifetime_seconds option requires the :secret option"
-
-      true ->
-        :ok
+    if not is_nil(max_lifetime!(max_lifetime)) and is_nil(secret) do
+      raise ArgumentError, "the :max_lifetime_seconds option requires the :secret option"
     end
 
     %{secret: secret, max_lifetime_seconds: max_lifetime}
+  end
+
+  @doc """
+  Checks a `:max_lifetime_seconds` option: `nil` or a positive integer, else
+  `ArgumentError`.
+  """
+  @spec max_lifetime!(term()) :: pos_integer() | nil
+  def max_lifetime!(nil), do: nil
+  def max_lifetime!(seconds) when is_integer(seconds) and seconds > 0, do: seconds
+
+  def max_lifetime!(other) do
+    raise ArgumentError,
+          "invalid :max_lifetime_seconds option #{inspect(other)}. Expected a positive integer"
   end
 
   defp secret_shape?(nil), do: true

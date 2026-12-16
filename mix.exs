@@ -129,6 +129,7 @@ defmodule AshStorage.MixProject do
           AshStorage.Service.UrlOptions
         ],
         Plugs: [
+          AshStorage.Plug.Blobs,
           AshStorage.Plug.DiskServe,
           AshStorage.Plug.DiskUpload,
           AshStorage.Plug.Proxy,

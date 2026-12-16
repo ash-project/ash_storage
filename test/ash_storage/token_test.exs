@@ -319,6 +319,39 @@ defmodule AshStorage.TokenTest do
     end
   end
 
+  describe "the serve_blob purpose" do
+    @serve [purpose: :serve_blob]
+
+    test "signs and verifies its claims" do
+      claims = %{"b" => "1", "m" => "MyApp.Storage.Blob", "n" => "org", "d" => "attachment"}
+      token = Token.sign(claims, @secret, @serve)
+
+      assert {:ok, verified} = Token.verify(token, @secret, @serve)
+      assert Map.drop(verified, ["i", "e"]) == Map.put(claims, "p", "serve_blob")
+    end
+
+    test "and the other purposes do not take each other's tokens" do
+      serve = Token.sign(%{"b" => "1"}, @secret, @serve)
+
+      for {claims, opts} <- [{%{"s" => "k"}, @download}, {%{"b" => "1"}, [purpose: :attach_blob]}] do
+        other = Token.sign(claims, @secret, opts)
+        assert Token.verify(serve, @secret, opts) == {:error, :wrong_purpose}
+        assert Token.verify(other, @secret, @serve) == {:error, :wrong_purpose}
+      end
+    end
+
+    test "takes no claim of another purpose" do
+      for claim <- ["s", "f", "t", "r", "a", "v", "u", "z"] do
+        assert_raise ArgumentError, fn ->
+          Token.sign(%{"b" => "1", claim => "x"}, @secret, @serve)
+        end
+
+        crafted = craft(%{"p" => "serve_blob", "i" => now(), "e" => now() + 60, claim => "x"})
+        assert Token.verify(crafted, @secret, @serve) == {:error, :invalid}
+      end
+    end
+  end
+
   describe "signed_url/4" do
     defp url_claims(url) do
       %URI{path: path, query: query} = URI.parse(url)

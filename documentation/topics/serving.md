@@ -8,6 +8,9 @@ response headers they send and how to choose what may render in the browser.
 - `AshStorage.Plug.DiskServe` serves files written by `AshStorage.Service.Disk`, using `send_file`.
 - `AshStorage.Plug.Proxy` reads a file from any service and sends it through your application as it reads it, without `Content-Length`. See [How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file).
 - `AshStorage.Plug.Redirect` redirects to the service's own URL for the file.
+- `AshStorage.Plug.Blobs` serves a blob, found by its row, at a signed URL
+  from `AshStorage.Operations.blob_url/2`. See
+  [Serving blobs through the application](#serving-blobs-through-the-application).
 
 `Plug.Proxy` and `Plug.Redirect` are mounted on a `{module, options}`
 tuple, or on a service the blob resource declares, by name:
@@ -27,7 +30,7 @@ read a file does not. `Plug.Redirect` also needs `:url`. A definition with
 mount that breaks one of these raises `ArgumentError`, in `init/1` where
 its options show it, else on each request.
 
-They serve by storage key and do not look up the blob. The blob's recorded 
+The first three serve by storage key and do not look up the blob. The blob's recorded 
 `content_type` and `filename` are used only where they reach the plug in the 
 request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
 signed token when it has a `:secret` (see [Signed URLs](#signed-urls)) and the 
@@ -65,17 +68,134 @@ too. Uploads, `head/2` and deletes are not held up. On an unsigned mount
 anyone can hold the read pool; raise `:read_pool_size`, sign the mount,
 or serve by redirect.
 
+## Serving blobs through the application
+
+`AshStorage.Plug.Blobs` serves the blobs of one blob resource. Mount it,
+and give the blob resource a `signing_secret` and the same path as its
+`base_url`:
+
+```elixir
+# router
+forward "/storage/blobs", AshStorage.Plug.Blobs,
+  blob_resource: MyApp.Storage.Blob,
+  inline: ["image/png", "image/jpeg", "application/pdf"]
+
+# blob resource
+blob do
+  signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+  base_url "/storage/blobs"
+  app_url_lifetime {10, :minute}
+end
+```
+
+`base_url` is a path, or an absolute URL such as
+`"https://files.example.com/storage/blobs"` when the plug answers on
+another host. A `base_url` in the application's configuration for the
+blob resource wins over the one in the section, so that the host can
+differ between environments:
+
+```elixir
+config :my_app, MyApp.Storage.Blob, base_url: "https://files.example.com/storage/blobs"
+```
+
+The plug needs the `signing_secret`: without one `init/1` raises, which
+under a Phoenix router is on each request to the mount. It does not need
+`base_url`, which only the URLs use.
+`AshStorage.Operations.blob_url/2` makes a URL:
+
+```elixir
+{:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
+# "/storage/blobs/v1.<payload>.<signature>/report.pdf"
+```
+
+A URL is `<mount>/<token>/<name>`: the token is an `AshStorage.Token` of
+the purpose `serve_blob`, signed with the `signing_secret`, which names
+the blob, its blob resource and its tenant, and when asked for one, a
+disposition. The last segment is the blob's filename, for people and
+logs; the plug does not read it, and a filename of `.` or `..` is `_`
+there. A URL is valid for the blob resource's `app_url_lifetime`, an
+hour by default, unless `:expires_in` says otherwise. A mount's
+`:max_lifetime_seconds` has to allow at least that long, and `init/1`
+raises when it does not, which under a Phoenix router is on each request
+to the mount; a URL made with a longer `:expires_in` gets `403`. The
+token is in the path, not in a query, so that a cache keys on it and a
+relative link beside it keeps it. It also ends up in request logs, for
+as long as it is valid.
+
+Whoever holds a URL can fetch the file until it expires: the plug does
+not ask who is fetching. A request:
+
+| Request | Answer |
+|---|---|
+| a method other than `GET` and `HEAD` | `405` |
+| no token below the mount, or more than a name after it | `404` |
+| a token that does not verify, has expired, was issued for longer than `:max_lifetime_seconds`, or names another blob resource | `403` |
+| a blob that is missing in the token's tenant, or not `:stored` | `404` |
+| a blob whose service cannot be resolved | `502`, logged |
+| an `If-None-Match` that matches the `ETag`, or is `*` | `304` |
+| a `Range` on a `GET` that cannot be satisfied, such as one that starts past the end | `416` with `Content-Range: bytes */<size>` |
+| a service that has no file for the blob | `404`, logged |
+| any other error of the service before the first chunk | `502`, logged |
+| a file that is empty where the row has a size | `502`, logged |
+
+The blob is read as the library reads it, without authorization and
+whatever the blob resource's primary read is.
+
+The headers come from the blob's row, not from the URL: the content
+type, `Content-Disposition` with the filename, `Content-Length` from its
+`byte_size`, `ETag` from its checksum when it has one,
+`X-Content-Type-Options: nosniff` and
+`Cache-Control: private, no-cache`. A browser may keep the file and asks
+again with the `ETag`, which gets `304` while the blob is the same; a
+shared cache does not keep what a signed URL returned. They also carry
+`Referrer-Policy: no-referrer`: the token is in the path, and a document
+shown in the page would otherwise hand its URL to whatever it links to.
+The mount's `:inline` list decides what renders in the page; a URL can
+ask for a download, never for inline. A `HEAD` is answered from the row,
+without asking the service.
+
+When the service grants `:range` and the row has a `byte_size`, the
+response says `Accept-Ranges: bytes`, and one range on a `GET`,
+`bytes=first-last`, `bytes=first-` or `bytes=-length`, is answered with
+`206` and `Content-Range`. Several ranges, a service without `:range`,
+and any range of an empty file get the whole file with `200`. An
+`If-Range` is honoured against the `ETag`; a date never matches, since
+the plug sends no `Last-Modified`. A `HEAD` weighs neither `Range` nor
+`If-Range`: it gets `200` with the whole length. `If-Match` and
+`If-Unmodified-Since` are not weighed.
+
+The body is sent as the service reads it. A failure of the service after
+the first chunk, and a file that ends before the row's `byte_size`, leave
+the response incomplete, so a client gets fewer bytes than
+`Content-Length` announced and never a file that looks complete; the
+second is logged with the blob's id. A file that runs past its
+`byte_size` is cut there and logged. Under Bandit 1.15.0 with curl 8.7.1,
+with a file of three chunks of 64 KiB that failed after two, the
+connection closed at once over HTTP/1.0 and HTTP/1.1: curl reported
+`transfer closed with 65536 bytes remaining to read`, and Req, over
+HTTP/1.1, returned `%Req.TransportError{reason: :closed}`. Over HTTP/2
+the stream was neither ended nor reset, and curl reported
+`Transferred a partial file` only when the connection closed, 60 seconds
+later in the run. A file that ended after two chunks gave the same. This
+was not run behind Cowboy.
+
+On S3 and Azure each download holds one connection of the service's read
+pool, as through `Plug.Proxy` (see
+[How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file)): whoever
+holds valid URLs can hold the pool. Raise `:read_pool_size`, or keep
+`app_url_lifetime` short.
+
 ## Keys from the request
 
-The plugs take the storage key from the request path and answer `404`, without
+The key-only plugs take the storage key from the request path and answer `404`, without
 calling the service, for a key that could reach outside the store: an empty
 key, one with a control character, one that starts with `/` or `\`, and one
 with a `..` segment. See [Storage keys](storage-keys.md).
 
 ## Defaults
 
-`AshStorage.Plug.DiskServe` and `AshStorage.Plug.Proxy` apply these defaults to 
-the file response:
+`AshStorage.Plug.DiskServe`, `AshStorage.Plug.Proxy` and `AshStorage.Plug.Blobs`
+apply these defaults to the file response:
 
 - send `X-Content-Type-Options: nosniff` on every response, so the browser uses the declared type;
 - send every file with `Content-Disposition: attachment` unless its content type is allowed to render inline (by default none is);

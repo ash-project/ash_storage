@@ -117,6 +117,7 @@ defmodule AshStorage.Plug.Proxy do
   alias AshStorage.Plug.KeyService
   alias AshStorage.Plug.ResponseMetadata
   alias AshStorage.Plug.SignedRequest
+  alias AshStorage.Plug.StreamedBody
 
   @impl true
   def init(opts) do
@@ -172,36 +173,21 @@ defmodule AshStorage.Plug.Proxy do
     end
   end
 
-  @errors AshStorage.Pipeline.Service.errors()
-
   # A HEAD learns that the file is there and closes the stream unread. A GET
   # reads the first chunk before the response starts, so that a failure up
   # to then is still a status.
   defp open(conn, module, key, ctx) do
     with {:ok, enumerable} <- AshStorage.Pipeline.Service.stream(module, key, ctx) do
       if conn.method == "HEAD" do
-        close(enumerable)
+        StreamedBody.close(enumerable)
         {:ok, :head}
       else
-        first_chunk(enumerable)
+        StreamedBody.open(enumerable)
       end
     end
   end
 
-  defp close(enumerable) do
-    Enumerable.reduce(enumerable, {:halt, nil}, fn _chunk, acc -> {:halt, acc} end)
-  end
-
-  defp first_chunk(enumerable) do
-    case Enumerable.reduce(enumerable, {:cont, nil}, fn chunk, _acc -> {:suspend, chunk} end) do
-      {:suspended, chunk, continuation} -> {:ok, {chunk, continuation}}
-      {done, _acc} when done in [:done, :halted] -> {:ok, :empty}
-    end
-  rescue
-    error in @errors -> {:error, error}
-  end
-
-  defp send_body(conn, body) when body in [:head, :empty], do: conn
+  defp send_body(conn, :head), do: conn
 
   # A failure of the service from here on is raised, and the response is
   # not completed. Under Bandit 1.15.0 an HTTP/1.1 connection then closes
@@ -209,18 +195,9 @@ defmodule AshStorage.Plug.Proxy do
   # learns of the failure only when the connection closes; to an HTTP/1.0
   # request the body ends at the close. A client that leaves stops the
   # read.
-  defp send_body(conn, {chunk, continuation}) do
-    case Plug.Conn.chunk(conn, chunk) do
-      {:ok, conn} ->
-        case continuation.({:cont, nil}) do
-          {:suspended, chunk, continuation} -> send_body(conn, {chunk, continuation})
-          {_done, _acc} -> conn
-        end
-
-      {:error, _reason} ->
-        continuation.({:halt, nil})
-        conn
-    end
+  defp send_body(conn, body) do
+    {_ended, conn, _sent} = StreamedBody.write(conn, body)
+    conn
   end
 
   # On an unsigned mount the filename comes from the query, and the requester

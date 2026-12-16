@@ -11,6 +11,9 @@ defmodule AshStorage.Token do
     attachment of one host resource.
   - `upload` - the target of a direct upload to `AshStorage.Service.Disk`,
     which `AshStorage.Plug.DiskUpload` receives.
+  - `serve_blob` - a URL of a blob served through the application, which
+    `AshStorage.Operations.blob_url/2` makes and `AshStorage.Plug.Blobs`
+    serves.
 
   ## Format
 
@@ -58,6 +61,15 @@ defmodule AshStorage.Token do
   | `z` | the size of the upload in bytes |
   | `c` | the SHA-256 of the upload, base64; only when one was declared |
 
+  The `serve_blob` purpose also takes:
+
+  | Claim | Meaning |
+  |---|---|
+  | `b` | the blob's primary key, as a string |
+  | `m` | the blob resource, as `inspect/1` writes its module name |
+  | `n` | the tenant, as in `attach_blob`; only for a tenant |
+  | `d` | `"inline"` or `"attachment"`; only when the URL asks for one |
+
   The payload is not encrypted: anyone who holds a token can read its claims.
 
   `verify/3` rejects a token with a claim that its purpose does not list. A
@@ -100,7 +112,8 @@ defmodule AshStorage.Token do
   @purposes %{
     download: ["s", "d", "f", "t"],
     attach_blob: ["b", "r", "a", "n", "u"],
-    upload: ["s", "z", "c"]
+    upload: ["s", "z", "c"],
+    serve_blob: ["b", "m", "n", "d"]
   }
 
   @typedoc "A secret, or the secrets of a rotation. See \"Secrets\" above."
@@ -110,7 +123,7 @@ defmodule AshStorage.Token do
           | (-> String.t() | [String.t(), ...])
           | {module(), atom(), [term()]}
 
-  @type purpose :: :download | :attach_blob | :upload
+  @type purpose :: :download | :attach_blob | :upload | :serve_blob
 
   @typedoc "Claims by name. The names are strings, as in the payload."
   @type claims :: %{optional(String.t()) => term()}
@@ -126,8 +139,8 @@ defmodule AshStorage.Token do
 
   ## Options
 
-  - `:purpose` - (required) the purpose, `:download`, `:attach_blob` or
-    `:upload`
+  - `:purpose` - (required) the purpose, `:download`, `:attach_blob`,
+    `:upload` or `:serve_blob`
   - `:expires_in` - seconds until the token expires, a positive integer
     (default: `3600`)
   - `:issued_at` - the issue time in Unix seconds (default: now)
@@ -184,7 +197,7 @@ defmodule AshStorage.Token do
   ## Options
 
   - `:purpose` - (required) the purpose the token must have, `:download`,
-    `:attach_blob` or `:upload`
+    `:attach_blob`, `:upload` or `:serve_blob`
   - `:max_lifetime_seconds` - the longest lifetime a token may have been
     issued with, a positive integer (default: no limit)
 
