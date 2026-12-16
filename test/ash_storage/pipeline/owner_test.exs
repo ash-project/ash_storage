@@ -73,7 +73,7 @@ defmodule AshStorage.Pipeline.OwnerTest do
     end
   end
 
-  test "Pipeline.link/4 creates the row the attach action creates" do
+  test "Pipeline.link/5 creates the row the attach action creates" do
     post = Ash.create!(ConfigurablePost, %{title: "row"})
 
     {:ok, %{blob: blob, attachment: attached}} =
@@ -82,7 +82,7 @@ defmodule AshStorage.Pipeline.OwnerTest do
     other = Ash.create!(ConfigurablePost, %{title: "row"})
 
     assert {:ok, %{attachment: inserted}} =
-             Pipeline.link(other, blob, target!(ConfigurablePost, :avatar), %Scope{})
+             Pipeline.link(other, blob, target!(ConfigurablePost, :avatar), %Scope{}, [])
 
     fields = [:name, :record_type, :blob_id]
     assert Map.take(inserted, fields) == Map.take(attached, fields)

@@ -30,10 +30,10 @@ defmodule AshStorage.Pipeline.LinkTest do
       blob = blob!(target, "one")
 
       assert {:ok, %{attachment: first, marked: [], kept?: false}} =
-               Pipeline.link(post, blob, target, %Scope{})
+               Pipeline.link(post, blob, target, %Scope{}, [])
 
       assert {:ok, %{attachment: second, marked: [], kept?: true}} =
-               Pipeline.link(post, blob, target, %Scope{})
+               Pipeline.link(post, blob, target, %Scope{}, [])
 
       assert first.id == second.id
       assert [_] = rows(post, target)
@@ -42,8 +42,8 @@ defmodule AshStorage.Pipeline.LinkTest do
     test "two blobs get two rows", %{post: post} do
       target = target!(:documents)
 
-      {:ok, _} = Pipeline.link(post, blob!(target, "one"), target, %Scope{})
-      {:ok, _} = Pipeline.link(post, blob!(target, "two"), target, %Scope{})
+      {:ok, _} = Pipeline.link(post, blob!(target, "one"), target, %Scope{}, [])
+      {:ok, _} = Pipeline.link(post, blob!(target, "two"), target, %Scope{}, [])
 
       assert [_, _] = rows(post, target)
     end
@@ -55,10 +55,10 @@ defmodule AshStorage.Pipeline.LinkTest do
       first = blob!(target, "one")
       second = blob!(target, "two")
 
-      {:ok, _} = Pipeline.link(post, first, target, %Scope{})
+      {:ok, _} = Pipeline.link(post, first, target, %Scope{}, [])
 
       assert {:ok, %{attachment: attachment, marked: [%{state: :purging} = marked]}} =
-               Pipeline.link(post, second, target, %Scope{})
+               Pipeline.link(post, second, target, %Scope{}, [])
 
       assert marked.id == first.id
       assert [%{id: id, blob_id: blob_id}] = rows(post, target)
@@ -70,10 +70,10 @@ defmodule AshStorage.Pipeline.LinkTest do
       target = target!(:cover_image)
       blob = blob!(target, "one")
 
-      {:ok, %{attachment: first, kept?: false}} = Pipeline.link(post, blob, target, %Scope{})
+      {:ok, %{attachment: first, kept?: false}} = Pipeline.link(post, blob, target, %Scope{}, [])
 
       assert {:ok, %{attachment: again, marked: [], kept?: true}} =
-               Pipeline.link(post, blob, target, %Scope{})
+               Pipeline.link(post, blob, target, %Scope{}, [])
 
       assert again.id == first.id
       assert [_] = rows(post, target)
@@ -86,7 +86,7 @@ defmodule AshStorage.Pipeline.LinkTest do
       blob = blob!(target, "late")
       {:ok, _} = AshStorage.Pipeline.Purge.mark(blob, %Scope{})
 
-      assert {:error, :blob_not_found} = Pipeline.link(post, blob, target, %Scope{})
+      assert {:error, :blob_not_found} = Pipeline.link(post, blob, target, %Scope{}, [])
       assert rows(post, target) == []
     end
 

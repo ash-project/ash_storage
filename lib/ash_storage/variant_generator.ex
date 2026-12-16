@@ -254,6 +254,60 @@ defmodule AshStorage.VariantGenerator do
     end
   end
 
+  ## Rows an attach keeps
+
+  @doc """
+  For an attach that links `source`, under the lock on the source's row,
+  which the caller holds: puts the row of each of `variant_defs` that is
+  marked for purge back to `:stored` (`:pending` for a variant not ready),
+  under the lock on that row, taken after the source's. A prune marks the
+  variants no declaration produces; this attach makes them current again.
+  Returns the names of the variants that have no row.
+  """
+  @spec keep(struct(), [VariantDefinition.t()], Scope.t()) :: {:ok, [atom()]} | {:error, term()}
+  def keep(source, variant_defs, %Scope{} = scope) do
+    Enum.reduce_while(variant_defs, {:ok, []}, fn variant_def, {:ok, missing} ->
+      digest = VariantDefinition.digest(variant_def)
+
+      with {:ok, %{} = row} <- existing(source, variant_def.name, digest, scope),
+           :ok <- unmark(row, scope) do
+        {:cont, {:ok, missing}}
+      else
+        {:ok, nil} -> {:cont, {:ok, missing ++ [variant_def.name]}}
+        :gone -> {:cont, {:ok, missing ++ [variant_def.name]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp unmark(%{state: :purging} = row, scope) do
+    case Lock.blob(row, scope) do
+      {:ok, %{state: :purging} = locked} ->
+        state = if locked.variant_status in [:ready, nil], do: :stored, else: :pending
+
+        case Rows.update_blob(
+               locked,
+               :update_blob,
+               %{state: state},
+               Scope.to_opts(scope, authorize?: false)
+             ) do
+          {:ok, _} -> :ok
+          {:error, _} = error -> error
+        end
+
+      {:ok, _} ->
+        :ok
+
+      {:error, :blob_not_found} ->
+        :gone
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp unmark(_row, _scope), do: :ok
+
   ## Pending rows
 
   @doc """
