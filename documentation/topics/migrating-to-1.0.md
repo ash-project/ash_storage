@@ -3125,6 +3125,37 @@ What to do:
 3. Treat a `nil` variant URL as "not ready yet", for example with a
    placeholder.
 
+## What a transform returns is checked
+
+What changed:
+
+- The `:content_type` a variant's transform returns must be a media type,
+  `type/subtype`, and is stored as it is compared: trimmed, lower-cased
+  and without parameters. Before, any value was stored.
+- The `:filename` it returns must be a non-empty string without `/`, `\`
+  or control characters. Before, any value was stored, and one the row
+  could not take failed the last write of the variant's row.
+- A value that breaks either rule fails the generation, as an
+  `{:error, reason}` from the transform does: the variant's row is
+  `:failed` with the reason. A `nil` counts as not returned, and the
+  default applies: the source's content type, and
+  `<variant>_<filename>`.
+- `transform/3` is optional now, and so is the new `transform/4`, which
+  also receives the source blob's filename, content type, size, metadata
+  and analysis. A variant module defines one of them; a host that declares
+  a module with neither gets a compile warning.
+
+Who this affects: variant modules that return a content type that is not
+a media type, such as `"jpeg"` or `"image/*"`, or a filename with a path
+in it.
+
+What to do: return a media type such as `"image/jpeg"`, and a filename
+without a directory, for example with `Path.basename/1`. Variants that
+failed this way are `:failed`: `AshStorage.Operations.ensure_variant/4`
+tries them again, and so does an upload of the file or an attach of the
+blob to another record; attaching a blob that the record already holds
+through that attachment starts nothing.
+
 ## Custom services
 
 The service behaviour, `AshStorage.Service`, changes on the way to 1.0. This
