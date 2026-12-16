@@ -47,6 +47,37 @@ defmodule AshStorage.Pipeline.Definitions do
     end)
   end
 
+  @doc """
+  `:ok` when each host that an attachment resource of `blob_resource` lists
+  can be loaded and is a storage host of that attachment resource; else an
+  error that names the first one that is not. Elsewhere such a host counts
+  as declaring nothing, which is safe for what is generated and not for
+  what is removed.
+  """
+  @spec check_hosts(Ash.Resource.t()) :: :ok | {:error, String.t()}
+  def check_hosts(blob_resource) do
+    blob_resource
+    |> AshStorage.BlobResource.Info.attachment_resources()
+    |> Enum.flat_map(fn attachment_resource ->
+      for {host, _owner} <- owners(attachment_resource), do: {host, attachment_resource}
+    end)
+    |> Enum.find_value(:ok, fn {host, attachment_resource} ->
+      cond do
+        not Code.ensure_loaded?(host) ->
+          {:error,
+           "the host #{inspect(host)}, listed by #{inspect(attachment_resource)}, cannot be loaded"}
+
+        not storage_host?(host, attachment_resource) ->
+          {:error,
+           "the host #{inspect(host)}, listed by #{inspect(attachment_resource)}, is not a " <>
+             "storage host whose attachment resource is #{inspect(attachment_resource)}"}
+
+        true ->
+          nil
+      end
+    end)
+  end
+
   # Asks, for each attachment that a host of `attachment_resource` declares,
   # whether a row of that host and name references the blob: one read per
   # declaration, by `blob_id`, limited to one row. It never reads every row
@@ -79,21 +110,23 @@ defmodule AshStorage.Pipeline.Definitions do
 
   # The attachments that use the attachment resource, of each host it lists
   # with `host` or `belongs_to_resource`, and how a row points at that host
-  # sobelow_skip ["DOS.BinToAtom"]
   defp candidates(attachment_resource) do
-    owners =
-      Enum.map(AshStorage.AttachmentResource.Info.hosts(attachment_resource), fn host ->
-        {host.resource, {:record_type, host.record_type}}
-      end) ++
-        Enum.map(AshStorage.AttachmentResource.Info.parents(attachment_resource), fn parent ->
-          {parent.resource, {:foreign_key, :"#{parent.name}_id"}}
-        end)
-
-    for {host, owner} <- owners,
+    for {host, owner} <- owners(attachment_resource),
         storage_host?(host, attachment_resource),
         attachment <- AshStorage.Info.attachments(host) do
       {host, attachment, owner}
     end
+  end
+
+  # Each host the attachment resource lists, and how a row points at it
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp owners(attachment_resource) do
+    Enum.map(AshStorage.AttachmentResource.Info.hosts(attachment_resource), fn host ->
+      {host.resource, {:record_type, host.record_type}}
+    end) ++
+      Enum.map(AshStorage.AttachmentResource.Info.parents(attachment_resource), fn parent ->
+        {parent.resource, {:foreign_key, :"#{parent.name}_id"}}
+      end)
   end
 
   defp storage_host?(host, attachment_resource) do

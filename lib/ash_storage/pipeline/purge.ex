@@ -205,8 +205,9 @@ defmodule AshStorage.Pipeline.Purge do
   @doc """
   Runs `:purge_blob` on each blob and counts what happened, without raising:
   `purged`, `restored` (refused because an attachment row references it, and
-  back in `:stored`), and `errors`, one `{blob_id, reason}` per blob that is
-  left, each also logged.
+  back in `:stored`, or put back meanwhile and no longer marked), and
+  `errors`, one `{blob_id, reason}` per blob that is left, each also
+  logged.
   """
   @spec execute([struct()], Scope.t(), Target.t() | nil) :: %{
           purged: non_neg_integer(),
@@ -224,7 +225,8 @@ defmodule AshStorage.Pipeline.Purge do
   end
 
   # A failure is told apart by the blob's state afterwards, not by the
-  # error's text: a refused blob is `:stored` again
+  # error's text: a refused blob is no longer `:purging`, whether the refusal
+  # put it back or an attach did before
   defp purge(blob, scope, target) do
     case Ash.destroy(blob, purge_opts(scope, target)) do
       :ok ->
@@ -232,7 +234,7 @@ defmodule AshStorage.Pipeline.Purge do
 
       {:error, reason} ->
         case reread(blob, scope) do
-          {:ok, %{state: :stored}} ->
+          {:ok, %{state: state}} when state != :purging ->
             :restored
 
           _ ->

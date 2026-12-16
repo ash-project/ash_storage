@@ -209,7 +209,10 @@ sorted by key. Options and `version` may hold atoms, strings, numbers, and
 tuples, lists and maps of them; a variant with a function, pid, reference,
 port or struct in them does not compile.
 
-Old variant blobs with outdated digests are not automatically cleaned up. You can query for orphaned variants and delete them periodically if needed.
+The rows of an older digest stay until you remove them: nothing removes them on
+its own, since during a deploy both definitions are in use. Once the deploy has
+finished, `mix ash_storage.variants.prune` removes them with their files; see
+[Variants of an older definition](purging-and-cleanup.md#variants-of-an-older-definition).
 
 ## Oban setup
 
