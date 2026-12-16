@@ -227,7 +227,7 @@ defmodule AshStorage.VariantClaimsPgTest do
       {task, pid} = held(source, :thumb)
       keys = Store.list_keys()
 
-      for mode <- [:read, :attach, :ensure, :job] do
+      for mode <- [:read, :attach, :ensure, :request, :job] do
         # refused on the row it read, without a claim that locks rows
         assert {{:error, :not_claimable}, 0} =
                  locks_taken(fn -> generate(source, :thumb, mode) end)
@@ -491,7 +491,13 @@ defmodule AshStorage.VariantClaimsPgTest do
             {"TRANSFORM_EXIT", :exit, :transform_exited},
             {"TRANSFORM_THROW", :throw, :transform_threw}
           ],
-          {mode, status} <- [read: :failed, attach: :failed, ensure: :failed, job: :pending] do
+          {mode, status} <- [
+            read: :failed,
+            attach: :failed,
+            ensure: :failed,
+            request: :failed,
+            job: :pending
+          ] do
         source = source!(content)
         assert caught(fn -> generate(source, :thumb, mode) end) == {kind, reason}
 

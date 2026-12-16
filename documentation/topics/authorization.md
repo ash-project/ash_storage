@@ -335,6 +335,5 @@ makes, including the jobs it enqueues.
   on-demand variant URLs are `nil`. With `private_fields :hide` or `:include`
   on these resources, attaching, the URL calculations and purging raise.
 - Who may download a file. That is decided by whoever holds its URL and by the
-  serving plug, not by policies; see [Serving files](serving.md). Serving that
-  looks up the blob, and could check policies on it, is proposed in
-  [ash_storage#116](https://github.com/ash-project/ash_storage/issues/116).
+  serving plug, not by policies; see [Serving files](serving.md).
+  `AshStorage.Plug.Blobs` looks the blob up, and checks no policy on it.

@@ -341,7 +341,7 @@ defmodule AshStorage.TokenTest do
     end
 
     test "takes no claim of another purpose" do
-      for claim <- ["s", "f", "t", "r", "a", "v", "u", "z"] do
+      for claim <- ["s", "f", "t", "u", "z"] do
         assert_raise ArgumentError, fn ->
           Token.sign(%{"b" => "1", claim => "x"}, @secret, @serve)
         end

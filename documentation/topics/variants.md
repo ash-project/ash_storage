@@ -129,6 +129,16 @@ The attachment and its blobs are read as the caller, with `:actor`,
 attachment gets an error or no file. The variant's row is written as the
 library's calls write, with no policy of yours needed for it.
 
+## Generating a variant on request
+
+`AshStorage.Plug.Blobs` serves a variant at a URL that names it, and
+generates it in the request when no call has: see
+[Variants through the application](serving.md#variants-through-the-application).
+The first request for each variant runs the transformation in the
+request's process, and the client waits for it; a request that comes
+while another generates the variant waits for that one. A transformation
+that takes long belongs in `generate: :eager` or `generate: :oban`.
+
 ## How variant blobs are stored
 
 Variant blobs are stored in the same blob resource as source blobs, with four additional fields:

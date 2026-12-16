@@ -69,6 +69,13 @@ defmodule AshStorage.Token do
   | `m` | the blob resource, as `inspect/1` writes its module name |
   | `n` | the tenant, as in `attach_blob`; only for a tenant |
   | `d` | `"inline"` or `"attachment"`; only when the URL asks for one |
+  | `r` | for a variant of the blob: the host resource, as in `attach_blob` |
+  | `a` | for a variant of the blob: the attachment's name |
+  | `v` | for a variant of the blob: the variant's name |
+
+  A token for a variant carries all three of `r`, `a` and `v`, and `b`
+  names the source blob. `AshStorage.Plug.Blobs` refuses a token with only
+  some of them.
 
   The payload is not encrypted: anyone who holds a token can read its claims.
 
@@ -113,7 +120,7 @@ defmodule AshStorage.Token do
     download: ["s", "d", "f", "t"],
     attach_blob: ["b", "r", "a", "n", "u"],
     upload: ["s", "z", "c"],
-    serve_blob: ["b", "m", "n", "d"]
+    serve_blob: ["b", "m", "n", "d", "r", "a", "v"]
   }
 
   @typedoc "A secret, or the secrets of a rotation. See \"Secrets\" above."

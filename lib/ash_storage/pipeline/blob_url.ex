@@ -108,21 +108,44 @@ defmodule AshStorage.Pipeline.BlobUrl do
   defp disposition_granted(module, ctx, _disposition),
     do: AshStorage.Pipeline.Service.check_grant(module, ctx, :url_disposition, :url)
 
-  defp app_url(%blob_resource{} = blob, scope, disposition, expires_in) do
+  @doc """
+  The URL of the variant route for `variant_def` of `source`, an attachment's
+  blob of `target`: `<base_url>/<token>/<variant>`, where the token names
+  the source blob, its tenant, the host, the attachment and the variant,
+  and lives the blob resource's `app_url_lifetime`. Reads nothing.
+  """
+  @spec variant_url(struct(), Scope.t(), AshStorage.Pipeline.Target.t(), struct()) ::
+          {:ok, String.t()} | {:error, term()}
+  def variant_url(source, %Scope{} = scope, target, variant_def) do
+    variant = %{
+      "r" => inspect(target.resource),
+      "a" => to_string(target.attachment.name),
+      "v" => to_string(variant_def.name)
+    }
+
+    sign(source, scope, variant, nil, to_string(variant_def.name))
+  end
+
+  defp app_url(blob, scope, disposition, expires_in) do
+    claims = %{"d" => disposition && Atom.to_string(disposition)}
+    sign(blob, scope, claims, expires_in, blob.filename)
+  end
+
+  defp sign(%blob_resource{} = blob, scope, claims, expires_in, filename) do
     with {:ok, base_url} <- base_url(blob),
          {:ok, secret} <- secret(blob) do
       tenant = scope.tenant || Services.blob_tenant(blob_resource, blob)
 
-      claims = %{
-        "b" => to_string(BlobKey.value(blob)),
-        "m" => inspect(blob_resource),
-        "n" => tenant_claim(tenant, blob_resource),
-        "d" => disposition && Atom.to_string(disposition)
-      }
+      claims =
+        Map.merge(claims, %{
+          "b" => to_string(BlobKey.value(blob)),
+          "m" => inspect(blob_resource),
+          "n" => tenant_claim(tenant, blob_resource)
+        })
 
       expires_in = expires_in || BlobInfo.seconds(BlobInfo.app_url_lifetime(blob_resource))
       token = Token.sign(claims, secret, purpose: :serve_blob, expires_in: expires_in)
-      {:ok, base_url <> "/" <> token <> "/" <> name(blob.filename)}
+      {:ok, base_url <> "/" <> token <> "/" <> name(filename)}
     end
   end
 
