@@ -355,6 +355,11 @@ to read a file does not grant `:serve_by_key`, since the serving plugs
 have a key and no row. A service that wraps another one, as below, hands
 the inner service its state.
 
+A key that holds no file is `NotFound` also when `ctx.state` is `nil`,
+which is how the conformance suite asks for a missing key. A service that
+needs its state to read looks for the file before it looks at the state;
+a wrapper asks its inner service first.
+
 ### The source and checksums
 
 The source carries the bytes, their size, and their SHA-256 as `{:sha256,
