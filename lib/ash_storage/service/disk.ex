@@ -34,7 +34,9 @@ defmodule AshStorage.Service.Disk do
     `url/3`. When set, `url/3` returns signed URLs that
     `AshStorage.Plug.DiskServe` verifies. See [Signed URLs](serving.md#signed-urls).
     With `:upload_url` it also signs the targets of direct uploads.
-  - `:expires_in` - default expiration for signed URLs in seconds (default: 3600)
+  - `:expires_in` - default expiration for signed URLs in seconds (default: 3600).
+    The `expires_in` of the `AshStorage.Service.UrlOptions` shortens it, and
+    never lengthens it. A URL without `:secret` does not expire.
   - `:owner_only` - when `true` (the default), files are written with mode
     `0600` and directories are created with mode `0700`. Set it to `false` to
     leave the modes to the umask of the process. Any other value raises
@@ -124,6 +126,9 @@ defmodule AshStorage.Service.Disk do
 
   @default_chunk_size 65_536
   @default_upload_expires_in 900
+
+  # The lifetime of a signed URL without `:expires_in`
+  @default_url_expires_in 3600
   @file_mode 0o600
   @directory_mode 0o700
 
@@ -561,7 +566,11 @@ defmodule AshStorage.Service.Disk do
 
       secret ->
         AshStorage.Token.signed_url(plain_url, secret, key,
-          expires_in: Keyword.get(opts, :expires_in),
+          expires_in:
+            AshStorage.Service.UrlOptions.lifetime(
+              options,
+              Keyword.get(opts, :expires_in, @default_url_expires_in)
+            ),
           disposition: options.disposition || Keyword.get(opts, :disposition),
           filename: filename,
           content_type: present(options.content_type) || present(Keyword.get(opts, :content_type))

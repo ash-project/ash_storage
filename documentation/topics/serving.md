@@ -266,7 +266,82 @@ On S3 and Azure each download holds one connection of the service's read
 pool, as through `Plug.Proxy` (see
 [How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file)): whoever
 holds valid URLs can hold the pool. Raise `:read_pool_size`, or keep
-`app_url_lifetime` short.
+`app_url_lifetime` short, or redirect.
+
+### Redirecting to the service
+
+With `:redirect`, a `GET` for a blob whose row names one of the listed
+services gets `302` to the service's URL, and the browser fetches the
+file from the service:
+
+```elixir
+forward "/storage/blobs", AshStorage.Plug.Blobs,
+  blob_resource: MyApp.Storage.Blob,
+  inline: :images,
+  redirect: [:primary]
+```
+
+A blob of another service is sent as above. `init/1` raises for a name
+the blob resource does not declare; it does not ask what the service
+grants, since `config/runtime.exs` may change its definition.
+
+The URL is the token's, carried on: the plug reads the row, checks the
+token and decides the disposition as it does for a file it sends, from
+the row's content type and filename, the mount's `:inline` and a
+download the token asks for, and passes the decision to the service's
+`url/3` as an `AshStorage.Service.UrlOptions`. A redirected file does not
+pass through the application, and holds no connection of the read pool.
+
+| Request | Answer |
+|---|---|
+| a blob of a listed service | `302` to the service's URL |
+| a download, and a service that does not grant `:url_disposition` | `502`, logged |
+| a type in `:inline`, and a service that does not grant `:url_disposition` | `302`; the service sends the file with the headers stored on it |
+| a service that does not grant `:url` | `502`, logged |
+| a service that gives no URL within the limit, as Azure with a configured SAS token | `502`, logged |
+| a service whose `url/3` gives an error, or something other than a URL | `502`, logged |
+| a service that has no file for the blob | `404`, logged |
+| an `If-None-Match` that matches the `ETag`, or is `*` | `304`, before any redirect |
+| a `HEAD` | `200` from the row, as above, without a redirect |
+| a `Range` | `302`; the service answers the range, and the plug sends no `416` |
+
+A service that cannot redirect as asked is never answered with the
+file instead: the answer is `502`, and the log names the blob's id and
+the capability that is missing or the error, never the URL or the token. A download
+over S3 or Azure without `presigned: true`, or over Disk without
+`:secret`, is such a case, since the object would be served with the
+headers stored on it; an allowed type is redirected over any service
+with `:url`, and that origin, the bucket's host or a domain in front of
+it, must then not be one your application trusts.
+
+The redirect carries `Cache-Control: no-store`,
+`Referrer-Policy: no-referrer` and no `ETag`, so that no cache keeps the
+service's URL in place of the application's.
+
+A service's URL that expires does not outlive the token, but it lives at
+least 60 seconds: the plug passes what is left of the token, or 60
+seconds when less is left, as the `expires_in` of the URL options, and
+the service gives the shorter of that and its own `:expires_in`, or no
+URL. So a file can be fetched for up to a minute after the token
+expired. Whoever gets the service's URL can use it without the
+application until it expires: the plug is not asked again. S3 and Azure
+with `presigned: true`, and Disk with `:secret`, sign the lifetime into
+the URL. Azure with `presigned: true` and a configured SAS token cannot:
+the token lives as it was made, and often covers the whole container, so
+it gives no URL and the redirect is `502`.
+
+A service whose URL is a lasting one, an unsigned URL or a public
+object's, gives that lasting URL to whoever is redirected: S3 and Azure
+without `presigned: true`, and Disk without `:secret`. Whoever has seen
+it once can fetch the file for as long as it is stored, whatever the
+token said.
+
+For a variant, the plug finds, waits for or generates the variant as
+below, and redirects by the variant's row.
+
+A page that fetches the URL by script, rather than in a link or an
+`<img>`, follows the redirect to the storage origin, which must then
+allow the page's origin with CORS.
 
 ### Variants through the application
 
