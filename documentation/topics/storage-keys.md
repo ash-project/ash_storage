@@ -173,7 +173,7 @@ The serving plugs take the key from the request path. They answer `404`, without
 calling the service, for a key that is empty, contains a control character,
 starts with `/` or `\`, or has a `..` segment. They do not apply the other
 rules, so files stored before the rules existed can still be served.
-`AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` then hand the key to the
+`AshStorage.Plug.Redirect` then hands the key to the
 service, which keeps its own checks; the Disk service refuses any key that would
 resolve outside its root. `AshStorage.Plug.DiskServe` takes the whole request
 path below the mount as the key and resolves it with the same code as the Disk
