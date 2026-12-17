@@ -135,10 +135,11 @@ under a Phoenix router is on each request to the mount. It does not need
 # "/storage/blobs/v1.<payload>.<signature>/report.pdf"
 ```
 
-A URL is `<mount>/<token>/<name>`: the token is an `AshStorage.Token` of
-the purpose `serve_blob`, signed with the `signing_secret`, which names
-the blob, its blob resource and its tenant, and when asked for one, a
-disposition. The last segment is the blob's filename, for people and
+A URL is `<mount>/<token>/<name>`: the token is signed with the
+`signing_secret`, for serving blobs only, and names the blob, its blob
+resource and its tenant, and when asked for one, a disposition. It is
+not encrypted: whoever holds the URL can read what it names, the blob's
+primary key among it. The last segment is the blob's filename, for people and
 logs; the plug does not read it, and a filename of `.` or `..` is `_`
 there. A URL is valid for the blob resource's `app_url_lifetime`, an
 hour by default, unless `:expires_in` says otherwise. A mount's
@@ -443,10 +444,15 @@ RFC 6266.
 ## Signed URLs
 
 A mount with a `:secret` serves only requests with a valid `token` parameter,
-as `AshStorage.Token.signed_url/4` and the Disk service (with the same
-`:secret`) build them:
+as the Disk service with the same `:secret` builds them, in the URLs of the
+URL calculations and of `AshStorage.Operations.blob_url/2`:
 
     /files/covers/3f9a?token=v1.<payload>.<signature>
+
+A file under the root that has no blob row gets such a URL from the
+`url/3` of `AshStorage.Service.Disk`, called with an
+`AshStorage.Service.Context` of the mount's `:root` and `:secret` and the
+mount's path as `:base_url`.
 
 The token is signed with HMAC-SHA256 and covers the storage key, the expiry
 and, when the issuer sets them, the disposition, the filename and the content
@@ -461,6 +467,8 @@ reach outside the store gets `404` before the token is checked.
 - The token is a bearer credential in the query string. Anyone who has the URL
   can use it until it expires, and query strings end up in logs and browser
   history. Keep `expires_in` short.
+- The token is signed, not encrypted: anyone who has the URL can read the
+  key, the filename and the content type in it.
 
 ### Secrets
 
