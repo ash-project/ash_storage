@@ -3797,3 +3797,29 @@ The changes above, callback by callback. The
 | `upload_many/2`, `delete_many/2` | removed |
 | `service_opts_fields/0` and options stored on the blob | removed; what a service keeps per blob goes into its state |
 | errors as atoms or provider terms | `AshStorage.Error` exceptions |
+
+## `Plug.DiskServe` refuses options it does not know
+
+What changed: `AshStorage.Plug.DiskServe` raises `ArgumentError` when it
+is mounted with an option it does not know, naming it, with an option
+given more than once, or without a `:root` that is a non-empty string
+(#105). Before, it ignored a misspelt option without a word, and used the
+first of two values given for one option.
+
+Who this affects: mounts with an option that `DiskServe` does not take,
+or with one given twice, as `[inline: :none] ++ opts` can make.
+A mount that now raises for `secrets:`, or another spelling of `secret:`,
+was serving without a signature until now: anyone who knew or guessed a
+key could read the file under it, whatever its URL said. Check your logs
+for requests to the mount without a `token` parameter.
+
+What to do: fix the option. The options are `:root`, `:secret`,
+`:max_lifetime_seconds`, `:inline` and `:content_type_fallback`.
+
+```elixir
+# before: unsigned, since :secrets is not an option
+forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secrets: secret
+
+# after
+forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secret: secret
+```
