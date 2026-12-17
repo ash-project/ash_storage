@@ -142,6 +142,12 @@ defmodule AshStorage.Test.WrappingService do
          }}
   end
 
+  @doc "`state` with the file's pad kept under the key `to` of `keys` instead."
+  def rekey(%{"key_id" => from, "pad" => kept} = state, keys, to) do
+    pad = :crypto.exor(Base.decode64!(kept), Map.fetch!(keys, from))
+    %{state | "key_id" => to, "pad" => Base.encode64(:crypto.exor(pad, Map.fetch!(keys, to)))}
+  end
+
   # The pad of the file, from its state; without the state, or its key, the
   # file cannot be read
   defp pad(key, ctx) do

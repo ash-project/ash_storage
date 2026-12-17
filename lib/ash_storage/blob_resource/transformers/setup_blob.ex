@@ -84,8 +84,9 @@ defmodule AshStorage.BlobResource.Transformers.SetupBlob do
       # what the analyzers found, by analyzer name, and on a variant's row
       # what its transform returned, under "transform"
       {:analysis, :map, [allow_nil?: false, default: %{}] ++ read_only},
-      # the library's bookkeeping on the blob (`AshStorage.Pipeline.State`)
-      {:ash_storage, :map, [allow_nil?: false, default: %{}] ++ internal},
+      # the library's bookkeeping on the blob (`AshStorage.Pipeline.State`),
+      # the service's state among it: `inspect/1` of a blob leaves it out
+      {:ash_storage, :map, [allow_nil?: false, default: %{}, sensitive?: true] ++ internal},
       # Where the blob is in its life: `:pending` while an attach uploads its
       # file or a direct upload has not been confirmed, `:stored` once its file
       # is in the service, `:purging`
