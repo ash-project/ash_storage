@@ -50,6 +50,66 @@ defmodule AshStorage.ServicesTest do
     end
   end
 
+  # Passes every call on to the service its `:inner` option names
+  defmodule Passing do
+    @moduledoc false
+    use AshStorage.Service
+
+    @impl true
+    def capabilities(ctx) do
+      case inner(ctx) do
+        {:ok, {module, inner_ctx}} -> module.capabilities(inner_ctx)
+        {:error, _} -> []
+      end
+    end
+
+    @impl true
+    def upload(key, source, ctx), do: call(ctx, & &1.upload(key, source, &2))
+
+    @impl true
+    def stream(key, ctx, opts), do: call(ctx, & &1.stream(key, &2, opts))
+
+    @impl true
+    def head(key, ctx), do: call(ctx, & &1.head(key, &2))
+
+    @impl true
+    def delete(key, ctx), do: call(ctx, & &1.delete(key, &2))
+
+    defp call(ctx, fun) do
+      with {:ok, {module, inner_ctx}} <- inner(ctx), do: fun.(module, inner_ctx)
+    end
+
+    defp inner(ctx), do: Services.child(ctx, Keyword.fetch!(ctx.service_opts, :inner))
+  end
+
+  # Services that name each other: :a and :b each other, :itself itself, and
+  # the Mirror :mirror the service :back, which names the Mirror
+  defmodule CycleBlob do
+    @moduledoc false
+    use Ash.Resource,
+      otp_app: :ash_storage,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage.BlobResource]
+
+    ets do
+      private? true
+    end
+
+    services do
+      service :store, {AshStorage.Service.Test, name: :services_cycle}
+      service :a, {AshStorage.ServicesTest.Passing, inner: :b}
+      service :b, {AshStorage.ServicesTest.Passing, inner: :a}
+      service :itself, {AshStorage.ServicesTest.Passing, inner: :itself}
+      service :mirror, {AshStorage.Service.Mirror, primary: :store, mirrors: [:back]}
+      service :back, {AshStorage.ServicesTest.Passing, inner: :mirror}
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+  end
+
   setup do
     on_exit(fn ->
       Application.delete_env(:ash_storage, Blob)
@@ -221,6 +281,65 @@ defmodule AshStorage.ServicesTest do
         refute message =~ "very-secret"
       end
     end
+  end
+
+  describe "services that name each other" do
+    # Without the refusal these calls would not end
+    @describetag timeout: 5_000
+
+    setup do
+      AshStorage.Service.Test.reset!(name: :services_cycle)
+      :ok
+    end
+
+    test "child/2 refuses a name that is already being resolved" do
+      ctx = context(:a)
+
+      assert {:ok, {Passing, %{service: :b, parents: [:a]} = b_ctx}} = Services.child(ctx, :b)
+
+      assert {:error, %Invalid{service: :b, operation: :resolve, reason: {:service_cycle, "a"}}} =
+               Services.child(b_ctx, :a)
+
+      assert {:error, %Invalid{service: :a, reason: {:service_cycle, "a"}}} =
+               Services.child(ctx, :a)
+
+      assert {:ok, {AshStorage.Service.Test, %{parents: [:b, :a]}}} =
+               Services.child(b_ctx, :store)
+    end
+
+    test "validate!/1 returns for wrappers that name each other" do
+      assert Services.validate!(CycleBlob) == :ok
+    end
+
+    test "a wrapper that cannot resolve its inner service grants nothing" do
+      for name <- [:a, :itself, :back], do: assert(Passing.capabilities(context(name)) == [])
+    end
+
+    test "an upload through a cycle is an error, and stores nothing" do
+      for name <- [:a, :itself] do
+        assert {:error, %Invalid{reason: {:service_cycle, _}}} =
+                 Passing.upload(
+                   "file.txt",
+                   AshStorage.Test.Helpers.source("hello"),
+                   context(name)
+                 )
+      end
+
+      # The Mirror stores in :store first, then fails at :back and removes it again
+      assert {:error, %Invalid{reason: {:service_cycle, "mirror"}}} =
+               AshStorage.Service.Mirror.upload(
+                 "file.txt",
+                 AshStorage.Test.Helpers.source("hello"),
+                 context(:mirror)
+               )
+
+      assert AshStorage.Service.Test.list_keys(name: :services_cycle) == []
+    end
+  end
+
+  defp context(name) do
+    {:ok, {_module, opts}} = Services.fetch(CycleBlob, name)
+    AshStorage.Service.Context.new(opts, service: name, blob_resource: CycleBlob)
   end
 
   defp raises(resources) do

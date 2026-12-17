@@ -488,6 +488,18 @@ defmodule MyApp.Storage.EncryptedService do
 end
 ```
 
+`AshStorage.Services.child/2` refuses a name that leads back to the
+service asking for it, with `AshStorage.Error.Invalid` and the reason
+`{:service_cycle, name}`, so services that name each other fail instead
+of calling each other without end. Neither the compiler nor
+`AshStorage.Services.validate!/1` knows which names a wrapper calls: an
+inner name that is not declared, or that leads back to the wrapper,
+shows at its first use. Check the inner name with
+`AshStorage.Services.fetch!/3` when the application starts, and run the
+conformance suite under the wrapper's name, as below. `capabilities/1` of
+a wrapper answers `[]` when its inner service cannot be resolved, as the
+example does.
+
 ## Testing a service
 
 `AshStorage.Service.Conformance` checks a service against the rules

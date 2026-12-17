@@ -393,9 +393,12 @@ defmodule AshStorage.Service.MirrorTest do
   end
 
   describe "a child that resolves to a Mirror when the Mirror is used" do
-    for {title, children, child} <- [
-          {"the Mirror itself", [primary: :primary, mirrors: [:configured]], "configured"},
-          {"another Mirror", [primary: :mirror], "mirror"}
+    # The Mirror itself is refused when it is resolved, as every name that
+    # leads back to the service asking for it
+    for {title, children, reason, resolve?} <- [
+          {"the Mirror itself", [primary: :primary, mirrors: [:configured]],
+           {:service_cycle, "configured"}, true},
+          {"another Mirror", [primary: :mirror], {:mirror_as_child, "mirror"}, false}
         ] do
       test "fails every call, before any child is called: #{title}" do
         Application.put_env(:ash_storage, Blob,
@@ -403,19 +406,21 @@ defmodule AshStorage.Service.MirrorTest do
         )
 
         ctx = ctx(:configured)
-        reason = {:mirror_as_child, unquote(child)}
+        reason = unquote(Macro.escape(reason))
+        operation = fn operation -> if unquote(resolve?), do: :resolve, else: operation end
+        [upload, delete, stream] = Enum.map([:upload, :delete, :stream], operation)
 
-        assert {:error, %AshStorage.Error.Invalid{operation: :upload, reason: ^reason}} =
+        assert {:error, %AshStorage.Error.Invalid{operation: ^upload, reason: ^reason}} =
                  Mirror.upload("file.txt", source("hello"), ctx)
 
         refute stored?(@primary_table, "file.txt")
 
-        assert {:error, %AshStorage.Error.Invalid{operation: :delete, reason: ^reason}} =
+        assert {:error, %AshStorage.Error.Invalid{operation: ^delete, reason: ^reason}} =
                  Mirror.delete("file.txt", ctx)
 
         assert {:error,
                 %AshStorage.Error.Invalid{
-                  operation: :stream,
+                  operation: ^stream,
                   reason: ^reason,
                   service: :configured
                 }} = Mirror.stream("file.txt", ctx, [])
