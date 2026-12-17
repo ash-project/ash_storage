@@ -29,8 +29,7 @@ defmodule AshStorage.Service.Test do
   `:direct_upload`: `direct_upload/3` returns a URL under `:base_url`, which
   nothing receives, and records what the request declared; a test sends the
   bytes to the target with `put_direct/2`, which holds them to it.
-  `:logical_checksum`, `:range` and `:serve_by_key`. `:url` and
-  `:url_disposition`: `url/3`
+  `:logical_checksum` and `:range`. `:url` and `:url_disposition`: `url/3`
   returns `<base_url>/<key>`, and with a disposition in the URL options
   adds it, the filename and the content type to the query, for a test to
   read; with an `expires_in` in the URL options, it adds that too.
@@ -92,7 +91,7 @@ defmodule AshStorage.Service.Test do
 
   @impl true
   def capabilities(_ctx),
-    do: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition]
+    do: [:direct_upload, :logical_checksum, :range, :url, :url_disposition]
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do

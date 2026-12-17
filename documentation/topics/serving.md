@@ -84,32 +84,14 @@ checksum has no `ETag`.
 ## The plugs
 
 - `AshStorage.Plug.DiskServe` serves files written by `AshStorage.Service.Disk`, using `send_file`.
-- `AshStorage.Plug.Redirect` redirects to the service's own URL for the file.
 - `AshStorage.Plug.Blobs` serves a blob, found by its row, at a signed URL
-  from the URL calculations or `AshStorage.Operations.blob_url/2`. See
+  from the URL calculations or `AshStorage.Operations.blob_url/2`, or
+  redirects to the service's URL for it. See
   [Serving blobs through the application](#serving-blobs-through-the-application).
 
-`Plug.Redirect` is mounted on a `{module, options}` tuple, or on a
-service the blob resource declares, by name:
-
-```elixir
-forward "/storage", AshStorage.Plug.Redirect,
-  blob_resource: MyApp.Storage.Blob,
-  service: :primary
-```
-
-A name is resolved on each request, so a definition in runtime
-configuration is seen. The service must grant `:serve_by_key`, which says
-that a file can be read from its key alone; the bundled services grant it,
-and a Mirror when every child does; a service that needs a blob's state to
-read a file does not. It also needs `:url`. A definition with
-`:tenant_opts` is refused, since a request has a key and no tenant. A
-mount that breaks one of these raises `ArgumentError`, in `init/1` where
-its options show it, else on each request.
-
-`Plug.DiskServe` and `Plug.Redirect` serve by storage key and do not look up the blob. The blob's recorded 
-`content_type` and `filename` are used only where they reach the plug in the 
-request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
+`Plug.DiskServe` serves by storage key and does not look up the blob. The
+blob's recorded `content_type` and `filename` are used only where they
+reach the plug in the request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
 signed token when it has a `:secret` (see [Signed URLs](#signed-urls)) and the 
 filename as `?filename=` otherwise.
 
@@ -284,6 +266,19 @@ headers stored on it; an allowed type is redirected over any service
 with `:url`, and that origin, the bucket's host or a domain in front of
 it, must then not be one your application trusts.
 
+The storage origin carries the decision only for a service that grants
+`:url_disposition`:
+
+- S3 and Azure with `presigned: true` sign it into the URL (S3's
+  `response-content-disposition` and `response-content-type`, Azure's
+  `rscd` and `rsct`), so it is enforced. Azure grants it when it signs the
+  URL itself, not when it uses a configured SAS token.
+- A Disk URL leads to `AshStorage.Plug.DiskServe`. When the Disk service
+  signs URLs (has a `:secret`), the disposition, the filename and the
+  allowed content type travel in the token, and a forced download holds
+  there, so inline rendering needs `inline:` on both mounts.
+- A Mirror grants it when its primary does.
+
 The redirect carries `Cache-Control: no-store`,
 `Referrer-Policy: no-referrer` and no `ETag`, so that no cache keeps the
 service's URL in place of the application's.
@@ -356,8 +351,8 @@ generates it at once.
 
 ## Keys from the request
 
-The key-only plugs take the storage key from the request path and answer `404`, without
-calling the service, for a key that could reach outside the store: an empty
+`Plug.DiskServe` takes the storage key from the request path and answers
+`404`, without reading a file, for a key that could reach outside the store: an empty
 key, one with a control character, one that starts with `/` or `\`, and one
 with a `..` segment. See [Storage keys](storage-keys.md).
 
@@ -370,9 +365,10 @@ apply these defaults to the file response:
 - send every file with `Content-Disposition: attachment` unless its content type is allowed to render inline (by default none is);
 - answer only `GET` and `HEAD`, and `405 Method Not Allowed` otherwise. Answer CORS preflight requests before the mount if you need them.
 
-`AshStorage.Plug.Redirect` sends `nosniff` and answers only `GET` and `HEAD` 
-too, but the file is served by the storage service; see [Redirects](#redirects) 
-for where the disposition is enforced.
+A redirect of `Plug.Blobs` carries `nosniff` too, but the file is served
+by the storage service; see
+[Redirecting to the service](#redirecting-to-the-service) for where the
+disposition is enforced.
 
 ## Allowing inline rendering
 
@@ -404,13 +400,14 @@ forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", inline: ["ima
 
 ## How the content type is chosen
 
-The plugs use the first of these that gives a type:
+`Plug.Blobs` takes the content type from the blob's row, else from the
+extension of its filename. `Plug.DiskServe` uses the first of these that
+gives a type:
 
 | Mount | Sources, in order |
 |---|---|
-| signed, any plug | the token's content type, the extension of the token's filename, the key's extension |
-| unsigned `Plug.DiskServe` | the extension of `?filename=`, the key's extension |
-| unsigned `Plug.Redirect` | the key's extension |
+| signed | the token's content type, the extension of the token's filename, the key's extension |
+| unsigned | the extension of `?filename=`, the key's extension |
 
 When none gives a type, the mount's `:content_type_fallback` is used (default
 `"application/octet-stream"`). A malformed or generic declared type, such as
@@ -421,11 +418,6 @@ signs the blob's recorded content type and filename, so `:inline` also works
 for generated keys, which have no extension. The recorded type is what the
 uploader declared; `nosniff` keeps the browser from reading the file as
 anything else, and the mount's `:inline` list still decides what renders.
-
-On an unsigned mount, generated keys have no extension, so on a
-`Plug.Redirect` mount `:inline` only takes effect for keys with a recognisable
-extension, or through `:content_type_fallback` on a mount that holds one kind
-of file.
 
 On an unsigned `Plug.DiskServe` mount the `filename` parameter is chosen by
 whoever makes the request. With an allowlist that only means choosing between a
@@ -539,39 +531,6 @@ It compares the token's issue time with its expiry, so clocks that differ
 between the instance that signed the URL and the one that serves it do not
 affect it. Keep the service's `expires_in` at or below the mount's maximum, or
 every URL it signs is rejected.
-
-## Redirects
-
-`AshStorage.Plug.Redirect` takes the same `:inline` and 
-`:content_type_fallback` options and decides the same way; see
-[How the content type is chosen](#how-the-content-type-is-chosen). Because the
-browser then fetches the file from the storage service, the plug passes its
-decision to the service's `url/3` as an `AshStorage.Service.UrlOptions`:
-`disposition: :attachment` unless the type is allowed (or the token or, on an
-unsigned mount, the request asks for a download), and `disposition: :inline`
-with the allowed type as `content_type` otherwise. The filename, from the
-token or from `?filename=`, is passed on after cleaning.
-
-The storage origin carries the decision only for a service that grants
-`:url_disposition`:
-
-- S3 and Azure with `presigned: true` sign it into the URL (S3's `response-content-disposition` and `response-content-type`, Azure's `rscd` and `rsct`), so it is enforced. Azure grants it when it signs the URL itself, not when it uses a configured SAS token.
-- A Disk URL leads to `AshStorage.Plug.DiskServe`. When the Disk service signs URLs (has a `:secret`), the disposition, the filename and the allowed content type travel in the token, and a forced download holds there, so inline rendering needs `inline:` on both mounts.
-- A Mirror grants it when its primary does.
-
-When the plug has to force a download and the service does not grant
-`:url_disposition` (S3 or Azure without `presigned: true`, Disk without a
-`:secret`), it answers `403` and logs a warning: the object would be served
-with the headers stored on it, and an uploaded HTML or SVG file could
-render at the storage origin. Serve such a service through
-`AshStorage.Plug.Blobs`, or allow the types on the mount with `:inline`; an allowed type is
-redirected over any service, and that origin (the bucket's host, or a CDN
-domain in front of it) must then not be one your application trusts.
-
-The plug does not ask the service whether the key exists: the storage
-origin answers `404` for a missing key. A service that returns
-`AshStorage.Error.NotFound` gives `404`; any other error gives `502`, and
-the error is logged.
 
 ## Serve user content from a separate origin
 

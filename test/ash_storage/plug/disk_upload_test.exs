@@ -1,5 +1,7 @@
 defmodule AshStorage.Plug.DiskUploadTest do
-  use ExUnit.Case, async: true
+  # A mount on a registered service is configured through the application's
+  # environment, so the module is kept out of the async pool
+  use ExUnit.Case, async: false
 
   import Bitwise
   import Plug.Test
@@ -367,6 +369,74 @@ defmodule AshStorage.Plug.DiskUploadTest do
 
       assert_raise ArgumentError, ~r/invalid :max_lifetime_seconds option 0/, fn ->
         DiskUpload.init(service: service, max_lifetime_seconds: 0)
+      end
+    end
+  end
+
+  describe "a mount on a registered service" do
+    setup %{root: root} do
+      configure({Disk, root: root, upload_url: "/uploads", secret: @secret})
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
+    end
+
+    def tenant_options(_tenant), do: []
+
+    @by_name [blob_resource: AshStorage.Test.Blob, service: :configurable]
+
+    defp configure(definition) do
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: definition]
+      )
+    end
+
+    test "takes an upload for the Disk service the name resolves to",
+         %{root: root, ctx: ctx} do
+      conn = request(target!(ctx, "k"), @data)
+
+      assert DiskUpload.call(conn, DiskUpload.init(@by_name)).status == 201
+      assert File.read!(Path.join(root, "k")) == @data
+    end
+
+    test "a definition changed in the configuration is seen by the next request",
+         %{root: root, ctx: ctx, tmp_dir: tmp_dir} do
+      opts = DiskUpload.init(@by_name)
+      assert DiskUpload.call(request(target!(ctx, "a"), @data), opts).status == 201
+
+      other = Path.join(tmp_dir, "other")
+      configure({Disk, root: other, upload_url: "/uploads", secret: @secret})
+
+      assert DiskUpload.call(request(target!(ctx, "b"), @data), opts).status == 201
+      assert files(root) == ["a"]
+      assert files(other) == ["b"]
+    end
+
+    test "init/1 refuses a name without :blob_resource, and a mount without :service" do
+      assert_raise ArgumentError, ~r/`service: :configurable` names a service, so it needs/, fn ->
+        DiskUpload.init(service: :configurable)
+      end
+
+      assert_raise ArgumentError, ~r/`:service` is required/, fn -> DiskUpload.init([]) end
+    end
+
+    test "a request raises for an entry with :tenant_opts", %{root: root, ctx: ctx} do
+      configure(
+        {Disk,
+         root: root,
+         upload_url: "/uploads",
+         secret: @secret,
+         tenant_opts: {__MODULE__, :tenant_options, []}}
+      )
+
+      assert_raise ArgumentError, ~r/:configurable takes its options from the tenant/, fn ->
+        DiskUpload.call(request(target!(ctx, "k"), @data), DiskUpload.init(@by_name))
+      end
+    end
+
+    test "a request raises for a name the blob resource does not declare", %{ctx: ctx} do
+      opts = DiskUpload.init(blob_resource: AshStorage.Test.Blob, service: :never_declared)
+
+      assert_raise ArgumentError, ~r/never_declared/, fn ->
+        DiskUpload.call(request(target!(ctx, "k"), @data), opts)
       end
     end
   end

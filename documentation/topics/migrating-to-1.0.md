@@ -27,24 +27,6 @@ forward "/files", AshStorage.Plug.DiskServe,
 
 Use `:documents` to add PDFs, or a list of content types. See [Serving files](serving.md).
 
-## Plug.Redirect now asks for downloads
-
-What changed in `AshStorage.Plug.Redirect`:
-
-- It takes the same `:inline` and `:content_type_fallback` options as the other serving plugs.
-- It asks the service for a download unless the key's content type is in `:inline`; for an allowed type it asks for inline rendering with that content type. It passes the decision to `url/3` as `AshStorage.Service.UrlOptions`.
-- Only `attachment` is forwarded from `?disposition=`; `?filename=` is cleaned before forwarding.
-- Only `GET` and `HEAD` are answered; anything else gets `405`. The redirect carries `nosniff`.
-
-The storage origin honours the disposition only where the service puts it into
-the URL, which a service says by granting `:url_disposition`: presigned S3 and
-Azure URLs, and signed Disk URLs. Over a service that does not, a forced
-download is answered with `403`; see "`Plug.Redirect` refuses what the service
-cannot express". Set `inline:` on the mount for the types you want rendered.
-This only works for keys with a recognisable extension, or through
-`:content_type_fallback` on a mount that holds one kind of file; generated keys
-have no extension.
-
 ## Polymorphic attachments are matched on `record_type`
 
 This affects attachment resources with no `belongs_to_resource`, where a row
@@ -299,10 +281,10 @@ What changed: a signed URL carries one `token` parameter,
 `?token=v1.<payload>.<signature>`, in place of `?token=…&expires=…`. The token
 holds the storage key, the issue time, the expiry and, when they are set, the
 disposition, the filename and the content type, and it is bound to the
-`download` purpose. `AshStorage.Plug.Redirect` and
-`AshStorage.Plug.DiskServe` accept only this format. On a signed mount they
-take the disposition, the filename and the content type from the token and
-ignore the `disposition` and `filename` query parameters.
+`download` purpose. `AshStorage.Plug.DiskServe` accepts only this format.
+On a signed mount it takes the disposition, the filename and the content
+type from the token and ignores the `disposition` and `filename` query
+parameters.
 `AshStorage.Token.sign(secret, key, expires_at)` is removed; `sign/3` now takes
 a map of claims, and `verify/3` checks a token.
 
@@ -2489,80 +2471,6 @@ def capabilities(_context), do: []
 def capabilities(_context), do: [:logical_checksum]
 ```
 
-## `Plug.Redirect` refuses what the service cannot express
-
-What changed: `AshStorage.Plug.Redirect` passes its decision to the
-service's `url/3` as `AshStorage.Service.UrlOptions`, where it wrote it into
-the service options. When it has to force a download and the service does
-not grant `:url_disposition`, it answers `403` and logs a warning, since the
-file could otherwise render at the storage origin; S3 and Azure URLs without
-`presigned: true` and Disk URLs without a `:secret` are refused this way.
-A type allowed by `:inline` is still redirected over any service. An
-error from the service gives `502` with the error logged (#91);
-`AshStorage.Error.NotFound` gives `404`; a service that does not grant
-`:url` raises (see "The key-only plugs and `:serve_by_key`"). The plug
-does not ask whether the key exists before it redirects: the storage
-origin answers `404` for a missing key, and a check would cost a request
-to the service per redirect.
-
-Who this affects: applications that mount `Plug.Redirect` over plain S3,
-Azure without presigning, or Disk without a `:secret`, for types not in
-`:inline`.
-
-What to do: set `presigned: true` on S3 or Azure, or a `:secret` on Disk;
-or serve those files through `AshStorage.Plug.Blobs`. See
-[Serving files](serving.md#redirects).
-
-```elixir
-# before: the file was served with whatever headers S3 stored on it
-config :my_app, MyApp.Storage.Blob,
-  services: [s3: {AshStorage.Service.S3, bucket: "uploads"}]
-
-# after: S3 signs the download into the URL
-config :my_app, MyApp.Storage.Blob,
-  services: [s3: {AshStorage.Service.S3, bucket: "uploads", presigned: true}]
-```
-
-## The key-only plugs and `:serve_by_key`
-
-What changed: `AshStorage.Plug.Redirect` serves only from a service that
-grants the new `:serve_by_key` capability: a file can be read from its
-key alone, with no blob row and no state. The bundled services grant it,
-and a Mirror when every child does. The plug also needs `:url`. A mount
-on a service without them raises `ArgumentError` on each request, where
-it answered `502`. A definition with `:tenant_opts` is refused too, since
-a request has a key and no tenant.
-
-The plug can now be mounted on a service the blob resource declares, by
-name, with `blob_resource:`. The name is resolved on each request, so a
-definition in runtime configuration is seen.
-
-Who this affects: custom services mounted under the plug, and
-applications that want the plug to follow the blob resource's
-configuration.
-
-What to do: grant `:serve_by_key` in a custom service that reads a file
-from its key alone, and mount by name where the service is declared:
-
-```elixir
-# before
-forward "/storage", AshStorage.Plug.Redirect,
-  service: {AshStorage.Service.S3, bucket: "uploads"}
-
-# after: the same tuple still works, or the declared service
-forward "/storage", AshStorage.Plug.Redirect,
-  blob_resource: MyApp.Storage.Blob,
-  service: :primary
-```
-
-```elixir
-# in a custom service
-@impl true
-def capabilities(_ctx), do: [:logical_checksum, :serve_by_key, :url]
-```
-
-See [Serving files](serving.md#the-plugs).
-
 ## S3 requests carry the key percent-encoded
 
 What changed: `AshStorage.Service.S3` percent-encodes the key in every
@@ -3813,19 +3721,25 @@ forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secrets: secr
 forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secret: secret
 ```
 
-## `Plug.Proxy` is removed
+## `Plug.Proxy` and `Plug.Redirect` are removed
 
-What changed: `AshStorage.Plug.Proxy` is removed (#105).
-`AshStorage.Plug.Blobs` serves through the application in its place: it
-finds the blob by its row, from a signed URL that names the blob, and
-sends the file with the headers of the row, `Content-Length` and
-`ETag` included, and answers ranges.
+What changed: `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` are
+removed (#105), and so is the `:serve_by_key` capability, which said that
+a service could serve a file from its key alone for them.
+`AshStorage.Plug.Blobs` serves in their place: it finds the blob by its
+row, from a signed URL that names the blob, and sends the file with the
+headers of the row, `Content-Length` and `ETag` included, and answers
+ranges; with `:redirect` it redirects to the service's URL instead (#116).
 
-Who this affects: applications that mount `Plug.Proxy`. What the
-`Plug.Blobs` mount does not do: it has no unsigned form, and every URL
-expires; it is mounted on a blob resource, not on a `{module, options}`
-tuple, and serves only keys that a blob row has; it takes no
-`:content_type_fallback`, since the content type comes from the row.
+Who this affects: applications that mount either plug, and custom
+services that grant `:serve_by_key`. What the `Plug.Blobs` mount does not
+do: it has no unsigned form, and every URL expires; it is mounted on a
+blob resource, not on a `{module, options}` tuple, and serves only keys
+that a blob row has; it takes no `:content_type_fallback`, since the
+content type comes from the row. A redirect is always `302`, as there is
+no `:status`; a `HEAD` is answered from the row, not redirected; and a
+download that the service's URL cannot force is `502`, logged, where
+`Plug.Redirect` answered `403`.
 
 What to do: mount `Plug.Blobs`, give the blob resource a
 `signing_secret` and the mount's path as its `base_url`, and point the
@@ -3842,6 +3756,25 @@ forward "/storage", AshStorage.Plug.Proxy,
 forward "/storage/blobs", AshStorage.Plug.Blobs,
   blob_resource: MyApp.Storage.Blob,
   inline: :images
+```
+
+For `Plug.Redirect`, do the same, and list the services whose blobs are
+redirected. The service's URL lives no longer than the token, but at
+least 60 seconds; see
+[Redirecting to the service](serving.md#redirecting-to-the-service):
+
+```elixir
+# before
+forward "/storage", AshStorage.Plug.Redirect,
+  blob_resource: MyApp.Storage.Blob,
+  service: :primary,
+  inline: :images
+
+# after
+forward "/storage/blobs", AshStorage.Plug.Blobs,
+  blob_resource: MyApp.Storage.Blob,
+  inline: :images,
+  redirect: [:primary]
 ```
 
 ```elixir
@@ -3910,5 +3843,18 @@ their token, an hour by default, and stop working with the mount.
 Files that no blob row has: serve them from a plug of the application
 that finds the service with `AshStorage.Services.fetch/3` and reads the
 file with the service's `stream/3`, with whatever check the files need.
+
+A custom service that grants `:serve_by_key`: remove it from
+`capabilities/1`. The name is no longer a capability, and a service that
+lists it raises `ArgumentError` at its first call that reads the
+capabilities.
+
+```elixir
+# before
+def capabilities(_ctx), do: [:logical_checksum, :serve_by_key, :url]
+
+# after
+def capabilities(_ctx), do: [:logical_checksum, :url]
+```
 
 See [Serving blobs through the application](serving.md#serving-blobs-through-the-application).

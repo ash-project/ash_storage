@@ -103,8 +103,8 @@ defmodule AshStorage.Pipeline.BlobUrl do
           "invalid :expires_in option #{inspect(other)}. Expected a positive integer"
   end
 
-  # A disposition needs the service's `:url_disposition`, as for
-  # `AshStorage.Plug.Redirect`; the lifetime is the service's.
+  # A disposition needs the service's `:url_disposition`, as for a
+  # redirect of `AshStorage.Plug.Blobs`; the lifetime is the service's.
   defp service_url(blob, {module, ctx}, disposition) do
     ctx = %{ctx | content_type: blob.content_type, filename: blob.filename}
 
