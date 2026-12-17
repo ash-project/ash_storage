@@ -493,6 +493,25 @@ defmodule AshStorage.Service.DiskTest do
       assert claims["e"] - claims["i"] == 3600
     end
 
+    test "`expires_in` of the URL options shortens the URL's life and never lengthens it",
+         %{root: root} do
+      lifetime = fn service_opts, options ->
+        ctx = Context.new([root: root, base_url: "/storage", secret: @secret] ++ service_opts)
+        {_url, claims} = signed_claims("k", ctx, options)
+        claims["e"] - claims["i"]
+      end
+
+      assert lifetime.([], []) == 3600
+      assert lifetime.([], expires_in: 90) == 90
+      assert lifetime.([], expires_in: 7200) == 3600
+      assert lifetime.([expires_in: 600], expires_in: 90) == 90
+      assert lifetime.([expires_in: 600], expires_in: 3600) == 600
+
+      # an unsigned URL does not expire
+      ctx = Context.new(root: root, base_url: "/storage")
+      assert url!(Disk, "k", ctx, expires_in: 90) == "/storage/k"
+    end
+
     test "the URL options win over the service options for a signed URL; nil leaves them",
          %{root: root} do
       ctx =

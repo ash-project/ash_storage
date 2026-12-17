@@ -193,6 +193,15 @@ service and its options:
 | `AshStorage.Service.Mirror` | no | when every child does | as its primary | as its primary |
 | `AshStorage.Service.Test` | yes | yes | yes | yes |
 
+A URL that expires lives the service's `:expires_in`, or the `expires_in`
+of the `AshStorage.Service.UrlOptions` when that is shorter: S3 and
+AzureBlob with `presigned: true`, and Disk with `:secret`. A Mirror passes
+the options to its primary, and its errors back. Without those options
+the URL does not expire. A URL from AzureBlob with a configured SAS token
+expires when the token does, so asked for one with an `expires_in`, it
+returns `AshStorage.Error.Unsupported` with the reason
+`:expires_in_with_sas_token` and no URL.
+
 Disk, S3 and AzureBlob read a file as the stream is consumed, a chunk at
 a time. S3 reads a range with its `Range` header and AzureBlob with
 `x-ms-range`. A stream from S3 or AzureBlob can be read once, and is
@@ -333,7 +342,12 @@ root: "/var/files"}`.
   service cannot tell.
 - `delete/2` returns `:ok`, also for a key that holds no file.
 - `url/3` and `direct_upload/3`, when the service grants `:url` and
-  `:direct_upload`.
+  `:direct_upload`. A service whose URLs expire either gives a URL that
+  lives no longer than the `expires_in` of the
+  `AshStorage.Service.UrlOptions`, when it is given, or returns an error
+  and no URL: `AshStorage.Plug.Blobs` passes it when it redirects, so that
+  the URL does not outlive the application's. A service whose URLs never
+  expire ignores it.
 
 ### Errors
 

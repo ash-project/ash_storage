@@ -119,6 +119,24 @@ defmodule AshStorage.Pipeline.BlobUrl do
     end
   end
 
+  @doc """
+  The service's URL that `AshStorage.Plug.Blobs` redirects `blob` to, with
+  `options` as the plug decided them. The service must grant `:url`, and
+  `:url_disposition` for a forced download; an inline disposition is passed
+  to a service without it, which serves the file as it does by default.
+  """
+  @spec redirect_url(struct(), {module(), AshStorage.Service.Context.t()}, struct()) ::
+          {:ok, String.t()} | {:error, term()}
+  def redirect_url(blob, {module, ctx}, %AshStorage.Service.UrlOptions{} = options) do
+    ctx = %{ctx | content_type: blob.content_type, filename: blob.filename}
+    forced = if options.disposition == :attachment, do: :attachment
+
+    with :ok <- AshStorage.Pipeline.Service.check_grant(module, ctx, :url, :url),
+         :ok <- disposition_granted(module, ctx, forced) do
+      AshStorage.Pipeline.Service.url(module, blob.key, ctx, options)
+    end
+  end
+
   defp disposition_granted(_module, _ctx, nil), do: :ok
 
   defp disposition_granted(module, ctx, _disposition),

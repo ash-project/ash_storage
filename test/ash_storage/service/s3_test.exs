@@ -141,6 +141,32 @@ defmodule AshStorage.Service.S3Test do
     end
   end
 
+  describe "url/3" do
+    test "`expires_in` of the URL options shortens the URL's life and never lengthens it" do
+      expires = fn service_opts, options ->
+        ctx =
+          Context.new(
+            [
+              bucket: "test-bucket",
+              region: "us-east-1",
+              access_key_id: "AKIA",
+              secret_access_key: "s",
+              presigned: true
+            ] ++ service_opts
+          )
+
+        {:ok, url} = S3.url("k", ctx, struct!(AshStorage.Service.UrlOptions, options))
+        URI.decode_query(URI.parse(url).query)["X-Amz-Expires"]
+      end
+
+      assert expires.([], []) == "86400"
+      assert expires.([], expires_in: 90) == "90"
+      assert expires.([], expires_in: 100_000) == "86400"
+      assert expires.([expires_in: 600], expires_in: 90) == "90"
+      assert expires.([expires_in: 600], expires_in: 3600) == "600"
+    end
+  end
+
   describe "direct_upload/3" do
     @md5 Base.encode64(:erlang.md5("hello"))
     @sha256 Base.encode64(:crypto.hash(:sha256, "hello"))
