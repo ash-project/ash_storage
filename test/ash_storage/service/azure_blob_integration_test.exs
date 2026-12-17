@@ -444,31 +444,61 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
   end
 
-  describe "Proxy plug with Azure Blob" do
-    test "serves file through proxy" do
-      key = unique_key()
-      AzureBlob.upload(key, source("proxy azure content"), ctx())
+  describe "`Plug.Blobs` with Azure Blob" do
+    setup do
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [configurable: {AshStorage.Service.AzureBlob, @service_opts}]
+      )
 
-      plug_opts =
-        AshStorage.Plug.Proxy.init(service: {AshStorage.Service.AzureBlob, @service_opts})
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
 
-      conn =
-        Plug.Test.conn(:get, "/#{key}")
-        |> AshStorage.Plug.Proxy.call(plug_opts)
+      post =
+        AshStorage.Test.ConfigurablePost
+        |> Ash.Changeset.for_create(:create, %{title: "served"})
+        |> Ash.create!()
 
-      assert conn.status == 200
-      assert conn.resp_body == "proxy azure content"
+      {:ok, %{blob: blob}} =
+        AshStorage.Operations.attach(post, :avatar, "served azure-blob content",
+          filename: "served.txt",
+          content_type: "text/plain"
+        )
+
+      token =
+        AshStorage.Token.sign(
+          %{"b" => to_string(blob.id), "m" => inspect(AshStorage.Test.Blob)},
+          AshStorage.Test.Helpers.signing_secret(),
+          purpose: :serve_blob
+        )
+
+      %{blob: blob, path: "/" <> token}
     end
 
-    test "returns 404 for missing key through proxy" do
-      plug_opts =
-        AshStorage.Plug.Proxy.init(service: {AshStorage.Service.AzureBlob, @service_opts})
-
+    test "serves a blob's file", %{path: path} do
       conn =
-        Plug.Test.conn(:get, "/#{unique_key()}")
-        |> AshStorage.Plug.Proxy.call(plug_opts)
+        Plug.Test.conn(:get, path)
+        |> AshStorage.Plug.Blobs.call(
+          AshStorage.Plug.Blobs.init(blob_resource: AshStorage.Test.Blob)
+        )
 
-      assert conn.status == 404
+      assert conn.status == 200
+      assert conn.resp_body == "served azure-blob content"
+    end
+
+    test "returns 404 for a blob whose file is missing", %{blob: blob, path: path} do
+      :ok = AzureBlob.delete(blob.key, ctx())
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn =
+            Plug.Test.conn(:get, path)
+            |> AshStorage.Plug.Blobs.call(
+              AshStorage.Plug.Blobs.init(blob_resource: AshStorage.Test.Blob)
+            )
+
+          assert conn.status == 404
+        end)
+
+      assert log =~ "its service has no file for it"
     end
   end
 

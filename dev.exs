@@ -8,8 +8,7 @@ s3_bucket = "ash-storage-dev"
 s3_access_key = "rustfsadmin"
 s3_secret_key = "rustfsadmin"
 
-# The :s3 service of Demo.Blob and the /s3_files mount read their credentials
-# from these variables.
+# The :s3 service of Demo.Blob reads its credentials from these variables.
 System.put_env("ASH_STORAGE_DEV_S3_ACCESS_KEY_ID", s3_access_key)
 System.put_env("ASH_STORAGE_DEV_S3_SECRET_ACCESS_KEY", s3_secret_key)
 
@@ -548,14 +547,9 @@ defmodule DemoWeb.Router do
     live "/", DemoWeb.HomeLive
   end
 
-  forward "/s3_files", AshStorage.Plug.Proxy,
-    service:
-      {AshStorage.Service.S3,
-       bucket: "ash-storage-dev",
-       region: "us-east-1",
-       access_key_id_env: "ASH_STORAGE_DEV_S3_ACCESS_KEY_ID",
-       secret_access_key_env: "ASH_STORAGE_DEV_S3_SECRET_ACCESS_KEY",
-       endpoint_url: "http://localhost:19000"}
+  forward "/blobs", AshStorage.Plug.Blobs,
+    blob_resource: Demo.Blob,
+    inline: :images
 
   forward "/disk_files", AshStorage.Plug.DiskServe,
     root: "tmp/dev_storage",

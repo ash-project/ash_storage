@@ -135,8 +135,8 @@ limits:
   must not raise;
 - it must give the same answer for a tenant for as long as files are
   stored under the name, as any definition must;
-- `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` cannot serve a
-  name with `:tenant_opts`: a request has a key and no tenant.
+- `AshStorage.Plug.Redirect` cannot serve a name with `:tenant_opts`: a
+  request has a key and no tenant.
 
 See "Options from the tenant" in `AshStorage.Services`.
 
