@@ -37,11 +37,10 @@ defmodule AshStorage.Service.Mirror do
   | `stream/3`, `head/2` | The primary; at `AshStorage.Error.NotFound` the next child. Other errors are returned as they are. |
   | `url/3` | The primary's; an error when the primary does not grant `:url`. |
 
-  A Mirror grants `:logical_checksum`, `:range` and `:serve_by_key` each
-  when every child grants it, since a read can fall through to any of
-  them, and `:url` and
-  `:url_disposition` each when the primary grants it, since its URLs are the
-  primary's. It grants no other capability, so it takes no direct uploads:
+  A Mirror grants `:logical_checksum` and `:range` each when every child
+  grants it, since a read can fall through to any of them, and `:url` and
+  `:url_disposition` each when the primary grants it, since its URLs are
+  the primary's. It grants no other capability, so it takes no direct uploads:
   `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on a Mirror.
 
@@ -181,7 +180,7 @@ defmodule AshStorage.Service.Mirror do
       [{primary, primary_ctx} | _] = children
 
       every_child =
-        Enum.filter([:logical_checksum, :range, :serve_by_key], fn capability ->
+        Enum.filter([:logical_checksum, :range], fn capability ->
           Enum.all?(children, fn {module, child_ctx} ->
             AshStorage.Pipeline.Service.granted?(module, child_ctx, capability)
           end)

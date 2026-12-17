@@ -74,6 +74,21 @@ defmodule AshStorage.Plug.BlobsRedirectTest do
       do: {:ok, URI.parse("https://bad.storage.test/file?sig=returned-signature")}
   end
 
+  # Cannot make a URL: its credentials are missing
+  defmodule FailingUrlService do
+    @moduledoc false
+    use AshStorage.Test.StubService
+
+    @impl true
+    def capabilities(_ctx), do: [:url, :url_disposition]
+
+    @impl true
+    def url(key, _ctx, _options),
+      do:
+        {:error,
+         %AshStorage.Error.Invalid{operation: :url, key: key, reason: :missing_credentials}}
+  end
+
   defmodule Storage do
     @moduledoc false
     use AshStorage.Test.StorageResources,
@@ -102,7 +117,8 @@ defmodule AshStorage.Plug.BlobsRedirectTest do
              sas_token: "?sv=2020-12-06&sp=r&sig=configured-signature"
            ]},
         mirror: {AshStorage.Service.Mirror, primary: :sent, mirrors: [:no_disposition]},
-        mirror_sas: {AshStorage.Service.Mirror, primary: :azure_sas, mirrors: [:sent]}
+        mirror_sas: {AshStorage.Service.Mirror, primary: :azure_sas, mirrors: [:sent]},
+        failing: {AshStorage.Plug.BlobsRedirectTest.FailingUrlService, []}
       ]
   end
 
@@ -152,7 +168,10 @@ defmodule AshStorage.Plug.BlobsRedirectTest do
 
   def tenant_options(tenant), do: [base_url: "http://#{tenant}.storage.test"]
 
-  @opts [blob_resource: Storage.Blob, redirect: [:test, :no_disposition, :no_url, :missing]]
+  @opts [
+    blob_resource: Storage.Blob,
+    redirect: [:test, :no_disposition, :no_url, :missing, :failing]
+  ]
 
   defp stored!(data, attrs \\ %{}) do
     attrs =
@@ -305,6 +324,15 @@ defmodule AshStorage.Plug.BlobsRedirectTest do
 
     log = capture_log(fn -> assert_refused(request(path(blob)), 404) end)
     assert log =~ "its service has no file for it"
+  end
+
+  test "an error of `url/3` is a 502, logged" do
+    blob = stored!("%PDF", %{service_name: "failing"})
+
+    log = capture_log(fn -> assert_refused(request(path(blob)), 502) end)
+    assert log =~ inspect(blob.id)
+    assert log =~ "its service gave no URL to redirect to"
+    assert log =~ "missing_credentials"
   end
 
   test "the redirect is not kept by a cache" do

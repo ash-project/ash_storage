@@ -104,8 +104,8 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum`, `:range`, `:serve_by_key` and
-    `:url`. `stream/3` reads the blob as the stream is consumed, a chunk at
+    `:direct_upload`, `:logical_checksum`, `:range` and `:url`. `stream/3`
+    reads the blob as the stream is consumed, a chunk at
     a time, and a range with Azure's `x-ms-range` header. Not
     `:direct_upload` when a SAS token is configured, by `:sas_token` or the
     environment variable `:sas_token_env` names.
@@ -151,13 +151,13 @@ if Code.ensure_loaded?(Req) do
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       cond do
         resolve_sas_token(opts) != :error ->
-          [:logical_checksum, :range, :serve_by_key, :url]
+          [:logical_checksum, :range, :url]
 
         Keyword.get(opts, :presigned, false) ->
-          [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition]
+          [:direct_upload, :logical_checksum, :range, :url, :url_disposition]
 
         true ->
-          [:direct_upload, :logical_checksum, :range, :serve_by_key, :url]
+          [:direct_upload, :logical_checksum, :range, :url]
       end
     end
 
