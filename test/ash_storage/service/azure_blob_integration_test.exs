@@ -363,6 +363,56 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
     end
   end
 
+  describe "`Plug.Blobs` redirecting to Azure Blob" do
+    test "a redirected URL gives the file, and a part of it" do
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [
+          configurable:
+            {AshStorage.Service.AzureBlob, Keyword.put(@service_opts, :presigned, true)}
+        ]
+      )
+
+      post =
+        AshStorage.Test.ConfigurablePost
+        |> Ash.Changeset.for_create(:create, %{title: "redirected"})
+        |> Ash.create!()
+
+      {:ok, %{blob: blob}} =
+        AshStorage.Operations.attach(post, :avatar, "redirected azure content",
+          filename: "redirected.txt",
+          content_type: "text/plain"
+        )
+
+      token =
+        AshStorage.Token.sign(
+          %{"b" => to_string(blob.id), "m" => inspect(AshStorage.Test.Blob)},
+          AshStorage.Test.Helpers.signing_secret(),
+          purpose: :serve_blob
+        )
+
+      plug_opts =
+        AshStorage.Plug.Blobs.init(blob_resource: AshStorage.Test.Blob, redirect: [:configurable])
+
+      conn = AshStorage.Plug.Blobs.call(Plug.Test.conn(:get, "/" <> token), plug_opts)
+      assert conn.status == 302
+      [location] = Plug.Conn.get_resp_header(conn, "location")
+
+      assert {:ok, %{status: 200, body: "redirected azure content", headers: headers}} =
+               Req.get(location, decode_body: false, retry: false)
+
+      assert headers["content-disposition"] == [~s(attachment; filename="redirected.txt")]
+
+      assert {:ok, %{status: 206, body: "dire"}} =
+               Req.get(location,
+                 headers: [{"range", "bytes=2-5"}],
+                 decode_body: false,
+                 retry: false
+               )
+    after
+      Application.delete_env(:ash_storage, AshStorage.Test.Blob)
+    end
+  end
+
   describe "prefix option" do
     test "prefixes keys in storage" do
       key = unique_key()

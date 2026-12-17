@@ -901,6 +901,16 @@ defmodule AshStorage.Plug.BlobsTest do
       end
     end
 
+    test "refuses an option given twice as given twice" do
+      error =
+        assert_raise ArgumentError, fn ->
+          Blobs.init([inline: :none] ++ @opts ++ [inline: :images])
+        end
+
+      assert Exception.message(error) =~ "options given more than once: [:inline]"
+      refute Exception.message(error) =~ "unknown"
+    end
+
     test "refuses a missing blob resource, or a module that is not one" do
       assert_raise ArgumentError, ~r/`:blob_resource` is required/, fn -> Blobs.init([]) end
 
