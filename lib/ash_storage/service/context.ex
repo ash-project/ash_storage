@@ -35,6 +35,9 @@ defmodule AshStorage.Service.Context do
     is for; `nil` when unknown. `url/3` gets it in its
     `AshStorage.Service.UrlOptions` as well, and an upload's filename is in
     the source `upload/3` gets.
+  - `:parents` - the names of the services this one was reached through by
+    `AshStorage.Services.child/2`, the nearest first; `[]` for a service
+    the library calls itself
 
   The checksum an upload is verified against is in the source as well:
   `AshStorage.Service.Source`.
@@ -56,7 +59,8 @@ defmodule AshStorage.Service.Context do
     :tenant,
     :content_type,
     :filename,
-    service_opts: []
+    service_opts: [],
+    parents: []
   ]
 
   @type t :: %__MODULE__{
@@ -70,7 +74,8 @@ defmodule AshStorage.Service.Context do
           tenant: term(),
           content_type: String.t() | nil,
           filename: String.t() | nil,
-          service_opts: keyword()
+          service_opts: keyword(),
+          parents: [atom()]
         }
 
   @doc """
