@@ -529,8 +529,9 @@ headers before the call.
 
 ## Signed blob ids
 
-A signed blob id is an `AshStorage.Token` of the purpose `attach_blob`, signed
-with the blob resource's `signing_secret`. It names:
+A signed blob id is a token for attaching, signed with the blob resource's
+`signing_secret`, which takes the forms of the `:secret` of a mount (see
+[Secrets](serving.md#secrets)); a list rotates it. It names:
 
 - the blob;
 - the host resource, by its module name, and the attachment;

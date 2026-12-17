@@ -284,27 +284,36 @@ disposition, the filename and the content type, and it is bound to the
 `download` purpose. `AshStorage.Plug.DiskServe` accepts only this format.
 On a signed mount it takes the disposition, the filename and the content
 type from the token and ignores the `disposition` and `filename` query
-parameters.
-`AshStorage.Token.sign(secret, key, expires_at)` is removed; `sign/3` now takes
-a map of claims, and `verify/3` checks a token.
+parameters. The module AshStorage.Token is internal (#105): code outside the
+library no longer signs or verifies tokens.
 
 Who this affects: every application with a `:secret` on a serving plug or on
 the Disk service. Signed URLs issued before the upgrade get `403`; by default
 they last an hour. During a rolling deploy, instances on the old and the new
-version reject each other's URLs. Code that called `Token.sign/3` with a
-secret, a key and an expiry, or that added `disposition` or `filename` to a
-signed URL by hand, also has to change.
+version reject each other's URLs. Code that called `Token.sign/3`, or that
+added `disposition` or `filename` to a signed URL by hand, also has to change.
 
 What to do: deploy all instances together, or accept that signed URLs fail
-for up to their lifetime. Build URLs with `AshStorage.Token.signed_url/4` and
-pass the response parameters to it instead of appending them:
+for up to their lifetime. Build the URL of a blob with
+`AshStorage.Operations.blob_url/2`, which signs the blob's filename and
+content type, and pass a download to it instead of appending it:
 
 ```elixir
-AshStorage.Token.signed_url("/files/#{key}", secret, key,
-  disposition: "attachment",
-  filename: "report.pdf",
-  content_type: "application/pdf"
-)
+{:ok, url} = AshStorage.Operations.blob_url(blob, disposition: :attachment)
+```
+
+For a file under the mount's root that has no blob row, call the Disk
+service's `url/3` with the mount's `:secret`; it gives a URL that
+`AshStorage.Plug.DiskServe` serves:
+
+```elixir
+ctx = AshStorage.Service.Context.new(root: root, base_url: "/files", secret: secret)
+
+{:ok, url} =
+  AshStorage.Service.Disk.url("exports/report.csv", ctx, %AshStorage.Service.UrlOptions{
+    disposition: :attachment,
+    filename: "report.csv"
+  })
 ```
 
 ## Signed Disk URLs carry the blob's content type
@@ -2071,10 +2080,10 @@ Who this affects: code that read `:blob` from the result, matched it as a
 plain map with keys it no longer has, or read `:fields` as a list.
 
 What to do: hand the struct, or the fields you need, to the client; it
-encodes to JSON as it is. Where server code needs the blob row, verify the
-signed blob id with `AshStorage.Token.verify/3`, the blob resource's
-`signing_secret` and `purpose: :attach_blob`, and read the blob whose key is
-in the `b` claim. Read `:fields` as a map. A service of your own sets
+encodes to JSON as it is. Where server code needs the blob row, take it
+from the attach: once the action with `attach_blob/2` has attached the
+upload, load the attachment with its blob. `AshStorage.Operations.blob_url/2`
+gives its URL. Read `:fields` as a map. A service of your own sets
 `:expires_at` in the target it returns, for the struct to carry (see "A
 direct upload takes a request and returns a target").
 

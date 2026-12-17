@@ -310,8 +310,8 @@ defmodule AshStorage.Operations do
   @doc """
   Sign an id for `blob`, for the attachment `attachment_name` of `resource`.
 
-  A signed blob id is an `AshStorage.Token` of the purpose `attach_blob`,
-  signed with the blob resource's `signing_secret`. It names the blob, the
+  A signed blob id is a token for attaching, signed with the blob
+  resource's `signing_secret`. It names the blob, the
   host resource, the attachment and the tenant of the call, and with
   `bind_actor?: true` the actor of the call. It expires. Its claims are
   readable by whoever holds it: the blob's key is in it, in clear.
