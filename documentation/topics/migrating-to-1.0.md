@@ -4,14 +4,14 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
 
 ## Serving plugs now download by default
 
-What changed in `AshStorage.Plug.DiskServe` and `AshStorage.Plug.Proxy`:
+What changed in `AshStorage.Plug.DiskServe`:
 
 - Every response carries `X-Content-Type-Options: nosniff`.
 - `Content-Disposition` is always set. It is `attachment` unless the content type is in the mount's new `:inline` option, which defaults to `:none`.
 - `?disposition=inline` has no effect; `?disposition=attachment` still forces a download.
 - The `?filename=` value is encoded per RFC 6266, with quotes, backslashes, control characters and path separators removed.
 - Only `GET` and `HEAD` are answered; anything else gets `405`. Answer CORS preflight requests before the mount.
-- `:content_type_fallback` is now used, and `Plug.DiskServe` accepts it too.
+- It accepts `:content_type_fallback`.
 
 Who this affects: links that open a file in the browser, and `<iframe>`, 
 `<embed>` or `<object>` previews, now download the file. `Content-Disposition` 
@@ -25,8 +25,7 @@ forward "/files", AshStorage.Plug.DiskServe,
   inline: :images
 ```
 
-Use `:documents` to add PDFs, or a list of content types. A `Plug.Proxy` mount 
-can only tell the type of keys with an extension. See [Serving files](serving.md).
+Use `:documents` to add PDFs, or a list of content types. See [Serving files](serving.md).
 
 ## Plug.Redirect now asks for downloads
 
@@ -246,7 +245,7 @@ for example a web server that serves the storage root itself, or a backup job
 that runs under its own account.
 
 What to do: nothing, when only the application reads the files (through
-`AshStorage.Plug.DiskServe` or `AshStorage.Plug.Proxy`). Otherwise set
+`AshStorage.Plug.DiskServe` or `AshStorage.Plug.Blobs`). Otherwise set
 `owner_only: false` on the service and control the modes with the umask as
 before:
 
@@ -300,7 +299,7 @@ What changed: a signed URL carries one `token` parameter,
 `?token=v1.<payload>.<signature>`, in place of `?token=…&expires=…`. The token
 holds the storage key, the issue time, the expiry and, when they are set, the
 disposition, the filename and the content type, and it is bound to the
-`download` purpose. `AshStorage.Plug.Proxy`, `AshStorage.Plug.Redirect` and
+`download` purpose. `AshStorage.Plug.Redirect` and
 `AshStorage.Plug.DiskServe` accept only this format. On a signed mount they
 take the disposition, the filename and the content type from the token and
 ignore the `disposition` and `filename` query parameters.
@@ -2511,7 +2510,7 @@ Azure without presigning, or Disk without a `:secret`, for types not in
 `:inline`.
 
 What to do: set `presigned: true` on S3 or Azure, or a `:secret` on Disk;
-or serve those files through `AshStorage.Plug.Proxy`. See
+or serve those files through `AshStorage.Plug.Blobs`. See
 [Serving files](serving.md#redirects).
 
 ```elixir
@@ -2526,21 +2525,20 @@ config :my_app, MyApp.Storage.Blob,
 
 ## The key-only plugs and `:serve_by_key`
 
-What changed: `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` serve
-only from a service that grants the new `:serve_by_key` capability: a file
-can be read from its key alone, with no blob row and no state. The bundled
-services grant it, and a Mirror when every child does. `Plug.Redirect`
-also needs `:url`. A mount on a service without them raises
-`ArgumentError` on each request, where `Plug.Redirect` answered `502`. A
-definition with `:tenant_opts` is refused too, since a request has a key
-and no tenant.
+What changed: `AshStorage.Plug.Redirect` serves only from a service that
+grants the new `:serve_by_key` capability: a file can be read from its
+key alone, with no blob row and no state. The bundled services grant it,
+and a Mirror when every child does. The plug also needs `:url`. A mount
+on a service without them raises `ArgumentError` on each request, where
+it answered `502`. A definition with `:tenant_opts` is refused too, since
+a request has a key and no tenant.
 
-The plugs can now be mounted on a service the blob resource declares, by
+The plug can now be mounted on a service the blob resource declares, by
 name, with `blob_resource:`. The name is resolved on each request, so a
 definition in runtime configuration is seen.
 
-Who this affects: custom services mounted under either plug, and
-applications that want the plugs to follow the blob resource's
+Who this affects: custom services mounted under the plug, and
+applications that want the plug to follow the blob resource's
 configuration.
 
 What to do: grant `:serve_by_key` in a custom service that reads a file
@@ -2548,11 +2546,11 @@ from its key alone, and mount by name where the service is declared:
 
 ```elixir
 # before
-forward "/storage", AshStorage.Plug.Proxy,
+forward "/storage", AshStorage.Plug.Redirect,
   service: {AshStorage.Service.S3, bucket: "uploads"}
 
 # after: the same tuple still works, or the declared service
-forward "/storage", AshStorage.Plug.Proxy,
+forward "/storage", AshStorage.Plug.Redirect,
   blob_resource: MyApp.Storage.Blob,
   service: :primary
 ```
@@ -2983,68 +2981,6 @@ than 50 reads of an endpoint are open at once.
 {:req, "~> 0.7"}
 ```
 
-## `AshStorage.Plug.Proxy` sends a file as it is read
-
-What changed (#90): `AshStorage.Plug.Proxy` sends a file as the service
-reads it, in chunks, where it read the whole file into memory and then
-sent it. Three things change for a client:
-
-- The response carries no `Content-Length`; over HTTP/1.1 it is chunked.
-- A `HEAD` opens the file to learn that it is there and closes it unread,
-  where it read the whole file. Its response carries no `Content-Length`
-  either.
-- A failure of the service after the first chunk was sent can no longer
-  be a `502`, since the status has been sent. The plug raises the error,
-  and the response is not completed. A client that speaks HTTP/1.1 or
-  later sees a transfer that failed, not a file that looks complete:
-  over HTTP/1.1 at once, and over HTTP/2, under Bandit 1.15.0, only when
-  the connection closes, which was a minute later in the run. An
-  HTTP/1.0 request is answered without chunking, its body ended by the
-  close of the connection, so there a failure in the middle ends the
-  file early and cleanly; a proxy in front of the application that
-  speaks HTTP/1.0 to it passes such a file on as if it were complete. A
-  failure before the first chunk is a `502` as before, and a missing
-  file a `404`.
-
-When the client leaves, the plug stops reading. Under Bandit 1.15.0, a
-service that failed after two chunks of three gave curl 8.7.1
-`transfer closed with outstanding read data remaining` at once over
-HTTP/1.1, and a short file with exit status 0 over HTTP/1.0; Req, over
-HTTP/1.1, gave `%Req.TransportError{reason: :closed}`. Over HTTP/2 the
-stream was neither ended nor reset, and curl reported
-`Transferred a partial file` only when the connection closed, 60 seconds
-after the failure in the run. This was not run behind Cowboy.
-
-On S3 and Azure a download holds one connection of the service's read
-pool (see "S3 and Azure need Req 0.7") until the client has the file,
-and for as long as the server waits on a client that stopped reading;
-[Serving files](serving.md#how-plug-proxy-sends-a-file) says how long
-that was under Bandit 1.15. With `:read_pool_size` downloads open, the
-next read of that service waits `:read_pool_timeout` and the request
-gets `502`; whole reads such as analyses and variants fail the same way.
-Uploads, `head/2` and deletes are not held up. On an unsigned mount
-anyone can hold the read pool.
-
-Who this affects: clients and caches in front of the plug that need
-`Content-Length`, such as a download that shows its progress; proxies in
-front of the application that speak HTTP/1.0 to it; code that expected a
-`502` for every failure of the service; error reporting, which now sees
-the raised error; clients over HTTP/2 under Bandit 1.15.0, which wait
-for the connection to close before they see the failure; applications
-with many or slow downloads through the plug, and unsigned mounts.
-
-What to do: nothing, in most applications. Where a client needs the
-length, serve the file from the service's URL with
-`AshStorage.Plug.Redirect`. Have a proxy in front speak HTTP/1.1 to the
-application, not HTTP/1.0: a proxy that speaks HTTP/1.0 to the
-application passes a file that failed half-way on as complete, and a
-client of the application over HTTP/1.1, as such a proxy is, saw the
-failure at once, where one over HTTP/2 waited a minute. What such a
-proxy then tells the client in front of it was not run. Raise
-`:read_pool_size` for many downloads at once, and sign a mount that
-strangers can reach. Expect an error in the logs for a transfer that
-failed half-way.
-
 ## A variant's URL no longer generates it
 
 What changed (#74):
@@ -3184,10 +3120,6 @@ asked. Each exception has `:service`, `:operation` and `:key`, and some a
 error. None holds a response body or an option value. Each is reported
 inside the Ash error of its class when it leaves an action, so
 `Exception.message/1` of the action's error names it.
-
-`AshStorage.Plug.Proxy` answers `404` for `NotFound` and `502` for any other
-error. A Disk key that names a directory or a path below a file now gets
-`404` there, as it does from `AshStorage.Plug.DiskServe`, where it got `502`.
 
 Who this affects: code that matches the error of
 `AshStorage.Operations.download/2`, `stream_download/2` or a service
@@ -3560,9 +3492,8 @@ when every child does.
 
 The library reads a whole file through the stream: `AshStorage.Operations.download/2`
 collects it and verifies the bytes, and returns an error raised in the
-middle of the read as `{:error, error}`. `AshStorage.Plug.Proxy` sends the
-stream as it reads it; see "`AshStorage.Plug.Proxy` sends a file as it is
-read". A service error from a read names the operation `:stream`,
+middle of the read as `{:error, error}`. `AshStorage.Plug.Blobs` sends the
+stream as it reads it. A service error from a read names the operation `:stream`,
 where it named `:download` or `:stream_download`.
 
 The `:decode_body` option of S3 and Azure is removed: a read always gets
@@ -3881,3 +3812,103 @@ forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secrets: secr
 # after
 forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secret: secret
 ```
+
+## `Plug.Proxy` is removed
+
+What changed: `AshStorage.Plug.Proxy` is removed (#105).
+`AshStorage.Plug.Blobs` serves through the application in its place: it
+finds the blob by its row, from a signed URL that names the blob, and
+sends the file with the headers of the row, `Content-Length` and
+`ETag` included, and answers ranges.
+
+Who this affects: applications that mount `Plug.Proxy`. What the
+`Plug.Blobs` mount does not do: it has no unsigned form, and every URL
+expires; it is mounted on a blob resource, not on a `{module, options}`
+tuple, and serves only keys that a blob row has; it takes no
+`:content_type_fallback`, since the content type comes from the row.
+
+What to do: mount `Plug.Blobs`, give the blob resource a
+`signing_secret` and the mount's path as its `base_url`, and point the
+URLs at it, with `serve_through :app` on the attachments or with
+`AshStorage.Operations.blob_url/2`:
+
+```elixir
+# before
+forward "/storage", AshStorage.Plug.Proxy,
+  blob_resource: MyApp.Storage.Blob,
+  service: :primary
+
+# after
+forward "/storage/blobs", AshStorage.Plug.Blobs,
+  blob_resource: MyApp.Storage.Blob,
+  inline: :images
+```
+
+```elixir
+# the blob resource
+blob do
+  signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+  base_url "/storage/blobs"
+end
+
+# the host: the URL calculations point at the mount
+storage do
+  serve_through :app
+end
+```
+
+```elixir
+# or a URL for one blob
+{:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
+```
+
+Links that should not expire, as an unsigned mount gave: make them with
+a long `:expires_in`, on a mount without `:max_lifetime_seconds`. Such a
+link lasts as long as the `signing_secret` does, so a rotation keeps the
+old secret in the list, after the new one, for as long as the links
+should work:
+
+```elixir
+{:ok, url} =
+  AshStorage.Operations.blob_url(blob, serve_through: :app, expires_in: 10 * 365 * 86_400)
+```
+
+Links to an unsigned mount that were already handed out, in pages,
+emails or stored text: keep a route at the old path, in the application,
+that finds the blob by its key and redirects to a fresh URL. The route is
+as open as the old mount was: whoever knows or guesses a key gets the
+file.
+
+```elixir
+defmodule MyAppWeb.OldStorageController do
+  use MyAppWeb, :controller
+
+  require Ash.Query
+
+  # in the router: get "/storage/*key", MyAppWeb.OldStorageController, :show
+  def show(conn, %{"key" => segments}) do
+    key = Enum.join(segments, "/")
+
+    MyApp.Storage.Blob
+    |> Ash.Query.filter(key == ^key and state == :stored)
+    |> Ash.read_one(authorize?: false)
+    |> case do
+      {:ok, %{} = blob} ->
+        {:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
+        redirect(conn, external: url)
+
+      {:ok, nil} ->
+        send_resp(conn, 404, "Not Found")
+    end
+  end
+end
+```
+
+Signed links to the old mount: nothing to do. They lived as long as
+their token, an hour by default, and stop working with the mount.
+
+Files that no blob row has: serve them from a plug of the application
+that finds the service with `AshStorage.Services.fetch/3` and reads the
+file with the service's `stream/3`, with whatever check the files need.
+
+See [Serving blobs through the application](serving.md#serving-blobs-through-the-application).

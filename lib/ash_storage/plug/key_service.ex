@@ -1,7 +1,7 @@
 defmodule AshStorage.Plug.KeyService do
   @moduledoc false
-  # The service of a key-only plug, `AshStorage.Plug.Proxy` or
-  # `AshStorage.Plug.Redirect`: a `{module, options}` tuple, or a name that
+  # The service of a key-only plug, `AshStorage.Plug.Redirect` or
+  # `AshStorage.Plug.DiskUpload`: a `{module, options}` tuple, or a name that
   # `:blob_resource` declares, resolved on each request so that a definition
   # from runtime configuration is seen. Such a plug has a key and nothing
   # else, so it refuses an entry whose options come from the tenant, and a

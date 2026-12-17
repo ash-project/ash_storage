@@ -59,9 +59,9 @@ defmodule AshStorage.Service do
     with `:range` returns
     `{:error, %AshStorage.Error.Unsupported{capability: :range}}`.
   - `:serve_by_key` - a file can be served from its key alone, with no
-    blob row and no state: `AshStorage.Plug.Proxy` and
-    `AshStorage.Plug.Redirect` serve from the service. Without it they
-    raise `ArgumentError` on each request: such a mount cannot work. A
+    blob row and no state: `AshStorage.Plug.Redirect` serves from the
+    service. Without it the plug raises `ArgumentError` on each request:
+    such a mount cannot work. A
     service that needs a blob's state to read its files does not grant it.
   - `:url` - `c:url/3` may be called: the URL calculations and
     `AshStorage.Plug.Redirect` hand out the service's URLs. Without it an
@@ -118,7 +118,7 @@ defmodule AshStorage.Service do
   - `AshStorage.Error.Unsupported` - the service cannot do what was asked.
 
   The library acts on `AshStorage.Error.NotFound` (a missing file is answered
-  with `404` by `AshStorage.Plug.Proxy`, and `AshStorage.Service.Mirror`
+  with `404` by `AshStorage.Plug.Blobs`, and `AshStorage.Service.Mirror`
   reads the next service) and treats every other error as a failure. Put no
   option values, credentials, request headers or response bodies into an
   error.

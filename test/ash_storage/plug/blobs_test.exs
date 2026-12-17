@@ -16,7 +16,8 @@ defmodule AshStorage.Plug.BlobsTest do
     @moduledoc false
     # Yields the chunks the test put under the key in its process
     # dictionary, which the plug reads in the same process; a chunk `:fail`
-    # raises. Tells the test about each read and about the stream's end.
+    # raises. Tells the test about the stream, each chunk read and the
+    # stream's end.
     use AshStorage.Test.StubService
 
     @impl true
@@ -49,12 +50,25 @@ defmodule AshStorage.Plug.BlobsTest do
                  }
 
                [chunk | rest] ->
+                 send(self(), {:read, chunk})
                  {[chunk], rest}
              end,
              fn _ -> send(self(), :stream_closed) end
            )}
       end
     end
+  end
+
+  defmodule LeavingClient do
+    @moduledoc false
+    # The adapter of a connection whose client has left once the response
+    # started
+    def send_chunked({adapter, state}, status, headers) do
+      {:ok, body, state} = adapter.send_chunked(state, status, headers)
+      {:ok, body, {adapter, state}}
+    end
+
+    def chunk(_payload, _body), do: {:error, :closed}
   end
 
   defmodule EmptyRangeService do
@@ -596,6 +610,7 @@ defmodule AshStorage.Plug.BlobsTest do
 
       log = capture_log(fn -> assert request(path(blob)).status == 502 end)
       assert log =~ "its service failed"
+      assert_received :stream_closed
 
       blob = chunked!({:error, %AshStorage.Error.Unavailable{reason: :pool_timeout}}, 4)
 
@@ -607,6 +622,19 @@ defmodule AshStorage.Plug.BlobsTest do
       blob = chunked!(["ab", :fail], 4)
 
       assert_raise AshStorage.Error.Unavailable, fn -> request(path(blob)) end
+      assert_received {:read, "ab"}
+      assert_received :stream_closed
+    end
+
+    test "whose client leaves stops the read" do
+      blob = chunked!(["a", "b", "c"], 3)
+      conn = conn(:get, path(blob))
+
+      Blobs.call(%{conn | adapter: {LeavingClient, conn.adapter}}, Blobs.init(@opts))
+
+      assert_received {:read, "a"}
+      assert_received :stream_closed
+      refute_received {:read, "b"}
     end
   end
 

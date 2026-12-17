@@ -7,11 +7,10 @@ defmodule AshStorage.Plug.Redirect do
   - Avoid the cost of streaming bytes through the application (presigned S3/Azure
     URLs let the client fetch directly from the storage service).
 
-  Compared to `AshStorage.Plug.Proxy`, this plug never reads the file from
-  the underlying service. It calls `url/3` and issues an HTTP redirect. It
-  does not ask the service whether the key exists: a redirect for a missing
-  key leads to the `404` of the service, and a check would cost a request to
-  the service per redirect.
+  This plug never reads the file from the underlying service. It calls
+  `url/3` and issues an HTTP redirect. It does not ask the service whether
+  the key exists: a redirect for a missing key leads to the `404` of the
+  service, and a check would cost a request to the service per redirect.
 
   ## Usage
 
@@ -26,7 +25,7 @@ defmodule AshStorage.Plug.Redirect do
         blob_resource: MyApp.Storage.Blob,
         service: :primary
 
-  With signed URL verification (matches `AshStorage.Plug.Proxy`):
+  With signed URL verification:
 
       forward "/storage", AshStorage.Plug.Redirect,
         service: {AshStorage.Service.S3, bucket: "my-bucket"},

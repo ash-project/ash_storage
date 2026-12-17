@@ -185,8 +185,7 @@ defmodule AshStorage.Plug.Blobs do
   HTTP/2, and not behind Cowboy.
 
   A download holds one connection of the service's read pool, for S3 and
-  Azure, as it does through `AshStorage.Plug.Proxy`: whoever holds valid
-  URLs can hold the pool this way.
+  Azure: whoever holds valid URLs can hold the pool this way.
   """
 
   @behaviour Plug
