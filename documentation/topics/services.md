@@ -135,8 +135,8 @@ limits:
   must not raise;
 - it must give the same answer for a tenant for as long as files are
   stored under the name, as any definition must;
-- `AshStorage.Plug.Redirect` cannot serve a name with `:tenant_opts`: a
-  request has a key and no tenant.
+- `AshStorage.Plug.DiskUpload` cannot take uploads for a name with
+  `:tenant_opts`: a request has a key and no tenant.
 
 See "Options from the tenant" in `AshStorage.Services`.
 
@@ -181,8 +181,8 @@ another service. See `AshStorage.Service.Mirror`.
 
 ## What the bundled services grant
 
-Every bundled service grants `:logical_checksum` and `:serve_by_key`, a
-Mirror when every child does. The other capabilities depend on the
+Every bundled service grants `:logical_checksum`, a Mirror when every
+child does. The other capabilities depend on the
 service and its options:
 
 | Service | `:direct_upload` | `:range` | `:url` | `:url_disposition` |
@@ -232,7 +232,7 @@ defmodule MyApp.Storage.FolderService do
   alias AshStorage.Service.Source
 
   @impl true
-  def capabilities(_ctx), do: [:logical_checksum, :range, :serve_by_key]
+  def capabilities(_ctx), do: [:logical_checksum, :range]
 
   @impl true
   def upload(key, %Source{} = source, ctx) do
@@ -364,10 +364,8 @@ in an error.
 What `upload/3` returns under `:state`, a map with string keys and JSON
 values, is stored on the blob's row and handed back in `ctx.state` to
 every later call for that file. Keep it to what the service cannot find
-again from the key, such as a version id. A service that needs its state
-to read a file does not grant `:serve_by_key`, since the serving plugs
-have a key and no row. A service that wraps another one, as below, hands
-the inner service its state.
+again from the key, such as a version id. A service that wraps another
+one, as below, hands the inner service its state.
 
 A key that holds no file is `NotFound` also when `ctx.state` is `nil`,
 which is how the conformance suite asks for a missing key. A service that

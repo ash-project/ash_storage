@@ -109,7 +109,7 @@ defmodule AshStorage.Service.Disk do
 
   ## Capabilities
 
-  `:logical_checksum`, `:range` and `:serve_by_key`. `:direct_upload` with
+  `:logical_checksum` and `:range`. `:direct_upload` with
   an `:upload_url` and a `:secret`; without them
   `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
@@ -146,7 +146,7 @@ defmodule AshStorage.Service.Disk do
         do: [],
         else: [:direct_upload]
 
-    direct_upload ++ [:logical_checksum, :range, :serve_by_key] ++ url
+    direct_upload ++ [:logical_checksum, :range] ++ url
   end
 
   @doc """

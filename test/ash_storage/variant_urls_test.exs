@@ -33,7 +33,7 @@ defmodule AshStorage.VariantUrlsTest do
     use AshStorage.Test.DelegatingService
 
     @impl true
-    def capabilities(_ctx), do: [:logical_checksum, :range, :serve_by_key]
+    def capabilities(_ctx), do: [:logical_checksum, :range]
   end
 
   defmodule Storage do

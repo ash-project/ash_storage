@@ -21,9 +21,8 @@ defmodule AshStorage.Service.UrlOptions do
   object's plain URL, ignores it.
 
   The URL calculations pass `disposition: nil` with the blob's filename and
-  content type. `AshStorage.Plug.Redirect` passes its decision, and
-  `AshStorage.Plug.Blobs` passes its decision and an `expires_in` when it
-  redirects.
+  content type. `AshStorage.Plug.Blobs` passes its decision and an
+  `expires_in` when it redirects.
   """
 
   defstruct [:disposition, :filename, :content_type, :expires_in]

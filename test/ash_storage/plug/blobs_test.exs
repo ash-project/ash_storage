@@ -21,7 +21,7 @@ defmodule AshStorage.Plug.BlobsTest do
     use AshStorage.Test.StubService
 
     @impl true
-    def capabilities(_ctx), do: [:serve_by_key]
+    def capabilities(_ctx), do: []
 
     @impl true
     def stream(key, _ctx, _opts) do
@@ -77,7 +77,7 @@ defmodule AshStorage.Plug.BlobsTest do
     use AshStorage.Test.StubService
 
     @impl true
-    def capabilities(_ctx), do: [:serve_by_key, :range]
+    def capabilities(_ctx), do: [:range]
 
     @impl true
     def stream(_key, _ctx, _opts), do: {:ok, []}

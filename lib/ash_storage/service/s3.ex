@@ -46,8 +46,8 @@ if Code.ensure_loaded?(ReqS3) do
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum`, `:range`, `:serve_by_key` and
-    `:url`. `stream/3` reads the object as the stream is consumed, a chunk
+    `:direct_upload`, `:logical_checksum`, `:range` and `:url`. `stream/3`
+    reads the object as the stream is consumed, a chunk
     at a time, and a range with S3's `Range` header.
 
     ## Reads
@@ -105,8 +105,8 @@ if Code.ensure_loaded?(ReqS3) do
     @impl true
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       if Keyword.get(opts, :presigned, false),
-        do: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition],
-        else: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url]
+        do: [:direct_upload, :logical_checksum, :range, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :range, :url]
     end
 
     @impl true
