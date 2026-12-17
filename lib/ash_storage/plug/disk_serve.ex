@@ -35,6 +35,11 @@ defmodule AshStorage.Plug.DiskServe do
   - `:content_type_fallback` - Content-Type used when the path gives none
     (default: `"application/octet-stream"`)
 
+  `init/1` raises `ArgumentError` for an option it does not know, for an
+  option given more than once, and for a mount without `:root` or with a
+  `:root` that is not a non-empty string, so that a misspelt option, such as `secrets:` for
+  `secret:`, does not leave the mount serving without a signature.
+
   ## Response headers
 
   Every response carries `X-Content-Type-Options: nosniff`, and only `GET` and
@@ -78,9 +83,46 @@ defmodule AshStorage.Plug.DiskServe do
   alias AshStorage.Service.Context
   alias AshStorage.Service.Disk
 
+  @options [:root, :secret, :max_lifetime_seconds, :inline, :content_type_fallback]
+
   @impl true
   def init(opts) do
-    root = Keyword.fetch!(opts, :root)
+    keys = Keyword.keys(opts)
+
+    case keys -- Enum.uniq(keys) do
+      [] ->
+        :ok
+
+      repeated ->
+        raise ArgumentError,
+              "#{inspect(__MODULE__)}: options given more than once: " <>
+                inspect(Enum.uniq(repeated))
+    end
+
+    case Enum.uniq(keys) -- @options do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "#{inspect(__MODULE__)}: unknown options #{inspect(unknown)}. " <>
+                "Expected: #{inspect(@options)}"
+    end
+
+    root =
+      case Keyword.fetch(opts, :root) do
+        {:ok, root} when is_binary(root) and root != "" ->
+          root
+
+        {:ok, other} when other not in [nil, ""] ->
+          raise ArgumentError,
+                "#{inspect(__MODULE__)}: `:root` must be a non-empty string, the directory " <>
+                  "the files are in, got: #{inspect(other)}"
+
+        _ ->
+          raise ArgumentError,
+                "#{inspect(__MODULE__)}: `:root` is required, the directory the files are in"
+      end
 
     opts
     |> ResponseMetadata.init()
