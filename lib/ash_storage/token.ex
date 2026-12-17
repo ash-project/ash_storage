@@ -1,113 +1,113 @@
 defmodule AshStorage.Token do
-  @moduledoc """
-  Signed, time-limited tokens.
+  @moduledoc false
 
-  A token is made for one purpose:
-
-  - `download` - a URL of a file. `AshStorage.Service.Disk` and the serving
-    plugs make and check them.
-  - `attach_blob` - a signed blob id, which names a blob that
-    `AshStorage.Operations.sign_blob_id/4` or a direct upload issued for one
-    attachment of one host resource.
-  - `upload` - the target of a direct upload to `AshStorage.Service.Disk`,
-    which `AshStorage.Plug.DiskUpload` receives.
-  - `serve_blob` - a URL of a blob served through the application, which
-    the URL calculations and `AshStorage.Operations.blob_url/2` make and
-    `AshStorage.Plug.Blobs` serves.
-
-  ## Format
-
-  A token is three parts separated by `.`:
-
-      v1.<payload>.<signature>
-
-  - `v1` is the version of the format.
-  - `<payload>` is a JSON object of claims, base64url-encoded without padding.
-  - `<signature>` is the HMAC-SHA256 of `"v1." <> payload` with the secret,
-    base64url-encoded without padding (43 characters).
-
-  Every token is made for one purpose and carries these claims:
-
-  | Claim | Meaning |
-  |---|---|
-  | `p` | the purpose, such as `"download"` |
-  | `i` | when the token was issued, in Unix seconds |
-  | `e` | when the token expires, in Unix seconds; it is valid while the time is before `e` |
-
-  The `download` purpose also takes:
-
-  | Claim | Meaning |
-  |---|---|
-  | `s` | the storage key |
-  | `d` | `"attachment"` to force a download |
-  | `f` | the download name, also used to guess the content type |
-  | `t` | the content type |
-
-  The `attach_blob` purpose also takes:
-
-  | Claim | Meaning |
-  |---|---|
-  | `b` | the blob's primary key, as a string |
-  | `r` | the host resource, as `inspect/1` writes its module name |
-  | `a` | the attachment's name |
-  | `n` | the tenant, in the form the blob resource stores it, as a string; only for a tenant |
-  | `u` | a digest of the actor's identity; only for an id bound to its actor |
-
-  The `upload` purpose also takes:
-
-  | Claim | Meaning |
-  |---|---|
-  | `s` | the storage key |
-  | `z` | the size of the upload in bytes |
-  | `c` | the SHA-256 of the upload, base64; only when one was declared |
-
-  The `serve_blob` purpose also takes:
-
-  | Claim | Meaning |
-  |---|---|
-  | `b` | the blob's primary key, as a string |
-  | `m` | the blob resource, as `inspect/1` writes its module name |
-  | `n` | the tenant, as in `attach_blob`; only for a tenant |
-  | `d` | `"inline"` or `"attachment"`; only when the URL asks for one |
-  | `r` | for a variant of the blob: the host resource, as in `attach_blob` |
-  | `a` | for a variant of the blob: the attachment's name |
-  | `v` | for a variant of the blob: the variant's name |
-
-  A token for a variant carries all three of `r`, `a` and `v`, and `b`
-  names the source blob. `AshStorage.Plug.Blobs` refuses a token with only
-  some of them.
-
-  The payload is not encrypted: anyone who holds a token can read its claims.
-
-  `verify/3` rejects a token with a claim that its purpose does not list. A
-  claim added later can restrict what a token allows, and a verifier that
-  ignored it would accept what the issuer meant to restrict.
-
-  ## Secrets
-
-  A secret is one of:
-
-  - a non-empty binary;
-  - a non-empty list of non-empty binaries: `sign/3` signs with the first one
-    and `verify/3` accepts a token signed with any of them;
-  - a zero-arity function or an `{module, function, args}` tuple that returns
-    one of the two forms above. It is called on every `sign/3` and `verify/3`.
-
-  Anything else raises `ArgumentError`, also when a function returns it. The
-  message never contains the secret.
-
-  A list rotates a secret without rejecting the tokens that are still out:
-
-      # 1. verify with both, still sign with the old one
-      secret: ["old-secret", "new-secret"]
-      # 2. sign with the new one
-      secret: ["new-secret", "old-secret"]
-      # 3. after the longest lifetime of a token has passed
-      secret: "new-secret"
-
-  Use at least 32 random bytes, for example from
-  `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`.
-  """
+  # Signed, time-limited tokens.
+  #
+  # A token is made for one purpose:
+  #
+  # - `download` - a URL of a file. `AshStorage.Service.Disk` and the serving
+  #   plugs make and check them.
+  # - `attach_blob` - a signed blob id, which names a blob that
+  #   `AshStorage.Operations.sign_blob_id/4` or a direct upload issued for one
+  #   attachment of one host resource.
+  # - `upload` - the target of a direct upload to `AshStorage.Service.Disk`,
+  #   which `AshStorage.Plug.DiskUpload` receives.
+  # - `serve_blob` - a URL of a blob served through the application, which
+  #   the URL calculations and `AshStorage.Operations.blob_url/2` make and
+  #   `AshStorage.Plug.Blobs` serves.
+  #
+  # ## Format
+  #
+  # A token is three parts separated by `.`:
+  #
+  #     v1.<payload>.<signature>
+  #
+  # - `v1` is the version of the format.
+  # - `<payload>` is a JSON object of claims, base64url-encoded without padding.
+  # - `<signature>` is the HMAC-SHA256 of `"v1." <> payload` with the secret,
+  #   base64url-encoded without padding (43 characters).
+  #
+  # Every token is made for one purpose and carries these claims:
+  #
+  # | Claim | Meaning |
+  # |---|---|
+  # | `p` | the purpose, such as `"download"` |
+  # | `i` | when the token was issued, in Unix seconds |
+  # | `e` | when the token expires, in Unix seconds; it is valid while the time is before `e` |
+  #
+  # The `download` purpose also takes:
+  #
+  # | Claim | Meaning |
+  # |---|---|
+  # | `s` | the storage key |
+  # | `d` | `"attachment"` to force a download |
+  # | `f` | the download name, also used to guess the content type |
+  # | `t` | the content type |
+  #
+  # The `attach_blob` purpose also takes:
+  #
+  # | Claim | Meaning |
+  # |---|---|
+  # | `b` | the blob's primary key, as a string |
+  # | `r` | the host resource, as `inspect/1` writes its module name |
+  # | `a` | the attachment's name |
+  # | `n` | the tenant, in the form the blob resource stores it, as a string; only for a tenant |
+  # | `u` | a digest of the actor's identity; only for an id bound to its actor |
+  #
+  # The `upload` purpose also takes:
+  #
+  # | Claim | Meaning |
+  # |---|---|
+  # | `s` | the storage key |
+  # | `z` | the size of the upload in bytes |
+  # | `c` | the SHA-256 of the upload, base64; only when one was declared |
+  #
+  # The `serve_blob` purpose also takes:
+  #
+  # | Claim | Meaning |
+  # |---|---|
+  # | `b` | the blob's primary key, as a string |
+  # | `m` | the blob resource, as `inspect/1` writes its module name |
+  # | `n` | the tenant, as in `attach_blob`; only for a tenant |
+  # | `d` | `"inline"` or `"attachment"`; only when the URL asks for one |
+  # | `r` | for a variant of the blob: the host resource, as in `attach_blob` |
+  # | `a` | for a variant of the blob: the attachment's name |
+  # | `v` | for a variant of the blob: the variant's name |
+  #
+  # A token for a variant carries all three of `r`, `a` and `v`, and `b`
+  # names the source blob. `AshStorage.Plug.Blobs` refuses a token with only
+  # some of them.
+  #
+  # The payload is not encrypted: anyone who holds a token can read its claims.
+  #
+  # `verify/3` rejects a token with a claim that its purpose does not list. A
+  # claim added later can restrict what a token allows, and a verifier that
+  # ignored it would accept what the issuer meant to restrict.
+  #
+  # ## Secrets
+  #
+  # A secret is one of:
+  #
+  # - a non-empty binary;
+  # - a non-empty list of non-empty binaries: `sign/3` signs with the first one
+  #   and `verify/3` accepts a token signed with any of them;
+  # - a zero-arity function or an `{module, function, args}` tuple that returns
+  #   one of the two forms above. It is called on every `sign/3` and `verify/3`.
+  #
+  # Anything else raises `ArgumentError`, also when a function returns it. The
+  # message never contains the secret.
+  #
+  # A list rotates a secret without rejecting the tokens that are still out:
+  #
+  #     # 1. verify with both, still sign with the old one
+  #     secret: ["old-secret", "new-secret"]
+  #     # 2. sign with the new one
+  #     secret: ["new-secret", "old-secret"]
+  #     # 3. after the longest lifetime of a token has passed
+  #     secret: "new-secret"
+  #
+  # Use at least 32 random bytes, for example from
+  # `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`.
 
   @version "v1"
   @default_expires_in 3600

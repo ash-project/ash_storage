@@ -20,11 +20,11 @@ defmodule AshStorage.Plug.Blobs do
         base_url "/storage/blobs"
       end
 
-  A URL is `<mount>/<token>/<name>`. The token is an `AshStorage.Token` of
-  the purpose `serve_blob`, signed with the blob resource's
-  `signing_secret`, with the claims of the table there: the blob's primary
-  key, the blob resource, the tenant, and the disposition when the URL asks
-  for one. The name is for people and logs, and the plug does not read it.
+  A URL is `<mount>/<token>/<name>`. The token is signed with the blob
+  resource's `signing_secret`, for serving blobs only, and names the blob's
+  primary key, the blob resource, the tenant, and the disposition when the
+  URL asks for one. It is not encrypted: whoever holds the URL can read
+  them. The name is for people and logs, and the plug does not read it.
   Whoever holds the URL can fetch the file until the token expires. The
   URL calculations of an attachment that serves through the application
   make one (see `serve_through` in the serving guide), and so does

@@ -18,8 +18,8 @@ defmodule AshStorage.Service.Disk do
   `filename` query parameter, which the plug uses for the download name and
   to guess the content type.
 
-  With a `:secret`, `url/3` returns `<base_url>/<key>?token=…`, built by
-  `AshStorage.Token.signed_url/4`. The token covers the key and, when they are
+  With a `:secret`, `url/3` returns `<base_url>/<key>?token=…`. The token
+  covers the key, its expiry and, when they are
   known, the filename, the content type and a disposition of `:attachment`,
   each from the URL options or else the option of the same name. Mount the
   plug with the same `:secret`.
@@ -98,8 +98,8 @@ defmodule AshStorage.Service.Disk do
 
   `direct_upload/3` returns a `PUT` target at `<upload_url>/<key>?token=…`,
   with the key's segments percent-encoded, the header `content-type:
-  application/octet-stream`, and an `upload` token of `AshStorage.Token`,
-  signed with the `:secret`, that names the key, the declared size and a
+  application/octet-stream`, and a token for the upload, signed with the
+  `:secret`, that names the key, the declared size and a
   declared SHA-256. The plug takes one body of that size, and of that
   SHA-256 when one was declared, for a key that holds no file. A declared
   MD5 is not taken: `head/2` reports a SHA-256, so an MD5 could not be
