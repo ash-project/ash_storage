@@ -80,6 +80,22 @@ defmodule AshStorage.BlobStateExtTest do
     refute Map.has_key?(Ash.get!(Blob, blob.id).ash_storage, "ext")
   end
 
+  test "a refusal says what is wrong, without any part of the value", %{blob: blob} do
+    for {value, why} <- [
+          {%{"key" => {:wrapped, "TOPSECRET"}}, "got a value that is a tuple"},
+          {%{"key" => <<255, "TOPSECRET">>}, "got a string that is not valid UTF-8"},
+          {[key: "TOPSECRET"], "got a list, not a map"}
+        ] do
+      error =
+        assert_raise ArgumentError, fn ->
+          BlobState.update_ext(blob, "bad", fn _ -> value end)
+        end
+
+      assert Exception.message(error) =~ why
+      refute Exception.message(error) =~ "TOPSECRET"
+    end
+  end
+
   test "a blob whose ash_storage is not loaded has no namespace to read", %{blob: blob} do
     blob = %{blob | ash_storage: %Ash.NotLoaded{field: :ash_storage, type: :attribute}}
     assert :error = BlobState.fetch_ext(blob, "encryption")

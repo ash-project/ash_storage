@@ -46,6 +46,18 @@ defmodule AshStorage.BlobResourceTest do
       assert attr.type == Ash.Type.Map
       assert attr.default == %{}
     end
+
+    test "inspect of a blob does not show its state" do
+      blob =
+        struct(Blob,
+          key: "a-key",
+          ash_storage: %{"v" => 1, "service" => %{"pad" => "a-secret-pad"}}
+        )
+
+      assert Ash.Resource.Info.attribute(Blob, :ash_storage).sensitive?
+      refute inspect(blob) =~ "a-secret-pad"
+      assert inspect(blob) =~ "a-key"
+    end
   end
 
   describe "actions" do

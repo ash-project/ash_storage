@@ -42,12 +42,23 @@ defmodule AshStorage.Service.Context do
   The checksum an upload is verified against is in the source as well:
   `AshStorage.Service.Source`.
 
+  ## Inspecting a context
+
+  `inspect/1` of a context leaves out `:service_opts` and `:state`, which
+  can hold credentials and a file's secrets, so that a context in a log
+  line or an error report does not show them. A blob's `ash_storage`
+  attribute, which holds the state on its row, is sensitive for the same
+  reason, and `inspect/1` of a blob leaves it out. A changeset that sets
+  that attribute still shows it: Ash leaves sensitive attributes out of a
+  record, not out of a changeset's changes.
+
   ## Lifecycle
 
   Most callbacks see a Context constructed by the library from the blob
   resource's services. Custom flows can build one with `new/2` before
   invoking a service callback directly.
   """
+  @derive {Inspect, except: [:service_opts, :state]}
   defstruct [
     :service,
     :blob_resource,

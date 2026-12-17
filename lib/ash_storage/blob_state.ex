@@ -184,16 +184,12 @@ defmodule AshStorage.BlobState do
   end
 
   defp check_value!(name, value) do
-    if plain_map?(value) do
-      :ok
-    else
+    if problem = problem(value) do
       raise ArgumentError,
             "the state of the extension #{inspect(name)} must be a map with string keys " <>
-              "and plain values, or nil; got: #{inspect(value)}"
+              "and plain values, or nil; got #{problem}"
     end
   end
-
-  defp plain_map?(value), do: is_nil(problem(value))
 
   # What keeps a value from being a map with string keys and plain values,
   # said without any part of the value, or nil when nothing does
