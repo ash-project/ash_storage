@@ -557,20 +557,22 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
-  The attachments a detach or purge acts on: all of a `has_one`, and of a
-  `has_many` the one holding `blob_id`, or all of them with `all?`.
+  The attachments a detach or purge acts on: those holding `blob_id`, or
+  all of them with `all?`. A `has_one` without `blob_id` gives its
+  attachment; a `has_one` that holds another blob gives none, so that a
+  call for a file that was replaced meanwhile leaves the new one alone.
+  `blob_id` is the action's argument, cast to the type of the blob
+  resource's key.
   """
   @spec select([struct()], Target.t(), term(), boolean()) ::
           {:ok, [struct()]} | {:error, :blob_id_required_for_has_many}
-  def select(attachments, %Target{attachment: %{type: :one}}, _blob_id, _all?),
+  def select(attachments, %Target{}, _blob_id, true), do: {:ok, attachments}
+
+  def select(attachments, %Target{attachment: %{type: :one}}, nil, _all?),
     do: {:ok, attachments}
 
-  def select(attachments, %Target{attachment: %{type: :many}}, _blob_id, true),
-    do: {:ok, attachments}
-
-  def select(attachments, %Target{attachment: %{type: :many}}, blob_id, _all?)
-      when not is_nil(blob_id),
-      do: {:ok, Enum.filter(attachments, &(&1.blob_id == blob_id))}
+  def select(attachments, %Target{}, blob_id, _all?) when not is_nil(blob_id),
+    do: {:ok, Enum.filter(attachments, &(&1.blob_id == blob_id))}
 
   def select(_attachments, %Target{attachment: %{type: :many}}, nil, _all?),
     do: {:error, :blob_id_required_for_has_many}

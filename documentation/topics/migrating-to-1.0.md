@@ -3713,3 +3713,19 @@ The changes above, callback by callback. The
 | `upload_many/2`, `delete_many/2` | removed |
 | `service_opts_fields/0` and options stored on the blob | removed; what a service keeps per blob goes into its state |
 | errors as atoms or provider terms | `AshStorage.Error` exceptions |
+
+## A `blob_id` is checked for a `has_one` too
+
+What changed: given a `blob_id` for a `has_one_attached`,
+`AshStorage.Operations.detach/3` and `AshStorage.Operations.purge/3`, and
+the `detach_<name>` and `purge_<name>` actions, act only when the
+attachment holds that blob. Otherwise they change nothing and return
+`{:ok, []}`, as for a `has_many_attached` (#105). Before, a `has_one`
+ignored the id and detached or purged the blob it held: a request to
+remove a file that had been replaced meanwhile removed the new one.
+Without `blob_id` nothing changes.
+
+Who this affects: code that passes a `blob_id` for a `has_one_attached`.
+
+What to do: nothing, when the id is that of the blob the record holds. To
+remove whatever the attachment holds, leave `blob_id` out.
