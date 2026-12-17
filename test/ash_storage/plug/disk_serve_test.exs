@@ -54,6 +54,42 @@ defmodule AshStorage.Plug.DiskServeTest do
     root
   end
 
+  describe "init/1" do
+    test "refuses an option it does not know" do
+      error =
+        assert_raise ArgumentError, fn ->
+          DiskServe.init(root: @root, secrets: "a-long-secret-key", inlne: :images)
+        end
+
+      assert Exception.message(error) =~ "unknown options [:secrets, :inlne]"
+      refute Exception.message(error) =~ "a-long-secret-key"
+    end
+
+    test "refuses an option given twice as given twice" do
+      error =
+        assert_raise ArgumentError, fn ->
+          DiskServe.init([inline: :none] ++ [root: @root, inline: :images])
+        end
+
+      assert Exception.message(error) =~ "options given more than once: [:inline]"
+      refute Exception.message(error) =~ "unknown"
+    end
+
+    test "refuses a mount without `:root`" do
+      for opts <- [[], [root: nil], [root: ""]] do
+        assert_raise ArgumentError, ~r/`:root` is required/, fn -> DiskServe.init(opts) end
+      end
+    end
+
+    test "refuses a `:root` that is not a string as such" do
+      for root <- [:storage, ~c"priv/storage"] do
+        assert_raise ArgumentError, ~r/`:root` must be a non-empty string/, fn ->
+          DiskServe.init(root: root)
+        end
+      end
+    end
+  end
+
   describe "serving files" do
     test "serves a file with correct content" do
       conn = call("/hello.txt")
