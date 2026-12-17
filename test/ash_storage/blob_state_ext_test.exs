@@ -63,7 +63,15 @@ defmodule AshStorage.BlobStateExtTest do
   end
 
   test "the state must be a map with string keys and plain values", %{blob: blob} do
-    for value <- [%{a: 1}, %{"a" => :atom}, %{"a" => {1, 2}}, [1], "x", %{"a" => %{b: 1}}] do
+    for value <- [
+          %{a: 1},
+          %{"a" => :atom},
+          %{"a" => {1, 2}},
+          [1],
+          "x",
+          %{"a" => %{b: 1}},
+          %{"a" => <<255>>}
+        ] do
       assert_raise ArgumentError, ~r/plain values/, fn ->
         BlobState.update_ext(blob, "bad", fn _ -> value end)
       end

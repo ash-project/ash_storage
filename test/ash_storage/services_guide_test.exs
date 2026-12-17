@@ -171,6 +171,42 @@ defmodule AshStorage.ServicesGuideTest do
              EncryptedService.stream("a.txt", %{ctx | state: nil}, [])
   end
 
+  @tag :tmp_dir
+  test "the wrapping service's state is rewritten with another key", %{tmp_dir: root} do
+    Application.put_env(:my_app, EncryptedBlob, services: [files: {FolderService, root: root}])
+    {:ok, {_, opts}} = AshStorage.Services.fetch(EncryptedBlob, :encrypted)
+    ctx = AshStorage.Service.Context.new(opts, service: :encrypted, blob_resource: EncryptedBlob)
+
+    {:ok, %{state: state}} =
+      EncryptedService.upload("a.txt", AshStorage.Service.Source.new("secret"), ctx)
+
+    # The rotation of the guide, on a blob with a state and on one without
+    rotate =
+      &AshStorage.BlobState.update_service(&1, fn state ->
+        EncryptedService.rewrap(state, "2027-06")
+      end)
+
+    assert {:ok, blob} = rotate.(seed!("a.txt", %{"v" => 1, "service" => state}))
+    rewrapped = AshStorage.Pipeline.State.service(blob)
+
+    assert rewrapped["key_id"] == "2027-06"
+    refute rewrapped["file_key"] == state["file_key"]
+    assert {:ok, ["secret"]} = EncryptedService.stream("a.txt", %{ctx | state: rewrapped}, [])
+
+    assert {:ok, blob} = rotate.(seed!("b.txt", %{"v" => 1}))
+    assert AshStorage.Pipeline.State.service(blob) == nil
+  end
+
+  defp seed!(key, ash_storage) do
+    Ash.Seed.seed!(EncryptedBlob, %{
+      key: key,
+      filename: key,
+      service_name: "encrypted",
+      state: :stored,
+      ash_storage: ash_storage
+    })
+  end
+
   test "the wrapping service keeps the inner state under \"inner\" and hands it back" do
     Application.put_env(:my_app, EncryptedBlob,
       services: [files: {AshStorage.Test.StatefulService, name: :services_guide_inner}]
