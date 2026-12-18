@@ -96,6 +96,60 @@ defmodule AshStorage.Service.AzureBlobTest do
                )
     end
 
+    test "`expires_in` of the URL options shortens the URL's life and never lengthens it" do
+      lifetime = fn service_opts, options ->
+        ctx =
+          Context.new(
+            [account: @account, container: @container, account_key: @account_key, presigned: true] ++
+              service_opts
+          )
+
+        called_from = DateTime.utc_now() |> DateTime.truncate(:second)
+        url = url!(AzureBlob, "k", ctx, options)
+        params = URI.decode_query(URI.parse(url).query)
+        {:ok, expiry, 0} = DateTime.from_iso8601(params["se"])
+        DateTime.diff(expiry, called_from)
+      end
+
+      # to the second the call is made in
+      assert lifetime.([], []) in 3600..3601
+      assert lifetime.([], expires_in: 90) in 90..91
+      assert lifetime.([], expires_in: 7200) in 3600..3601
+      assert lifetime.([expires_in: 600], expires_in: 90) in 90..91
+      assert lifetime.([expires_in: 600], expires_in: 3600) in 600..601
+    end
+
+    test "a configured SAS token gives no URL with an `expires_in`, and one without" do
+      sas_token = "?sv=2020-12-06&sp=r&sig=configured-signature"
+
+      ctx =
+        Context.new(
+          account: @account,
+          container: @container,
+          sas_token: sas_token,
+          presigned: true
+        )
+
+      assert {:error,
+              %AshStorage.Error.Unsupported{
+                operation: :url,
+                key: "blob.txt",
+                reason: :expires_in_with_sas_token
+              } = error} = AzureBlob.url("blob.txt", ctx, %UrlOptions{expires_in: 90})
+
+      refute inspect(error) =~ "configured-signature"
+      refute Exception.message(error) =~ "configured-signature"
+
+      assert url!(AzureBlob, "blob.txt", ctx) ==
+               "https://myaccount.blob.core.windows.net/uploads/blob.txt" <> sas_token
+
+      # an unsigned URL does not expire, and ignores it
+      unsigned = Context.new(account: @account, container: @container, sas_token: sas_token)
+
+      assert url!(AzureBlob, "blob.txt", unsigned, expires_in: 90) ==
+               "https://myaccount.blob.core.windows.net/uploads/blob.txt"
+    end
+
     test "includes the URL options' response headers in SAS signatures" do
       ctx =
         Context.new(

@@ -169,15 +169,14 @@ and in error terms. With the default layout the tenant is part of it.
 
 ## Keys in requests
 
-The serving plugs take the key from the request path. They answer `404`, without
-calling the service, for a key that is empty, contains a control character,
-starts with `/` or `\`, or has a `..` segment. They do not apply the other
-rules, so files stored before the rules existed can still be served.
-`AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` then hand the key to the
-service, which keeps its own checks; the Disk service refuses any key that would
-resolve outside its root. `AshStorage.Plug.DiskServe` takes the whole request
-path below the mount as the key and resolves it with the same code as the Disk
-service, under its own `:root`, so it serves only what the service would read.
+`AshStorage.Plug.DiskServe` takes the key from the request path. It answers
+`404`, without reading a file, for a key that is empty, contains a control
+character, starts with `/` or `\`, or has a `..` segment. It does not apply the
+other rules, so files stored before the rules existed can still be served. It
+takes the whole request path below the mount as the key and resolves it with
+the same code as the Disk service, under its own `:root`, so it serves only
+what the service would read. `AshStorage.Plug.Blobs` takes no key from the
+request: it reads the key from the blob's row.
 
 While a key is resolved, a symbolic link in any segment, the last one included,
 is followed only when its target is a relative path that stays inside the root.

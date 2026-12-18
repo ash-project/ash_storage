@@ -135,8 +135,8 @@ limits:
   must not raise;
 - it must give the same answer for a tenant for as long as files are
   stored under the name, as any definition must;
-- `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` cannot serve a
-  name with `:tenant_opts`: a request has a key and no tenant.
+- `AshStorage.Plug.DiskUpload` cannot take uploads for a name with
+  `:tenant_opts`: a request has a key and no tenant.
 
 See "Options from the tenant" in `AshStorage.Services`.
 
@@ -181,8 +181,8 @@ another service. See `AshStorage.Service.Mirror`.
 
 ## What the bundled services grant
 
-Every bundled service grants `:logical_checksum` and `:serve_by_key`, a
-Mirror when every child does. The other capabilities depend on the
+Every bundled service grants `:logical_checksum`, a Mirror when every
+child does. The other capabilities depend on the
 service and its options:
 
 | Service | `:direct_upload` | `:range` | `:url` | `:url_disposition` |
@@ -192,6 +192,15 @@ service and its options:
 | `AshStorage.Service.AzureBlob` | unless a SAS token is configured | yes | yes | with `presigned: true`, unless a SAS token is configured |
 | `AshStorage.Service.Mirror` | no | when every child does | as its primary | as its primary |
 | `AshStorage.Service.Test` | yes | yes | yes | yes |
+
+A URL that expires lives the service's `:expires_in`, or the `expires_in`
+of the `AshStorage.Service.UrlOptions` when that is shorter: S3 and
+AzureBlob with `presigned: true`, and Disk with `:secret`. A Mirror passes
+the options to its primary, and its errors back. Without those options
+the URL does not expire. A URL from AzureBlob with a configured SAS token
+expires when the token does, so asked for one with an `expires_in`, it
+returns `AshStorage.Error.Unsupported` with the reason
+`:expires_in_with_sas_token` and no URL.
 
 Disk, S3 and AzureBlob read a file as the stream is consumed, a chunk at
 a time. S3 reads a range with its `Range` header and AzureBlob with
@@ -223,7 +232,7 @@ defmodule MyApp.Storage.FolderService do
   alias AshStorage.Service.Source
 
   @impl true
-  def capabilities(_ctx), do: [:logical_checksum, :range, :serve_by_key]
+  def capabilities(_ctx), do: [:logical_checksum, :range]
 
   @impl true
   def upload(key, %Source{} = source, ctx) do
@@ -333,7 +342,12 @@ root: "/var/files"}`.
   service cannot tell.
 - `delete/2` returns `:ok`, also for a key that holds no file.
 - `url/3` and `direct_upload/3`, when the service grants `:url` and
-  `:direct_upload`.
+  `:direct_upload`. A service whose URLs expire either gives a URL that
+  lives no longer than the `expires_in` of the
+  `AshStorage.Service.UrlOptions`, when it is given, or returns an error
+  and no URL: `AshStorage.Plug.Blobs` passes it when it redirects, so that
+  the URL does not outlive the application's. A service whose URLs never
+  expire ignores it.
 
 ### Errors
 
@@ -350,10 +364,8 @@ in an error.
 What `upload/3` returns under `:state`, a map with string keys and JSON
 values, is stored on the blob's row and handed back in `ctx.state` to
 every later call for that file. Keep it to what the service cannot find
-again from the key, such as a version id. A service that needs its state
-to read a file does not grant `:serve_by_key`, since the serving plugs
-have a key and no row. A service that wraps another one, as below, hands
-the inner service its state.
+again from the key, such as a version id. A service that wraps another
+one, as below, hands the inner service its state.
 
 ### The source and checksums
 
@@ -409,15 +421,7 @@ defmodule MyApp.Storage.EncryptedService do
 
   # No :range or :url: the inner service holds ciphertext
   @impl true
-  def capabilities(ctx) do
-    case inner(ctx) do
-      {:ok, {inner, inner_ctx}} ->
-        [:logical_checksum | Enum.filter(inner.capabilities(inner_ctx), &(&1 == :serve_by_key))]
-
-      {:error, _} ->
-        []
-    end
-  end
+  def capabilities(_ctx), do: [:logical_checksum]
 
   @impl true
   def upload(key, %Source{} = source, ctx) do

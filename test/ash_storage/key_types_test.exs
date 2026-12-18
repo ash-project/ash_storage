@@ -324,6 +324,18 @@ defmodule AshStorage.KeyTypesTest do
         assert Ash.load!(post, :docs).docs == []
       end
 
+      test "#{kind}: a has_one acts on its blob given by its key as text, and on no other" do
+        post = Ash.create!(@host, %{})
+        {:ok, %{blob: first}} = Operations.attach(post, :cover, "1", filename: "1.txt")
+        {:ok, %{blob: second}} = Operations.attach(post, :cover, "2", filename: "2.txt")
+
+        assert {:ok, []} = Operations.purge(post, :cover, blob_id: to_string(key(first)))
+        assert Store.exists?(second.key)
+
+        assert {:ok, [_]} = Operations.purge(post, :cover, blob_id: to_string(key(second)))
+        refute Store.exists?(second.key)
+      end
+
       test "#{kind}: a direct upload is attached by a signed id for its key" do
         post = Ash.create!(@host, %{})
         blob = direct_upload!(@host, :cover, "direct")

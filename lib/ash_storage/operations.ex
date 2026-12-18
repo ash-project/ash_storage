@@ -310,8 +310,8 @@ defmodule AshStorage.Operations do
   @doc """
   Sign an id for `blob`, for the attachment `attachment_name` of `resource`.
 
-  A signed blob id is an `AshStorage.Token` of the purpose `attach_blob`,
-  signed with the blob resource's `signing_secret`. It names the blob, the
+  A signed blob id is a token for attaching, signed with the blob
+  resource's `signing_secret`. It names the blob, the
   host resource, the attachment and the tenant of the call, and with
   `bind_actor?: true` the actor of the call. It expires. Its claims are
   readable by whoever holds it: the blob's key is in it, in clear.
@@ -387,7 +387,10 @@ defmodule AshStorage.Operations do
   - `:blob_id` - (required for `has_many_attached`) which attachment to
     detach: the key of its blob, of the type of the blob resource's primary
     key, whatever that attribute is named. A value that does not cast to that
-    type is refused.
+    type is refused. An attachment that does not hold that blob is left
+    alone, and the call returns `{:ok, []}`: for a `has_one_attached` that
+    holds another blob, for example one that replaced it meanwhile, nothing
+    is detached.
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
   - `:authorize?` - whether to run authorization
@@ -452,7 +455,10 @@ defmodule AshStorage.Operations do
   - `:blob_id` - (required for `has_many_attached` unless `:all` is true)
     which attachment to purge: the key of its blob, of the type of the blob
     resource's primary key, whatever that attribute is named. A value that
-    does not cast to that type is refused.
+    does not cast to that type is refused. An attachment that does not hold
+    that blob is left alone, and the call returns `{:ok, []}`: for a
+    `has_one_attached` that holds another blob, for example one that
+    replaced it meanwhile, nothing is purged.
   - `:all` - purge all attachments for this name (default: `false`)
   - `:actor` - the actor performing the operation
   - `:tenant` - the tenant
