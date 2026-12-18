@@ -99,6 +99,14 @@ defmodule AshStorage.MixProject do
          search_data: Spark.Docs.search_data_for(AshStorage.AttachmentResource)},
         "CHANGELOG.md"
       ],
+      # CHANGELOG.md names functions and a module that are gone or hidden
+      skip_code_autolink_to: [
+        "AshStorage.resolve_key/3",
+        "AshStorage.resolve_key_with_tenant/3",
+        "AshStorage.Service.Context.put_expected_md5/2",
+        "AshStorage.Service.stream_download/2",
+        "AshStorage.VariantGenerator"
+      ],
       groups_for_extras: [
         Tutorials: ~r'documentation/tutorials',
         "How To": ~r'documentation/how_to',
