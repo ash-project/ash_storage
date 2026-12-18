@@ -32,10 +32,10 @@ defmodule AshStorage.StorageKeyValidationTest do
     end
 
     test "a key with a `..` segment fails the attach before anything is stored" do
-      assert {:error, %Ash.Error.Unknown{} = error} =
+      assert {:error, %Ash.Error.Invalid{} = error} =
                Operations.attach(post!(), :parent, "data", filename: "x")
 
-      assert Exception.message(error) =~ "{:invalid_storage_key, :parent_segment, \"../../etc/"
+      assert Exception.message(error) =~ ":parent_segment (for key \"../../etc/"
       assert_nothing_stored()
     end
 
@@ -43,20 +43,20 @@ defmodule AshStorage.StorageKeyValidationTest do
       assert {:error, error} = Operations.attach(post!(), :absolute, "data", filename: "x")
 
       assert Exception.message(error) =~
-               ~s({:invalid_storage_key, :absolute, "/etc/passwd"})
+               ~s[:absolute (for key "/etc/passwd")]
 
       assert_nothing_stored()
     end
 
     test "an empty key fails the attach" do
       assert {:error, error} = Operations.attach(post!(), :empty, "data", filename: "x")
-      assert Exception.message(error) =~ ~s({:invalid_storage_key, :empty, ""})
+      assert Exception.message(error) =~ ~s[:empty (for key "")]
       assert_nothing_stored()
     end
 
     test "a path function that returns no string fails the attach" do
       assert {:error, error} = Operations.attach(post!(), :not_a_string, "data", filename: "x")
-      assert Exception.message(error) =~ "{:invalid_storage_key, :not_a_binary, nil}"
+      assert Exception.message(error) =~ "invalid storage request: :not_a_binary"
       assert_nothing_stored()
     end
 
@@ -64,7 +64,7 @@ defmodule AshStorage.StorageKeyValidationTest do
       assert {:error, error} = Operations.attach(post!(), :spaced, "data", filename: "x")
 
       assert Exception.message(error) =~
-               ~s({:invalid_storage_key, :invalid_character, "my photos/)
+               ~s[:invalid_character (for key "my photos/]
 
       assert_nothing_stored()
     end
@@ -74,7 +74,7 @@ defmodule AshStorage.StorageKeyValidationTest do
                Operations.attach(post!(), :plain, "data", filename: "x", tenant: "org:123")
 
       assert Exception.message(error) =~
-               ~s({:invalid_storage_key, {:tenant, :invalid_character}, "org:123"})
+               ":tenant :invalid_character"
 
       assert_nothing_stored()
     end
@@ -84,7 +84,7 @@ defmodule AshStorage.StorageKeyValidationTest do
                Operations.attach(post!(), :plain, "data", filename: "x", tenant: "acme/eu")
 
       assert Exception.message(error) =~
-               ~s({:invalid_storage_key, {:tenant, :separator}, "acme/eu"})
+               ":tenant :separator"
 
       assert_nothing_stored()
     end
@@ -94,7 +94,7 @@ defmodule AshStorage.StorageKeyValidationTest do
                Operations.attach(post!(), :plain, "data", filename: "x", tenant: "..")
 
       assert Exception.message(error) =~
-               ~s({:invalid_storage_key, {:tenant, :parent_segment}, ".."})
+               ":tenant :parent_segment"
 
       assert_nothing_stored()
     end
@@ -113,7 +113,7 @@ defmodule AshStorage.StorageKeyValidationTest do
                })
                |> Ash.create()
 
-      assert Exception.message(error) =~ "{:invalid_storage_key, :parent_segment,"
+      assert Exception.message(error) =~ ":parent_segment (for key"
       assert rows(Post) == []
       assert_nothing_stored()
     end
@@ -121,19 +121,20 @@ defmodule AshStorage.StorageKeyValidationTest do
 
   describe "direct uploads" do
     test "an invalid key is refused before the blob is created" do
-      assert {:error, {:invalid_storage_key, :parent_segment, "../../etc/" <> _}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :parent_segment, key: "../../etc/" <> _}} =
                Operations.prepare_direct_upload(Post, :parent,
                  filename: "photo.jpg",
                  byte_size: 5
                )
 
-      assert {:error, {:invalid_storage_key, :absolute, "/etc/passwd"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :absolute, key: "/etc/passwd"}} =
                Operations.prepare_direct_upload(Post, :absolute,
                  filename: "photo.jpg",
                  byte_size: 5
                )
 
-      assert {:error, {:invalid_storage_key, :invalid_character, "my photos/" <> _}} =
+      assert {:error,
+              %AshStorage.Error.Invalid{reason: :invalid_character, key: "my photos/" <> _}} =
                Operations.prepare_direct_upload(Post, :spaced,
                  filename: "photo.jpg",
                  byte_size: 5
@@ -143,14 +144,14 @@ defmodule AshStorage.StorageKeyValidationTest do
     end
 
     test "a tenant that contains a slash is refused" do
-      assert {:error, {:invalid_storage_key, {:tenant, :separator}, "acme/eu"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: {:tenant, :separator}, key: nil}} =
                Operations.prepare_direct_upload(Post, :plain,
                  filename: "photo.jpg",
                  byte_size: 5,
                  tenant: "acme/eu"
                )
 
-      assert {:error, {:invalid_storage_key, {:tenant, :invalid_character}, "org:123"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: {:tenant, :invalid_character}, key: nil}} =
                Operations.prepare_direct_upload(Post, :plain,
                  filename: "photo.jpg",
                  byte_size: 5,
@@ -179,7 +180,7 @@ defmodule AshStorage.StorageKeyValidationTest do
       {:ok, target} = AshStorage.Pipeline.resolve(Post, :document)
       [variant_def] = target.attachment.variants
 
-      assert {:error, {:invalid_storage_key, :invalid_character, "org:123/" <> _}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :invalid_character, key: "org:123/" <> _}} =
                AshStorage.VariantGenerator.generate(
                  blob,
                  variant_def,

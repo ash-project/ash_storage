@@ -97,6 +97,9 @@ defmodule AshStorage.Error do
   def reason_text(reason) when is_atom(reason), do: ": #{inspect(reason)}"
   def reason_text(reason) when is_binary(reason), do: ": #{inspect(reason)}"
 
+  def reason_text({reason, detail}) when is_atom(reason) and is_atom(detail),
+    do: ": #{inspect(reason)} #{inspect(detail)}"
+
   def reason_text({reason, detail}) when is_atom(reason) and is_binary(detail),
     do: ": #{inspect(reason)} #{inspect(detail)}"
 
