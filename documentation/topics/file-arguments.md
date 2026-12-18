@@ -84,8 +84,6 @@ The change extracts filename and content type from the `Ash.Type.File` source wh
 
 When the source doesn't provide a value, the defaults are `"upload"` for filename and `"application/octet-stream"` for content type.
 
-> **Note:** Full filename/content_type extraction requires Ash version with the `Ash.Type.File.filename/1` and `Ash.Type.File.content_type/1` callbacks. On older Ash versions, the defaults are used. This is handled gracefully at runtime.
-
 ## Direct uploads with `Operations.attach/4`
 
 When you don't want to wire a file argument into an Ash action — typical in a Phoenix controller that handles the upload imperatively — call `AshStorage.Operations.attach/4` directly. The `io` argument accepts the same shapes as the file-argument path, including `%Plug.Upload{}`:
@@ -117,4 +115,4 @@ The `io` argument can be any of:
 
 > **Gotcha:** the binary clause matches **any** binary, including a filesystem path string. If you pass `upload.path` (the path string) instead of `upload` (the struct), `attach/4` will happily upload the literal path as the blob body. Always pass the struct.
 
-The `:filename` and `:content_type` options are forwarded to the configured service via the `Context` (see `AshStorage.Service.Context`) — for example, the bundled S3 service uses `:content_type` to set the `Content-Type` header on the PUT.
+The `:filename` and `:content_type` options are recorded on the blob and handed to the configured service in the `AshStorage.Service.Source` its `upload/3` gets — for example, the bundled S3 service uses the content type to set the `Content-Type` header on the PUT.
