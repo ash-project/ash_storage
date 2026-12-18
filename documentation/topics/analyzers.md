@@ -28,7 +28,8 @@ end
 
 ## Adding analyzers to attachments
 
-Declare analyzers inside `has_one_attached` or `has_many_attached` blocks:
+Declare analyzers inside `has_one_attached` or `has_many_attached` blocks
+(see [`analyzer`](../dsls/DSL-AshStorage.md#storage-has_one_attached-analyzer) in the DSL reference):
 
 ```elixir
 storage do

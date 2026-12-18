@@ -137,6 +137,8 @@ the blobs by state and age and looks each one up in the attachment resources.
 
 ## The grace period
 
+The option is [`grace_period`](../dsls/DSL-AshStorage.BlobResource.md#blob-grace_period) in the DSL reference.
+
 ```elixir
 blob do
   grace_period {48, :hour}

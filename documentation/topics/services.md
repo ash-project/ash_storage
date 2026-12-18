@@ -7,7 +7,8 @@ tenant, keeping several copies with a Mirror, and writing a service.
 
 ## Declaring services and naming them
 
-A blob resource declares its services in its `services` section, each
+A blob resource declares its services in its
+[`services`](../dsls/DSL-AshStorage.BlobResource.md#services) section, each
 under a name. A definition is a `{module, options}` tuple; it can be
 given there, or left to the configuration:
 

@@ -86,6 +86,12 @@ defmodule AshStorage.MixProject do
         "documentation/topics/purging-and-cleanup.md",
         "documentation/topics/stability.md",
         "documentation/topics/migrating-to-1.0.md",
+        {"documentation/dsls/DSL-AshStorage.md",
+         search_data: Spark.Docs.search_data_for(AshStorage)},
+        {"documentation/dsls/DSL-AshStorage.BlobResource.md",
+         search_data: Spark.Docs.search_data_for(AshStorage.BlobResource)},
+        {"documentation/dsls/DSL-AshStorage.AttachmentResource.md",
+         search_data: Spark.Docs.search_data_for(AshStorage.AttachmentResource)},
         "CHANGELOG.md"
       ],
       groups_for_extras: [
@@ -238,11 +244,14 @@ defmodule AshStorage.MixProject do
       "test.generate_migrations":
         "ash_postgres.generate_migrations --domains AshStorage.Test.PgDomain --snapshot-path priv/resource_snapshots --migration-path priv/test_repo/migrations",
       docs: [
+        "spark.cheat_sheets",
         "docs",
         "spark.replace_doc_links"
       ],
       "spark.formatter":
-        "spark.formatter --extensions AshStorage,AshStorage.BlobResource,AshStorage.AttachmentResource"
+        "spark.formatter --extensions AshStorage,AshStorage.BlobResource,AshStorage.AttachmentResource",
+      "spark.cheat_sheets":
+        "spark.cheat_sheets --extensions AshStorage,AshStorage.BlobResource,AshStorage.AttachmentResource"
     ]
   end
 end

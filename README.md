@@ -26,6 +26,8 @@ AshStorage requires three resources: a **blob** resource to store file metadata,
 
 ### 1. Blob resource
 
+Every option of the blob resource is in the [`AshStorage.BlobResource` DSL reference](documentation/dsls/DSL-AshStorage.BlobResource.md).
+
 ```elixir
 defmodule MyApp.StorageBlob do
   use Ash.Resource,
@@ -53,6 +55,8 @@ end
 ```
 
 ### 2. Attachment resource
+
+Every option of the attachment resource is in the [`AshStorage.AttachmentResource` DSL reference](documentation/dsls/DSL-AshStorage.AttachmentResource.md).
 
 For a single-parent use case with proper foreign keys:
 
@@ -100,6 +104,8 @@ end
 ```
 
 ### 3. Host resource
+
+Every option of the `storage` section is in the [`AshStorage` DSL reference](documentation/dsls/DSL-AshStorage.md).
 
 ```elixir
 defmodule MyApp.Post do
