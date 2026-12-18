@@ -171,8 +171,9 @@ Who this affects:
   key with the last segment replaced, so it is rejected too and the variant is
   not generated. A source key that breaks a rule only in its last segment
   still gets variants.
-- Callers of `AshStorage.resolve_key/3` and `AshStorage.resolve_variant_key/1`,
-  which now return `{:ok, key}` or `{:error, error}` instead of the key.
+- Callers of AshStorage.resolve_key/3 and AshStorage.resolve_variant_key/1,
+  which now return `{:ok, key}` or `{:error, error}` instead of the key. Both
+  are internal now; see "Internal modules and functions are hidden".
 
 Files that are already stored keep their keys. The keys are not checked again,
 and the files can still be read, served and purged as before, except on S3
@@ -441,8 +442,8 @@ run the analyzers yourself.
 
 ## Direct uploads run analyzers and variants
 
-What changed: attaching a directly uploaded blob through
-`AshStorage.Changes.AttachBlob` runs the attachment's analyzers and variants,
+What changed: attaching a directly uploaded blob with
+`AshStorage.Changes.Builtins.attach_blob/2` runs the attachment's analyzers and variants,
 as the other ways of attaching a file do. Eager analyzers run in the action,
 eager variants are generated, and `analyze: :oban` analyzers and `generate: :oban` variants are
 recorded and enqueued. Before, a directly uploaded file got none of them.
@@ -532,9 +533,10 @@ whose change tuple names a wrong attachment or argument, or an argument that
 is only set programmatically and not declared on the action, now gets the
 warning.
 
-What to do: rename such a local function. Of the module tuples, only
-`{AshStorage.Changes.AttachBlob, argument: ..., attachment: ...}` keeps
-working; the two for file arguments are removed, see the next section.
+What to do: rename such a local function. Of the module tuples, only the
+one for a signed blob id, which `attach_blob/2` expands to, keeps working;
+the two for file arguments are removed, see the next section. Write
+`change attach_blob(...)` rather than the tuple, whose module is internal.
 
 ## `attach_file/2` replaces `HandleFileArgument` and `AttachFile`
 
@@ -777,8 +779,8 @@ What changed: an analyzer has a name, unique within its attachment:
 `analyzer :dimensions, MyApp.ImageDimensions`. `analyzer MyApp.ImageDimensions`
 still works and is named after the module's last segment, underscored
 (`:image_dimensions`). Two analyzers with one name in an attachment are a
-compile error, which lists both. `AshStorage.AnalyzerDefinition` has a `name`
-field.
+compile error, which lists both. The analyzer's definition, as
+`AshStorage.Info.attachments/1` returns it, has a `name` field.
 
 Who this affects: attachments that declare one module twice, which before
 shared one entry on the blob, and attachments with two modules whose last
@@ -3938,3 +3940,26 @@ function of `AshStorage.Operations` that takes one, as `attach/4`,
 `detach/3`, `detach_all/3` and `purge/3` took it before; a string that
 names no attachment is `NotDeclared` with the string as `name`, and makes
 no atom.
+
+## Internal modules and functions are hidden
+
+What changed: modules and functions that only the library calls are
+internal now, and no longer in the documentation (#105). They are named
+here without links, since they have no page. They still exist and can
+still be called, but 1.x may change or remove them without
+notice.
+
+| Internal now | What to do instead |
+|---|---|
+| AshStorage.resolve_key/3 and AshStorage.resolve_variant_key/1 | nothing: the attach calls them. To check what a `path` function returns, use `AshStorage.Key.validate/1` |
+| AshStorage.Changes.AttachBlob | `change attach_blob(:name, argument: :arg)`, from `AshStorage.Changes.Builtins`, which documents what the change does |
+| AshStorage.BlobResource.Changes.CompleteAnalysis, GenerateVariant, PurgeFile, RunPendingAnalyzers and Sweep, and AshStorage.BlobResource.Calculations.Sweepable | run the generated actions and calculation by name, as `AshStorage.BlobResource` documents them; nothing names these modules |
+| AshStorage.AttachmentResource.BelongsToResource and AshStorage.AttachmentResource.Host | declare `belongs_to_resource` and `host` in the DSL; read hosts with `AshStorage.Info.record_type/1` |
+| AshStorage.AttachmentDefinition, AshStorage.AnalyzerDefinition, AshStorage.VariantDefinition and AshStorage.ServiceDefinition | read definitions through `AshStorage.Info` and `AshStorage.Services`. Of an attachment's definition, `name`, `type`, `service`, `dependent`, `max_size`, `content_types` and its variants' and analyzers' `name` are stable; `AshStorage.Info` lists them. Match on fields, not on the struct's module |
+
+Who this affects: code that calls one of these, matches on one of the
+structs by its module, or names a module in an action's `change`.
+
+What to do: as the table says. The script in "Variant digests are computed differently"
+calls VariantDefinition.digest/1 and normalize/1, which stay callable
+for it; run it once, during the upgrade.

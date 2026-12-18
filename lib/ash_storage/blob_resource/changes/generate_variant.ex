@@ -1,14 +1,13 @@
 defmodule AshStorage.BlobResource.Changes.GenerateVariant do
-  @moduledoc """
-  A change that generates the variant of the variant row it runs on.
-
-  Used by the `:generate_variant` action, which the AshOban trigger of that
-  name runs for each variant row that is due. Resolves the variant's module
-  and options from the declarations of the attachments that hold its source
-  blob now, claims the row and generates the variant. A failure returns an
-  error, for AshOban to retry the job, and puts the row back to `:pending`;
-  on the job's last attempt the row becomes `:failed` instead.
-  """
+  @moduledoc false
+  # A change that generates the variant of the variant row it runs on.
+  #
+  # Used by the `:generate_variant` action, which the AshOban trigger of that
+  # name runs for each variant row that is due. Resolves the variant's module
+  # and options from the declarations of the attachments that hold its source
+  # blob now, claims the row and generates the variant. A failure returns an
+  # error, for AshOban to retry the job, and puts the row back to `:pending`;
+  # on the job's last attempt the row becomes `:failed` instead.
   use Ash.Resource.Change
 
   alias AshStorage.Pipeline.Scope
