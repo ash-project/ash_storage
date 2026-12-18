@@ -114,7 +114,7 @@ defmodule AshStorage.DiskDirectUploadTest do
   end
 
   test "a declared MD5 is refused when the upload is prepared" do
-    assert {:error, :checksum_unverifiable} =
+    assert {:error, %Ash.Error.Changes.InvalidArgument{field: :checksum}} =
              Operations.prepare_direct_upload(Host, :notes,
                filename: "notes.txt",
                content_type: "text/plain",

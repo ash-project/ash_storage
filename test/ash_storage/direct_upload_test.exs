@@ -693,19 +693,25 @@ defmodule AshStorage.DirectUploadTest do
     test "refuses a lifetime over the grace period and an actor it cannot bind, with no row" do
       before = Ash.read!(AshStorage.Test.Blob, action: :read_blobs)
 
-      assert Operations.prepare_direct_upload(CountingPost, :plain,
-               filename: "f.txt",
-               byte_size: 5,
-               expires_in: 48 * 3_600 + 1
-             ) == {:error, {:expires_in_exceeds_grace_period, 48 * 3_600}}
-
-      for actor <- [nil, %{id: 1}] do
-        assert Operations.prepare_direct_upload(CountingPost, :plain,
+      assert match?(
+               {:error, %Ash.Error.Changes.InvalidArgument{field: :expires_in}},
+               Operations.prepare_direct_upload(CountingPost, :plain,
                  filename: "f.txt",
                  byte_size: 5,
-                 bind_actor?: true,
-                 actor: actor
-               ) == {:error, :actor_not_bindable}
+                 expires_in: 48 * 3_600 + 1
+               )
+             )
+
+      for actor <- [nil, %{id: 1}] do
+        assert match?(
+                 {:error, %Ash.Error.Changes.InvalidArgument{field: :bind_actor?}},
+                 Operations.prepare_direct_upload(CountingPost, :plain,
+                   filename: "f.txt",
+                   byte_size: 5,
+                   bind_actor?: true,
+                   actor: actor
+                 )
+               )
       end
 
       assert Ash.read!(AshStorage.Test.Blob, action: :read_blobs) == before
@@ -869,7 +875,7 @@ defmodule AshStorage.DirectUploadTest do
       assert {:ok, _} = prepare_form(:fixed, byte_size: 5)
       before = blob_count()
 
-      assert {:error, {:invalid_storage_key, :taken, "direct/fixed"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "direct/fixed"}} =
                prepare_form(:fixed, byte_size: 5)
 
       assert blob_count() == before
@@ -884,8 +890,10 @@ defmodule AshStorage.DirectUploadTest do
 
       before = blob_count()
 
-      assert prepare_form(:form, byte_size: 5, upload_expires_in: 601, expires_in: 600) ==
-               {:error, {:upload_expires_in_exceeds_expires_in, 600}}
+      assert {:error, %Ash.Error.Changes.InvalidArgument{field: :upload_expires_in} = error} =
+               prepare_form(:form, byte_size: 5, upload_expires_in: 601, expires_in: 600)
+
+      refute Exception.message(error) =~ "600"
 
       refute_received {:direct_upload_request, _}
       assert blob_count() == before
@@ -937,16 +945,16 @@ defmodule AshStorage.DirectUploadTest do
       # the same target refuses an MD5, which it does not verify
       before = blob_count()
 
-      assert prepare_form(:form, byte_size: 5, checksum: Base.encode64(:erlang.md5("hello"))) ==
-               {:error, :checksum_unverifiable}
+      assert {:error, %Ash.Error.Changes.InvalidArgument{field: :checksum}} =
+               prepare_form(:form, byte_size: 5, checksum: Base.encode64(:erlang.md5("hello")))
 
       Process.put(
         {FormService, :answer},
         {:ok, %AshStorage.DirectUpload.Target{url: "https://upload.example", method: :put}}
       )
 
-      assert prepare_form(:form, byte_size: 5, checksum: sha256) ==
-               {:error, :checksum_unverifiable}
+      assert {:error, %Ash.Error.Changes.InvalidArgument{field: :checksum}} =
+               prepare_form(:form, byte_size: 5, checksum: sha256)
 
       assert blob_count() == before
     end

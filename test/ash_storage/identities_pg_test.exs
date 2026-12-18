@@ -157,10 +157,10 @@ defmodule AshStorage.IdentitiesPgTest do
       assert {:error, error} =
                Operations.attach(post!(@post), :fixed, "bytes", filename: "f")
 
-      assert Exception.message(error) =~ ~s({:invalid_storage_key, :taken, "fixed/pg"})
+      assert Exception.message(error) =~ ~s[:taken (for key "fixed/pg")]
       assert Store.list_keys() == []
 
-      assert {:error, {:invalid_storage_key, :taken, "fixed/pg"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "fixed/pg"}} =
                Operations.prepare_direct_upload(@post, :fixed, filename: "f", byte_size: 5)
     end
   end
@@ -170,7 +170,7 @@ defmodule AshStorage.IdentitiesPgTest do
 
     assert {:ok, _} = Rows.create_blob(PgBlob, attrs, :stored, [])
 
-    assert {:error, {:invalid_storage_key, :taken, "pg/taken"}} =
+    assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "pg/taken"}} =
              Rows.create_blob(PgBlob, attrs, :stored, [])
   end
 

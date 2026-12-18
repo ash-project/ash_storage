@@ -12,15 +12,16 @@ defmodule AshStorage.Checksum do
 
   @type algorithm :: :md5 | :sha256
   @type t :: {algorithm(), String.t()}
-  @type error :: {:invalid_checksum, :unknown_algorithm | :malformed, term()}
+  @type error :: AshStorage.Error.Invalid.t()
 
   @algorithms %{"md5" => :md5, "sha256" => :sha256}
 
   @doc """
   Reads a stored or declared checksum: `{:ok, {algorithm, base64}}`, `{:ok,
-  nil}` for none (`nil` or `""`), or `{:error, {:invalid_checksum, reason,
-  value}}`: `:unknown_algorithm` for a tag outside the set, `:malformed` for
-  an empty digest or something that is not a string.
+  nil}` for none (`nil` or `""`), or `{:error, %AshStorage.Error.Invalid{}}`
+  with the reason `:unknown_checksum_algorithm` for a tag outside the set,
+  `:malformed_checksum` for an empty digest or something that is not a
+  string. The value is not in the error.
   """
   @spec parse(term()) :: {:ok, t() | nil} | {:error, error()}
   def parse(value) when value in [nil, ""], do: {:ok, nil}
@@ -29,18 +30,20 @@ defmodule AshStorage.Checksum do
     case String.split(value, ":", parts: 2) do
       [bare] -> {:ok, {:md5, bare}}
       [tag, digest] when tag != "" and digest != "" -> algorithm(tag, digest, value)
-      _ -> {:error, {:invalid_checksum, :malformed, value}}
+      _ -> invalid(:malformed_checksum)
     end
   end
 
-  def parse(value), do: {:error, {:invalid_checksum, :malformed, value}}
+  def parse(_value), do: invalid(:malformed_checksum)
 
-  defp algorithm(tag, digest, value) do
+  defp algorithm(tag, digest, _value) do
     case Map.fetch(@algorithms, tag) do
       {:ok, algorithm} -> {:ok, {algorithm, digest}}
-      :error -> {:error, {:invalid_checksum, :unknown_algorithm, value}}
+      :error -> invalid(:unknown_checksum_algorithm)
     end
   end
+
+  defp invalid(reason), do: {:error, %AshStorage.Error.Invalid{reason: reason}}
 
   @doc "The stored form of `algorithm` and `base64`: `\"md5:...\"`."
   @spec tag(algorithm(), String.t()) :: String.t()
@@ -89,10 +92,20 @@ defmodule AshStorage.Checksum do
   """
   @spec download(struct(), {module(), Context.t()}) :: {:ok, binary()} | {:error, term()}
   def download(blob, {service_mod, %Context{} = ctx}) do
-    with {:ok, checksum} <- parse(blob.checksum),
+    with {:ok, checksum} <- downloaded_checksum(blob, ctx),
          {:ok, data} <- AshStorage.Pipeline.Service.download(service_mod, blob.key, ctx),
          :ok <- verify(checksum, data, blob.key, ctx) do
       {:ok, data}
+    end
+  end
+
+  defp downloaded_checksum(blob, ctx) do
+    case parse(blob.checksum) do
+      {:error, error} ->
+        {:error, %{error | service: ctx.service, operation: :download, key: blob.key}}
+
+      ok ->
+        ok
     end
   end
 

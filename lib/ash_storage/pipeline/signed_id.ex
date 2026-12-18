@@ -23,9 +23,7 @@ defmodule AshStorage.Pipeline.SignedId do
         }
 
   @type issue_error ::
-          :blob_not_attachable
-          | :actor_not_bindable
-          | {:expires_in_exceeds_grace_period, pos_integer()}
+          AshStorage.Error.Invalid.t() | Exception.t()
 
   @doc """
   Signs an id for `blob` under the target's attachment.
@@ -56,7 +54,7 @@ defmodule AshStorage.Pipeline.SignedId do
   created after this call is always young enough for the id.
   """
   @spec check(Target.t(), Scope.t(), keyword()) ::
-          {:ok, plan()} | {:error, :actor_not_bindable | {atom(), pos_integer()}}
+          {:ok, plan()} | {:error, Exception.t()}
   def check(%Target{} = target, %Scope{} = scope, opts) do
     # raises without one; `sign/4` reads it again when it signs
     secret!(target.blob_resource)
@@ -161,7 +159,13 @@ defmodule AshStorage.Pipeline.SignedId do
   defp expires_in(seconds, grace) when is_integer(seconds) and seconds > 0 do
     if seconds <= grace,
       do: {:ok, seconds},
-      else: {:error, {:expires_in_exceeds_grace_period, grace}}
+      else:
+        {:error,
+         Ash.Error.Changes.InvalidArgument.exception(
+           field: :expires_in,
+           message: "must be at most %{max} seconds, the blob resource's grace period",
+           vars: [max: grace]
+         )}
   end
 
   defp expires_in(other, _grace) do
@@ -173,8 +177,17 @@ defmodule AshStorage.Pipeline.SignedId do
 
   defp bound_actor(true, actor) do
     case actor_digest(actor) do
-      {:ok, digest} -> {:ok, digest}
-      :error -> {:error, :actor_not_bindable}
+      {:ok, digest} ->
+        {:ok, digest}
+
+      :error ->
+        {:error,
+         Ash.Error.Changes.InvalidArgument.exception(
+           field: :bind_actor?,
+           message:
+             "needs an actor with an identity: a record whose primary key has no nil " <>
+               "or empty part, a non-empty string or an integer"
+         )}
     end
   end
 
@@ -183,7 +196,11 @@ defmodule AshStorage.Pipeline.SignedId do
   end
 
   defp attachable(%{variant_of_blob_id: nil, state: state}) when state != :purging, do: :ok
-  defp attachable(_blob), do: {:error, :blob_not_attachable}
+
+  defp attachable(blob) do
+    {:error,
+     %AshStorage.Error.Invalid{operation: :sign_blob_id, key: blob.key, reason: :not_attachable}}
+  end
 
   defp outlast_sweep(blob, target, scope, expires_at) do
     kept_until = DateTime.add(blob.updated_at, grace_seconds(target.blob_resource), :second)
