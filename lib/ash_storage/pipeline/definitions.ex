@@ -54,7 +54,7 @@ defmodule AshStorage.Pipeline.Definitions do
   as declaring nothing, which is safe for what is generated and not for
   what is removed.
   """
-  @spec check_hosts(Ash.Resource.t()) :: :ok | {:error, String.t()}
+  @spec check_hosts(Ash.Resource.t()) :: :ok | {:error, AshStorage.Error.Invalid.t()}
   def check_hosts(blob_resource) do
     blob_resource
     |> AshStorage.BlobResource.Info.attachment_resources()
@@ -64,19 +64,26 @@ defmodule AshStorage.Pipeline.Definitions do
     |> Enum.find_value(:ok, fn {host, attachment_resource} ->
       cond do
         not Code.ensure_loaded?(host) ->
-          {:error,
-           "the host #{inspect(host)}, listed by #{inspect(attachment_resource)}, cannot be loaded"}
+          host_error(
+            :host_not_loaded,
+            "the host #{inspect(host)}, listed by #{inspect(attachment_resource)}, cannot be loaded"
+          )
 
         not storage_host?(host, attachment_resource) ->
-          {:error,
-           "the host #{inspect(host)}, listed by #{inspect(attachment_resource)}, is not a " <>
-             "storage host whose attachment resource is #{inspect(attachment_resource)}"}
+          host_error(
+            :not_a_storage_host,
+            "the host #{inspect(host)}, listed by #{inspect(attachment_resource)}, is not a " <>
+              "storage host whose attachment resource is #{inspect(attachment_resource)}"
+          )
 
         true ->
           nil
       end
     end)
   end
+
+  defp host_error(reason, detail),
+    do: {:error, %AshStorage.Error.Invalid{operation: :prune_variants, reason: {reason, detail}}}
 
   # Asks, for each attachment that a host of `attachment_resource` declares,
   # whether a row of that host and name references the blob: one read per

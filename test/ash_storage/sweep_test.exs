@@ -293,7 +293,10 @@ defmodule AshStorage.SweepTest do
   end
 
   test "refuses a blob resource whose multitenancy differs from an attachment resource's" do
-    assert {:error, message} = Operations.sweep(__MODULE__.Global.Blob)
-    assert message =~ "its attachment resource #{inspect(__MODULE__.Scoped.Attachment)}"
+    assert {:error, %AshStorage.Error.Invalid{reason: {:tenancy_mismatch, detail}} = error} =
+             Operations.sweep(__MODULE__.Global.Blob)
+
+    assert error.operation == :sweep
+    assert detail =~ "the attachment resource #{inspect(__MODULE__.Scoped.Attachment)}"
   end
 end

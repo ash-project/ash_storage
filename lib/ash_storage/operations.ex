@@ -519,7 +519,8 @@ defmodule AshStorage.Operations do
   after this call read it is not purged either, and is counted in
   `restored` too. A blob that could not be purged, for example because its
   file could not be deleted, stays `:purging`, is logged, and is listed in
-  `errors`; a later call tries it again.
+  `errors` with the action's error, such as `AshStorage.Error.PurgeRefused`
+  with reason `:file_not_deleted`; a later call tries it again.
 
   ## Options
 
@@ -591,7 +592,7 @@ defmodule AshStorage.Operations do
 
   One call sweeps one tenant, the one in its options. A blob resource whose
   multitenancy differs from one of its attachment resources' is refused with
-  an error. `mix ash_storage.sweep` runs it from a shell; see
+  `{:error, %AshStorage.Error.Invalid{reason: {:tenancy_mismatch, detail}}}`. `mix ash_storage.sweep` runs it from a shell; see
   [Purging and cleanup](purging-and-cleanup.md).
 
   ## Options
@@ -640,11 +641,11 @@ defmodule AshStorage.Operations do
   takes when it links, so a variant that became current before the mark is
   kept. An attach that links the source after the mark puts the rows of the
   attachment's eager and `:oban` variants back, under the same lock, and
-  their purge then leaves them: this call counts them in `:restored`, and a
-  `:purge_blob` job ends without doing anything. An eager
-  variant that the attach generated and whose row the purge has already
-  removed fails that attach, with an error that says so; attaching the file
-  again makes it. With an AshOban trigger named `:purge_blob` the marked
+  their purge then leaves them: this call counts them in `:restored`, and
+  AshOban cancels their `:purge_blob` jobs. An eager variant that the
+  attach generated and whose row the purge has already removed fails that
+  attach with `Ash.Error.Changes.StaleRecord`; attaching the file again
+  makes it. With an AshOban trigger named `:purge_blob` the marked
   variants are left to its jobs; without it they are purged in this call,
   the file before the row, as `sweep/2` purges. One that could not be
   purged stays marked, is logged, and is taken again by a later call: such
@@ -655,7 +656,9 @@ defmodule AshStorage.Operations do
   of a definition are both running, each one's variants are stale to the
   other. `sweep/2` never prunes. A host that an attachment resource lists
   but that cannot be loaded, or that does not use the attachment resource,
-  fails the call with an error that names it, before anything is changed.
+  fails the call with `AshStorage.Error.Invalid`, reason
+  `{:host_not_loaded, detail}` or `{:not_a_storage_host, detail}`, before
+  anything is changed; the detail names the host.
   `mix ash_storage.variants.prune` runs it from a shell; see
   [Purging and cleanup](purging-and-cleanup.md).
 
@@ -672,7 +675,8 @@ defmodule AshStorage.Operations do
 
   One call prunes one tenant, the one in its options. A blob resource whose
   multitenancy differs from one of its attachment resources' is refused
-  with an error.
+  with `{:error, %AshStorage.Error.Invalid{reason: {:tenancy_mismatch,
+  detail}}}`.
 
   ## Options
 
