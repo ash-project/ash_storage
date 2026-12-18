@@ -25,11 +25,15 @@ defmodule AshStorage.Pipeline do
 
   alias AshStorage.Service.Context
 
-  @doc "Resolves an attachment of `resource` by name."
-  @spec resolve(Ash.Resource.t(), atom()) ::
-          {:ok, Target.t()} | {:error, {:unknown_attachment, atom()}}
+  @doc """
+  Resolves an attachment of `resource` by name, an atom or a string. A
+  name the resource does not declare is `AshStorage.Error.NotDeclared`;
+  no atom is made from a string.
+  """
+  @spec resolve(Ash.Resource.t(), atom() | String.t()) ::
+          {:ok, Target.t()} | {:error, AshStorage.Error.NotDeclared.t()}
   def resolve(resource, attachment_name) do
-    case Info.attachment(resource, attachment_name) do
+    case attachment(resource, attachment_name) do
       {:ok, attachment} ->
         service =
           case Info.service_for_attachment(resource, attachment) do
@@ -50,9 +54,23 @@ defmodule AshStorage.Pipeline do
          }}
 
       :error ->
-        {:error, {:unknown_attachment, attachment_name}}
+        {:error,
+         %AshStorage.Error.NotDeclared{
+           resource: resource,
+           kind: :attachment,
+           name: attachment_name
+         }}
     end
   end
+
+  defp attachment(resource, name) when is_binary(name) do
+    case Enum.find(Info.attachments(resource), &(Atom.to_string(&1.name) == name)) do
+      nil -> :error
+      attachment -> {:ok, attachment}
+    end
+  end
+
+  defp attachment(resource, name), do: Info.attachment(resource, name)
 
   @doc """
   Creates the blob row of `source` under the target's attachment, `:pending`,

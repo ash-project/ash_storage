@@ -148,11 +148,8 @@ defmodule AshStorage.Pipeline.Hooks do
       false ->
         changeset
 
-      {:error, {:unknown_attachment, name}} ->
-        Ash.Changeset.add_error(
-          changeset,
-          "#{inspect(changeset.resource)} has no attachment named #{inspect(name)}"
-        )
+      {:error, %AshStorage.Error.NotDeclared{} = error} ->
+        Ash.Changeset.add_error(changeset, error)
     end
   end
 

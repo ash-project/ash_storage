@@ -104,9 +104,10 @@ defmodule AshStorage.OperationsTest do
     test "returns error for unknown attachment name" do
       post = create_post!()
 
-      assert_raise ArgumentError, fn ->
-        Operations.attach(post, :nonexistent, "data", filename: "f.txt")
-      end
+      assert {:error, %AshStorage.Error.NotDeclared{kind: :attachment, name: :nonexistent}} =
+               Operations.attach(post, :nonexistent, "data", filename: "f.txt")
+
+      assert AshStorage.Service.Test.list_keys() == []
     end
   end
 

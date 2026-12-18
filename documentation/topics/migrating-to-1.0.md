@@ -2144,8 +2144,8 @@ Hosts that gave the same tuple can share one name. Give two places in one
 bucket two names only if they never hold the same key: the uniqueness of
 `[:service_name, :key]` holds per name, not per bucket. A Mirror names its
 children, see "Mirror names its children" below. A host with
-no service anywhere still fails at its first upload with
-`{:error, :no_service_configured}`.
+no service anywhere still fails at its first upload, with
+`AshStorage.Error.UnknownService` and the reason `:not_configured`.
 
 ## The `service` override in a host's configuration is removed
 
@@ -3865,3 +3865,44 @@ def capabilities(_ctx), do: [:logical_checksum, :url]
 ```
 
 See [Serving blobs through the application](serving.md#serving-blobs-through-the-application).
+
+## Errors are structs of `AshStorage.Error`
+
+What changed: the errors that `AshStorage.Operations`, the attach changes
+and the jobs returned as atoms, tuples or strings are exceptions now
+(#105), as the errors of the services already were. Each is an
+`AshStorage.Error` exception or an Ash error, so an error that leaves an
+action is reported inside the Ash error of its class, and none holds a
+service's options or a value the caller sent other than a key or a name.
+
+| Before | Now |
+|---|---|
+| `{:unknown_attachment, name}` from `ensure_variant/4` and `sign_blob_id/4` | `%AshStorage.Error.NotDeclared{resource: resource, kind: :attachment, name: name}` |
+| `:error` from `prepare_direct_upload/3` for an unknown attachment | the same `NotDeclared` |
+| `ArgumentError` "not an already existing atom" raised by `attach/4`, `detach/3`, `detach_all/3` and `purge/3` for an unknown attachment | the same `NotDeclared`, returned, and no action runs |
+| a string "… has no attachment named …" from `attach_file/2` or `attach_blob/2` in an action | the same `NotDeclared`, inside `Ash.Error.Invalid` |
+| `{:unknown_variant, name}` from `ensure_variant/4` | `NotDeclared` with `kind: :variant` |
+| `:analyzer_not_configured` from `run_analyzer/3` | `NotDeclared` with `kind: :analyzer` and the name as a string |
+| `:no_service_configured` for an attachment without a service | `%AshStorage.Error.UnknownService{reason: :not_configured}` |
+
+Who this affects: code that matches the values in the left column, and
+code that rescues `ArgumentError` around `attach/4`, `detach/3`,
+`detach_all/3` or `purge/3`. Such a match no longer matches: the error
+falls through to whatever clause handles any other error, and a rescue no
+longer catches anything, since the call returns the error.
+
+What to do: match the module, and the fields where you need them:
+
+```elixir
+case AshStorage.Operations.ensure_variant(post, :cover, :thumb) do
+  {:ok, variant} -> {:ok, variant}
+  {:error, %AshStorage.Error.NotDeclared{kind: :variant}} -> {:error, :no_such_variant}
+  {:error, error} -> {:error, error}
+end
+```
+
+An attachment's name can be given as an atom or a string to every
+function of `AshStorage.Operations` that takes one, as `attach/4`,
+`detach/3`, `detach_all/3` and `purge/3` took it before; a string that
+names no attachment is `NotDeclared` with the string as `name`, and makes
+no atom.
