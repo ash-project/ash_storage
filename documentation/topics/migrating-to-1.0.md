@@ -262,17 +262,17 @@ passed `:original_filename` to `Disk.url/2`; custom services that read
 symbolic links.
 
 What to do: generate stored URLs again from the URL calculations or
-`Disk.url/2` instead of keeping them. Pass the filename on the context instead
-of `:original_filename`:
+`AshStorage.Operations.blob_url/2` instead of keeping them; both pass the
+blob's filename, so `:original_filename` is not needed:
 
 ```elixir
-ctx = AshStorage.Service.Context.new(service_opts, filename: blob.filename)
-AshStorage.Service.Disk.url(blob.key, ctx)
+{:ok, url} = AshStorage.Operations.blob_url(blob)
 ```
 
-In a custom service, read `ctx.filename` in `url/2` instead of
-`service_opts[:original_filename]`; `ctx.content_type` holds the blob's
-content type.
+In a custom service, read the filename from the URL options that `url/3`
+gets instead of `service_opts[:original_filename]`; they hold the blob's
+content type as well. See "A service gives URLs through `url/3`" and "The
+context carries no filename or content type".
 
 Replace a symbolic link that leads outside the root, or that has an absolute
 target, with a relative link that stays inside the root, or with a copy of the
@@ -3327,9 +3327,9 @@ functions `put_expected_md5/2` and `put_blob_metadata/2` of
 `AshStorage.Service.Context` are removed. A service takes the checksum to
 verify from the source it is given: the SHA-256 is in `source.checksum`, and
 `AshStorage.Service.Source.checksum(source, :md5)` computes the MD5. The
-filename and content type of an upload are in the source as well;
-`ctx.filename` and `ctx.content_type` remain for the URL calculations (see
-"A service gives URLs through `url/3`"). A service's
+filename and content type of an upload are in the source as well, and
+those of a URL in its options; the context carries neither (see "The
+context carries no filename or content type"). A service's
 `download/2` no longer verifies: `AshStorage.Operations.download/2` checks
 the bytes against the blob's checksum after the read, in either algorithm.
 
@@ -3567,6 +3567,47 @@ url = AshStorage.Service.S3.url(blob.key, ctx)
 {:ok, url} = AshStorage.Service.S3.url(blob.key, ctx, %AshStorage.Service.UrlOptions{})
 ```
 
+### The context carries no filename or content type
+
+What changed: `AshStorage.Service.Context` no longer has the fields
+`:filename` and `:content_type` (#105), and `Context.new/2` ignores them
+in its extras. The library set them only when it asked a service for a
+URL: in the URL calculations, `AshStorage.Operations.blob_url/2` and a
+redirect of `AshStorage.Plug.Blobs`. `url/3` gets the same values in its
+`AshStorage.Service.UrlOptions`. In every other callback they were `nil`;
+an upload has the filename and content type in its
+`AshStorage.Service.Source`.
+
+A service that still reads `ctx.filename` or `ctx.content_type` compiles,
+and fails when it is called: `AshStorage.Operations.blob_url/2` raises
+`KeyError`, and a read that loads a `<name>_url` calculation raises an
+error that holds the `KeyError`.
+
+Who this affects: custom services that read `ctx.filename` or
+`ctx.content_type`, and code that builds a context with them.
+
+What to do: read them from the URL options in `url/3`.
+
+```elixir
+# before
+@impl true
+def url(key, ctx, _options) do
+  {:ok, MyApp.Store.public_url(key, ctx, filename: ctx.filename, type: ctx.content_type)}
+end
+```
+
+```elixir
+# after
+@impl true
+def url(key, ctx, %AshStorage.Service.UrlOptions{} = options) do
+  {:ok,
+   MyApp.Store.public_url(key, ctx, filename: options.filename, type: options.content_type)}
+end
+```
+
+A `Context.new/2` that passes `filename:` or `content_type:` builds a
+context without them; pass them in `UrlOptions` to `url/3` instead.
+
 ### A direct upload takes a request and returns a target
 
 What changed: a service implements `direct_upload/3` instead of
@@ -3683,6 +3724,7 @@ The changes above, callback by callback. The
 | nothing | `capabilities(ctx)`, a list of the names in `AshStorage.Service` |
 | `upload(key, data, ctx)` returning `:ok` or `{:ok, attrs}` merged into the blob | `upload(key, source, ctx)` returning `{:ok, %{}}` or `{:ok, %{state: map}}` |
 | `ctx.expected_md5` | `source.checksum`, or `AshStorage.Service.Source.checksum(source, :md5)` |
+| `ctx.filename`, `ctx.content_type`, set for `url/3` only | `options.filename`, `options.content_type` in `url/3` |
 | `download(key, ctx)` returning the bytes; optional `stream_download(key, ctx)` | `stream(key, ctx, opts)` returning an enumerable |
 | `delete(key, ctx)` | unchanged; `:ok` for a missing key is now required |
 | `exists?(key, ctx)` | removed; `head/2` answers it |
