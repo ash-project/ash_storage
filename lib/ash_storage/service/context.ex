@@ -22,7 +22,8 @@ defmodule AshStorage.Service.Context do
     `AshStorage.Service`.
   - `:resource` - the host resource module (e.g. `MyApp.Post`) when the call
     comes through one, or `nil`
-  - `:attachment` - the `%AttachmentDefinition{}` struct, or `nil`
+  - `:attachment` - the attachment's definition, as `AshStorage.Info`
+    returns it, or `nil`
   - `:actor` - the current actor, or `nil`
   - `:tenant` - the current tenant, or `nil`
   - `:content_type` - set by the URL calculations and

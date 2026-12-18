@@ -1,5 +1,6 @@
 defmodule AshStorage.VariantDefinition do
-  @moduledoc "Represents a configured variant on an attachment"
+  @moduledoc false
+  # Represents a configured variant on an attachment
   defstruct [
     :name,
     :module,

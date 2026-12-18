@@ -1,5 +1,6 @@
 defmodule AshStorage.AnalyzerDefinition do
-  @moduledoc "Represents a configured analyzer on an attachment"
+  @moduledoc false
+  # Represents a configured analyzer on an attachment
   defstruct [
     :name,
     :module,
