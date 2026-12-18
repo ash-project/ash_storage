@@ -119,9 +119,9 @@ defmodule AshStorage.PruneVariantsAttachTest do
     assert_received {:pruned, {:ok, %{stale: 1, purged: 1}}}
     refute Map.has_key?(variants(source), "first")
 
-    assert Exception.message(error) =~
-             "AshStorage removed the variant :first of the blob #{inspect(source.id)} " <>
-               "while the blob was being attached through :doc; attaching the blob again makes it"
+    assert %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{} = stale]} = error
+    assert stale.resource == @blob
+    assert stale.filter == %{variant_of_blob_id: source.id, variant_name: "first"}
 
     assert rows(name: "doc") == []
     assert [^held_by] = rows(blob_id: source.id)

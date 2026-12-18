@@ -3894,6 +3894,9 @@ service's options or a value the caller sent other than a key or a name.
 | `:blob_not_attachable` from `sign_blob_id/4` | `%AshStorage.Error.Invalid{reason: :not_attachable}` with the blob's key |
 | `{:invalid_checksum, reason, value}` from `download/2` and `prepare_direct_upload/3` | `AshStorage.Error.Invalid`, reason `:malformed_checksum` or `:unknown_checksum_algorithm`, without the value |
 | `:blob_not_found` from `run_analyzer/3`, and from an attach whose blob went away | `Ash.Error.Query.NotFound` on the blob resource |
+| `:variant_in_progress` from `ensure_variant/4` | `%AshStorage.Error.VariantUnavailable{reason: :in_progress}`, with the source blob's id and the variant's name |
+| what a transform returned as its error (a string, an exception or another term), or a string for a result the library refuses, from `ensure_variant/4`, an attach's eager variants and the `:generate_variant` job | `VariantUnavailable` with the reason `:transform_failed` and in `:detail` the text the variant's row keeps, as before: at most 500 characters. An exception the transform returned used to come back as it was, and from an attach inside `Ash.Error.Unknown`; it is this error now, inside `Ash.Error.Invalid` |
+| a string "AshStorage removed the variant …" for an eager variant whose row went away during the attach | `Ash.Error.Changes.StaleRecord` on the blob resource, inside `Ash.Error.Invalid`; attaching the blob again makes the variant |
 | `{:invalid_storage_key, reason, key}`, `:taken` included, from `AshStorage.Key.validate/1` and every attach | `%AshStorage.Error.Invalid{reason: reason, key: key}`; for a tenant, `reason: {:tenant, reason}` and no key |
 
 Who this affects: code that matches the values in the left column, and

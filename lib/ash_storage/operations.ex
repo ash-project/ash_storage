@@ -809,7 +809,10 @@ defmodule AshStorage.Operations do
   A variant is generated as an attach generates it: a variant that failed
   before is tried again at once. A variant another call is generating is
   waited for, for each file up to `:wait_seconds`, and then the call
-  returns `{:error, :variant_in_progress}`. The wait reads the variant's
+  returns `AshStorage.Error.VariantUnavailable` with the reason
+  `:in_progress`; one that failed and is not open to this call to try
+  again, the reason `:failed`, and a transform that fails or returns what
+  the library refuses, `:transform_failed`. The wait reads the variant's
   row again every 250 ms and holds no lock and no transaction open; called
   inside a transaction you opened, the claims are written in it. A variant
   that a background job found not applicable to the file is left as it is,
@@ -911,9 +914,14 @@ defmodule AshStorage.Operations do
            :ensure,
            wait_ms
          ) do
-      {:ok, variant} -> {:ok, variant}
-      {:error, reason} when reason in [:not_accepted, :not_applicable] -> {:ok, nil}
-      {:error, _} = error -> error
+      {:ok, variant} ->
+        {:ok, variant}
+
+      {:error, reason} when reason in [:not_accepted, :not_applicable] ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, AshStorage.Error.VariantUnavailable.from(reason, blob, variant_def.name)}
     end
   end
 
