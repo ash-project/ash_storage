@@ -1,13 +1,12 @@
 defmodule AshStorage.ServiceDefinition do
-  @moduledoc """
-  A service declared in a blob resource's `services` section.
-
-  - `:name` - the service's name, an atom such as `:primary`
-  - `:definition` - `{module, options}`, or `nil` when the application's
-    configuration defines the service
-
-  See `AshStorage.Services` for how a name is resolved.
-  """
+  @moduledoc false
+  # A service declared in a blob resource's `services` section.
+  #
+  # - `:name` - the service's name, an atom such as `:primary`
+  # - `:definition` - `{module, options}`, or `nil` when the application's
+  #   configuration defines the service
+  #
+  # See `AshStorage.Services` for how a name is resolved.
   defstruct [:name, :definition, :__identifier__, :__spark_metadata__]
 
   @type t :: %__MODULE__{

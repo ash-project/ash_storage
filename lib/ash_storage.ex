@@ -177,28 +177,27 @@ defmodule AshStorage do
     Base.encode16(:crypto.strong_rand_bytes(28), case: :lower)
   end
 
-  @doc """
-  Resolve the storage key for an attachment during upload.
-
-  Using the following priority:
-  1. Use `path` specified on the attachment definition (2-arity function) e.g.
-
-         has_one_attached :avatar do
-           path fn ctx, _changeset ->
-             "\#{ctx.actor.org_id}/\#{AshStorage.generate_key()}"
-           end
-         end
-
-  2. Tenant i.e. "\#{tenant_id}/\#{key}"
-  3. Just the randomly generated key
-
-  `changeset` is `nil` when there is no parent action, as in
-  `AshStorage.Operations.prepare_direct_upload/3`. The tenant then comes from the context.
-
-  Returns `{:ok, key}`, or `{:error, error}` when the key breaks the rules in
-  `AshStorage.Key` or the tenant cannot be used as a key segment. Nothing has
-  been uploaded or created at that point.
-  """
+  @doc false
+  # Resolve the storage key for an attachment during upload.
+  #
+  # Using the following priority:
+  # 1. Use `path` specified on the attachment definition (2-arity function) e.g.
+  #
+  #        has_one_attached :avatar do
+  #          path fn ctx, _changeset ->
+  #            "#{ctx.actor.org_id}/#{AshStorage.generate_key()}"
+  #          end
+  #        end
+  #
+  # 2. Tenant i.e. "#{tenant_id}/#{key}"
+  # 3. Just the randomly generated key
+  #
+  # `changeset` is `nil` when there is no parent action, as in
+  # `AshStorage.Operations.prepare_direct_upload/3`. The tenant then comes from the context.
+  #
+  # Returns `{:ok, key}`, or `{:error, error}` when the key breaks the rules in
+  # `AshStorage.Key` or the tenant cannot be used as a key segment. Nothing has
+  # been uploaded or created at that point.
   @spec resolve_key(
           AttachmentDefinition.t(),
           AshStorage.Service.Context.t(),
@@ -221,13 +220,12 @@ defmodule AshStorage do
     validated(resolved)
   end
 
-  @doc """
-  Resolve the storage key for a variant from the source blob's key.
-
-  The variant is stored next to its source: the key is the source key with its
-  last segment replaced by a new generated key. Returns `{:ok, key}`, or
-  `{:error, error}` when the result breaks the rules in `AshStorage.Key`.
-  """
+  @doc false
+  # Resolve the storage key for a variant from the source blob's key.
+  #
+  # The variant is stored next to its source: the key is the source key with its
+  # last segment replaced by a new generated key. Returns `{:ok, key}`, or
+  # `{:error, error}` when the result breaks the rules in `AshStorage.Key`.
   @spec resolve_variant_key(String.t()) :: {:ok, String.t()} | {:error, AshStorage.Key.error()}
   def resolve_variant_key(source_blob_key) do
     case source_blob_key |> String.split("/") |> Enum.drop(-1) do
