@@ -270,9 +270,15 @@ defmodule AshStorage.Services do
   `AshStorage.Service.Mirror`, that calls other services by name: the module
   and a context for it, which is `ctx` with `service` and `service_opts`
   replaced and `state` set to `nil`, for the composite to fill in with the
-  child's part of its state. The name is resolved on `ctx.blob_resource`, with the tenant
-  found as for the composite itself, so a child with `:tenant_opts` gets the
-  same tenant.
+  child's part of its state. The name is resolved on `ctx.blob_resource`,
+  with the tenant found as for the composite itself, so a child with
+  `:tenant_opts` gets the same tenant.
+
+  The child's context remembers the names it was reached through, in
+  `parents`. A name that is already one of them, or the name of the
+  composite itself, is refused with `AshStorage.Error.Invalid`, whose reason is
+  `{:service_cycle, name}`: services that name each other would otherwise
+  call each other without end.
   """
   @spec child(Context.t(), name()) ::
           {:ok, {module(), Context.t()}} | {:error, UnknownService.t() | Invalid.t()}
@@ -281,9 +287,19 @@ defmodule AshStorage.Services do
 
   def child(%Context{blob_resource: blob_resource} = ctx, name) when is_atom(name) do
     tenant = fn -> ctx.tenant || (ctx.blob && blob_tenant(blob_resource, ctx.blob)) end
+    parents = if ctx.service, do: [ctx.service | ctx.parents], else: ctx.parents
 
-    with {:ok, {module, opts}} <- resolve(blob_resource, name, tenant) do
-      {:ok, {module, %{ctx | service: name, service_opts: opts, state: nil}}}
+    if name in parents do
+      {:error,
+       %Invalid{
+         service: ctx.service,
+         operation: :resolve,
+         reason: {:service_cycle, Atom.to_string(name)}
+       }}
+    else
+      with {:ok, {module, opts}} <- resolve(blob_resource, name, tenant) do
+        {:ok, {module, %{ctx | service: name, service_opts: opts, state: nil, parents: parents}}}
+      end
     end
   end
 
@@ -349,6 +365,11 @@ defmodule AshStorage.Services do
   The message names the blob resources, the services and the modules, and
   holds no option value. It returns `:ok` when there is no problem. It calls
   no service and no `:tenant_opts` function, and opens no connection.
+
+  It knows the names a Mirror calls, and no others: a service that wraps
+  another one by a name of its options passes when that name is not
+  declared, or leads back to the wrapper. Such a service fails at its
+  first use instead, with the error of `child/2`.
   """
   @spec validate!(Ash.Resource.t() | [Ash.Resource.t()]) :: :ok
   def validate!(blob_resources) do

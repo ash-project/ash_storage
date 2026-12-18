@@ -91,6 +91,12 @@ defmodule AshStorage.Service.Conformance do
     prepared with a declared SHA-256, or an MD5 when the target names no
     SHA-256.
 
+  Every later call for a file that a check uploaded gets, in `ctx.state`,
+  the state its upload returned, after a round trip through JSON, as the
+  library hands it on. A missing key is asked for without a state, so a
+  service that needs its state to read must still answer `NotFound` for a
+  key it does not hold.
+
   An error result must be one of the structs of `AshStorage.Error`; any
   other is a failure. The checks clean up the files they write. They
   call nothing of ExUnit and return `:ok`, `{:skip, reason}` or
@@ -259,7 +265,7 @@ defmodule AshStorage.Service.Conformance do
     bodies = ["", "small", :binary.copy("0123456789abcdef", 16_384)]
 
     all(for(key <- @keys, body <- bodies, do: {key, body}), fn {key, body} ->
-      with :ok <- result(module.upload(key, Source.new(body), ctx), :upload),
+      with {:ok, ctx} <- stored(module.upload(key, Source.new(body), ctx), ctx),
            {:ok, chunks} <- read(module, key, ctx, []) do
         _ = module.delete(key, ctx)
 
@@ -316,13 +322,28 @@ defmodule AshStorage.Service.Conformance do
     end
   end
 
+  # The context for the calls on a file after its upload: with the state the
+  # upload returned, as it comes back from the database
+  defp stored(result, ctx) do
+    with :ok <- result(result, :upload), do: {:ok, %{ctx | state: returned_state(result)}}
+  end
+
+  defp returned_state({:ok, %{state: state}}) when is_map(state) and not is_struct(state) do
+    case Jason.encode(state) do
+      {:ok, json} -> Jason.decode!(json)
+      {:error, _} -> state
+    end
+  end
+
+  defp returned_state(_result), do: nil
+
   defp json_round_trip(nil), do: nil
   defp json_round_trip(state), do: state |> Jason.encode!() |> Jason.decode!()
 
   @doc false
   def head(module, ctx) do
     all(@keys, fn key ->
-      with :ok <- result(module.upload(key, Source.new("twelve bytes"), ctx), :upload),
+      with {:ok, ctx} <- stored(module.upload(key, Source.new("twelve bytes"), ctx), ctx),
            {:ok, info} <- module.head(key, ctx) |> error_check(:head) do
         _ = module.delete(key, ctx)
 
@@ -385,7 +406,7 @@ defmodule AshStorage.Service.Conformance do
   @doc false
   def delete(module, ctx) do
     all(@keys, fn key ->
-      with :ok <- result(module.upload(key, Source.new("gone"), ctx), :upload),
+      with {:ok, ctx} <- stored(module.upload(key, Source.new("gone"), ctx), ctx),
            :ok <- deleted(module.delete(key, ctx)),
            :ok <- not_found(module.stream(key, ctx, []), :stream) do
         deleted(module.delete(key, ctx))
@@ -420,7 +441,7 @@ defmodule AshStorage.Service.Conformance do
       ]
 
       all(@keys, fn key ->
-        with :ok <- result(module.upload(key, Source.new(body), ctx), :upload) do
+        with {:ok, ctx} <- stored(module.upload(key, Source.new(body), ctx), ctx) do
           result =
             Enum.reduce_while(ranges, :ok, fn {range, expected}, :ok ->
               case read(module, key, ctx, range: range) do
@@ -670,7 +691,7 @@ defmodule AshStorage.Service.Conformance do
   defp fetched_urls(module, ctx, key, fetch, headers?) do
     body = "url body"
 
-    with :ok <- result(module.upload(key, Source.new(body), ctx), :upload) do
+    with {:ok, ctx} <- stored(module.upload(key, Source.new(body), ctx), ctx) do
       result =
         all(@url_options, fn options ->
           with {:ok, url} <- url_shape(module, ctx, key, options) do

@@ -369,6 +369,39 @@ defmodule AshStorage.Test.BrokenServices do
     end
   end
 
+  defmodule NeedsState do
+    @moduledoc false
+    # Not broken: keeps a state for each file and reads a file only with it,
+    # as a service that keeps a key for each file does. A key without a file
+    # is NotFound with or without the state
+    use AshStorage.Test.DelegatingService
+
+    @impl true
+    def upload(key, source, ctx) do
+      with {:ok, _} <- Store.upload(key, source, ctx), do: {:ok, %{state: %{"stored_as" => key}}}
+    end
+
+    @impl true
+    def stream(key, ctx, opts) do
+      with {:ok, _} <- Store.head(key, ctx),
+           :ok <- state(key, ctx, :stream),
+           do: Store.stream(key, ctx, opts)
+    end
+
+    @impl true
+    def head(key, ctx) do
+      with {:ok, head} <- Store.head(key, ctx),
+           :ok <- state(key, ctx, :head),
+           do: {:ok, head}
+    end
+
+    defp state(key, %{state: %{"stored_as" => key}}, _operation), do: :ok
+
+    defp state(key, ctx, operation),
+      do:
+        {:error, %AshStorage.Error.Invalid{service: ctx.service, operation: operation, key: key}}
+  end
+
   defmodule UntypedTarget do
     @moduledoc false
     # Returns targets that name no content type

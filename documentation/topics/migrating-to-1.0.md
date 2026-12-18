@@ -171,8 +171,9 @@ Who this affects:
   key with the last segment replaced, so it is rejected too and the variant is
   not generated. A source key that breaks a rule only in its last segment
   still gets variants.
-- Callers of `AshStorage.resolve_key/3` and `AshStorage.resolve_variant_key/1`,
-  which now return `{:ok, key}` or `{:error, error}` instead of the key.
+- Callers of AshStorage.resolve_key/3 and AshStorage.resolve_variant_key/1,
+  which now return `{:ok, key}` or `{:error, error}` instead of the key. Both
+  are internal now; see "Internal modules and functions are hidden".
 
 Files that are already stored keep their keys. The keys are not checked again,
 and the files can still be read, served and purged as before, except on S3
@@ -261,17 +262,17 @@ passed `:original_filename` to `Disk.url/2`; custom services that read
 symbolic links.
 
 What to do: generate stored URLs again from the URL calculations or
-`Disk.url/2` instead of keeping them. Pass the filename on the context instead
-of `:original_filename`:
+`AshStorage.Operations.blob_url/2` instead of keeping them; both pass the
+blob's filename, so `:original_filename` is not needed:
 
 ```elixir
-ctx = AshStorage.Service.Context.new(service_opts, filename: blob.filename)
-AshStorage.Service.Disk.url(blob.key, ctx)
+{:ok, url} = AshStorage.Operations.blob_url(blob)
 ```
 
-In a custom service, read `ctx.filename` in `url/2` instead of
-`service_opts[:original_filename]`; `ctx.content_type` holds the blob's
-content type.
+In a custom service, read the filename from the URL options that `url/3`
+gets instead of `service_opts[:original_filename]`; they hold the blob's
+content type as well. See "A service gives URLs through `url/3`" and "The
+context carries no filename or content type".
 
 Replace a symbolic link that leads outside the root, or that has an absolute
 target, with a relative link that stays inside the root, or with a copy of the
@@ -441,8 +442,8 @@ run the analyzers yourself.
 
 ## Direct uploads run analyzers and variants
 
-What changed: attaching a directly uploaded blob through
-`AshStorage.Changes.AttachBlob` runs the attachment's analyzers and variants,
+What changed: attaching a directly uploaded blob with
+`AshStorage.Changes.Builtins.attach_blob/2` runs the attachment's analyzers and variants,
 as the other ways of attaching a file do. Eager analyzers run in the action,
 eager variants are generated, and `analyze: :oban` analyzers and `generate: :oban` variants are
 recorded and enqueued. Before, a directly uploaded file got none of them.
@@ -532,9 +533,10 @@ whose change tuple names a wrong attachment or argument, or an argument that
 is only set programmatically and not declared on the action, now gets the
 warning.
 
-What to do: rename such a local function. Of the module tuples, only
-`{AshStorage.Changes.AttachBlob, argument: ..., attachment: ...}` keeps
-working; the two for file arguments are removed, see the next section.
+What to do: rename such a local function. Of the module tuples, only the
+one for a signed blob id, which `attach_blob/2` expands to, keeps working;
+the two for file arguments are removed, see the next section. Write
+`change attach_blob(...)` rather than the tuple, whose module is internal.
 
 ## `attach_file/2` replaces `HandleFileArgument` and `AttachFile`
 
@@ -777,8 +779,8 @@ What changed: an analyzer has a name, unique within its attachment:
 `analyzer :dimensions, MyApp.ImageDimensions`. `analyzer MyApp.ImageDimensions`
 still works and is named after the module's last segment, underscored
 (`:image_dimensions`). Two analyzers with one name in an attachment are a
-compile error, which lists both. `AshStorage.AnalyzerDefinition` has a `name`
-field.
+compile error, which lists both. The analyzer's definition, as
+`AshStorage.Info.attachments/1` returns it, has a `name` field.
 
 Who this affects: attachments that declare one module twice, which before
 shared one entry on the blob, and attachments with two modules whose last
@@ -3104,8 +3106,8 @@ end
 What changed: a service implements `capabilities/1`, which lists what may
 be done with it as its context configures it, and `head/2`, which is no
 longer optional. It should `use AshStorage.Service` rather than set
-`@behaviour AshStorage.Service`, so that a later version can give an
-optional callback a default without breaking it. The callbacks
+`@behaviour AshStorage.Service`; see "A service uses
+`AshStorage.Service`". The callbacks
 `exists?/2`, `upload_many/2` and `delete_many/2` are removed: the library
 never called the last two, and `head/2` answers what `exists?/2` did.
 
@@ -3269,7 +3271,9 @@ keeps its children's states under their names,
 child the entry under its name, whatever its role is now, so swapping the
 primary and a mirror keeps every child's state. Renaming a child means
 moving its entry in the rows' state, as renaming any service means moving
-its rows.
+its rows. `inspect/1` shows neither the state nor the service's options:
+a context leaves out `state` and `service_opts`, and a blob its
+`ash_storage` attribute.
 
 Who this affects: custom services that returned attributes to keep on
 the blob, such as an encryption layer's key id.
@@ -3323,9 +3327,9 @@ functions `put_expected_md5/2` and `put_blob_metadata/2` of
 `AshStorage.Service.Context` are removed. A service takes the checksum to
 verify from the source it is given: the SHA-256 is in `source.checksum`, and
 `AshStorage.Service.Source.checksum(source, :md5)` computes the MD5. The
-filename and content type of an upload are in the source as well;
-`ctx.filename` and `ctx.content_type` remain for the URL calculations (see
-"A service gives URLs through `url/3`"). A service's
+filename and content type of an upload are in the source as well, and
+those of a URL in its options; the context carries neither (see "The
+context carries no filename or content type"). A service's
 `download/2` no longer verifies: `AshStorage.Operations.download/2` checks
 the bytes against the blob's checksum after the read, in either algorithm.
 
@@ -3563,6 +3567,77 @@ url = AshStorage.Service.S3.url(blob.key, ctx)
 {:ok, url} = AshStorage.Service.S3.url(blob.key, ctx, %AshStorage.Service.UrlOptions{})
 ```
 
+### A service uses `AshStorage.Service`
+
+What changed: 1.x supports services that `use AshStorage.Service`, not
+ones that only set `@behaviour AshStorage.Service` (#105). Both compile
+and run the same today, and nothing checks which a service does. A later
+1.x version may add an optional callback whose default only `use` gives,
+and a service that sets only the behaviour would then miss it.
+
+Who this affects: custom services that set `@behaviour AshStorage.Service`.
+
+What to do: replace the attribute with `use`.
+
+```elixir
+# before
+defmodule MyApp.Storage.CustomService do
+  @behaviour AshStorage.Service
+
+  # callbacks ...
+end
+```
+
+```elixir
+# after
+defmodule MyApp.Storage.CustomService do
+  use AshStorage.Service
+
+  # callbacks ...
+end
+```
+
+### The context carries no filename or content type
+
+What changed: `AshStorage.Service.Context` no longer has the fields
+`:filename` and `:content_type` (#105), and `Context.new/2` ignores them
+in its extras. The library set them only when it asked a service for a
+URL: in the URL calculations, `AshStorage.Operations.blob_url/2` and a
+redirect of `AshStorage.Plug.Blobs`. `url/3` gets the same values in its
+`AshStorage.Service.UrlOptions`. In every other callback they were `nil`;
+an upload has the filename and content type in its
+`AshStorage.Service.Source`.
+
+A service that still reads `ctx.filename` or `ctx.content_type` compiles,
+and fails when it is called: `AshStorage.Operations.blob_url/2` raises
+`KeyError`, and a read that loads a `<name>_url` calculation raises an
+error that holds the `KeyError`.
+
+Who this affects: custom services that read `ctx.filename` or
+`ctx.content_type`, and code that builds a context with them.
+
+What to do: read them from the URL options in `url/3`.
+
+```elixir
+# before
+@impl true
+def url(key, ctx, _options) do
+  {:ok, MyApp.Store.public_url(key, ctx, filename: ctx.filename, type: ctx.content_type)}
+end
+```
+
+```elixir
+# after
+@impl true
+def url(key, ctx, %AshStorage.Service.UrlOptions{} = options) do
+  {:ok,
+   MyApp.Store.public_url(key, ctx, filename: options.filename, type: options.content_type)}
+end
+```
+
+A `Context.new/2` that passes `filename:` or `content_type:` builds a
+context without them; pass them in `UrlOptions` to `url/3` instead.
+
 ### A direct upload takes a request and returns a target
 
 What changed: a service implements `direct_upload/3` instead of
@@ -3679,6 +3754,7 @@ The changes above, callback by callback. The
 | nothing | `capabilities(ctx)`, a list of the names in `AshStorage.Service` |
 | `upload(key, data, ctx)` returning `:ok` or `{:ok, attrs}` merged into the blob | `upload(key, source, ctx)` returning `{:ok, %{}}` or `{:ok, %{state: map}}` |
 | `ctx.expected_md5` | `source.checksum`, or `AshStorage.Service.Source.checksum(source, :md5)` |
+| `ctx.filename`, `ctx.content_type`, set for `url/3` only | `options.filename`, `options.content_type` in `url/3` |
 | `download(key, ctx)` returning the bytes; optional `stream_download(key, ctx)` | `stream(key, ctx, opts)` returning an enumerable |
 | `delete(key, ctx)` | unchanged; `:ok` for a missing key is now required |
 | `exists?(key, ctx)` | removed; `head/2` answers it |
@@ -3936,3 +4012,26 @@ function of `AshStorage.Operations` that takes one, as `attach/4`,
 `detach/3`, `detach_all/3` and `purge/3` took it before; a string that
 names no attachment is `NotDeclared` with the string as `name`, and makes
 no atom.
+
+## Internal modules and functions are hidden
+
+What changed: modules and functions that only the library calls are
+internal now, and no longer in the documentation (#105). They are named
+here without links, since they have no page. They still exist and can
+still be called, but 1.x may change or remove them without
+notice.
+
+| Internal now | What to do instead |
+|---|---|
+| AshStorage.resolve_key/3 and AshStorage.resolve_variant_key/1 | nothing: the attach calls them. To check what a `path` function returns, use `AshStorage.Key.validate/1` |
+| AshStorage.Changes.AttachBlob | `change attach_blob(:name, argument: :arg)`, from `AshStorage.Changes.Builtins`, which documents what the change does |
+| AshStorage.BlobResource.Changes.CompleteAnalysis, GenerateVariant, PurgeFile, RunPendingAnalyzers and Sweep, and AshStorage.BlobResource.Calculations.Sweepable | run the generated actions and calculation by name, as `AshStorage.BlobResource` documents them; nothing names these modules |
+| AshStorage.AttachmentResource.BelongsToResource and AshStorage.AttachmentResource.Host | declare `belongs_to_resource` and `host` in the DSL; read hosts with `AshStorage.Info.record_type/1` |
+| AshStorage.AttachmentDefinition, AshStorage.AnalyzerDefinition, AshStorage.VariantDefinition and AshStorage.ServiceDefinition | read definitions through `AshStorage.Info` and `AshStorage.Services`. Of an attachment's definition, `name`, `type`, `service`, `dependent`, `max_size`, `content_types` and its variants' and analyzers' `name` are stable; `AshStorage.Info` lists them. Match on fields, not on the struct's module |
+
+Who this affects: code that calls one of these, matches on one of the
+structs by its module, or names a module in an action's `change`.
+
+What to do: as the table says. The script in "Variant digests are computed differently"
+calls VariantDefinition.digest/1 and normalize/1, which stay callable
+for it; run it once, during the upgrade.

@@ -23,7 +23,10 @@ defmodule AshStorage.Service.Mirror do
   `services` section, and by `AshStorage.Services.validate!/1`, for one in
   the configuration. A child that resolves to a Mirror when the Mirror is
   used fails the call with `AshStorage.Error.Invalid`, whose reason is
-  `{:mirror_as_child, name}`, before any child is called.
+  `{:mirror_as_child, name}`, before any child is called. A Mirror that
+  the configuration names among its children fails the same way, with
+  the reason `{:service_cycle, name}` that `AshStorage.Services.child/2`
+  gives.
 
   Only a Mirror reads `:mirrors` and `:services`: either option on the
   definition of another service is reported in the same two places.

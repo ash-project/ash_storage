@@ -225,8 +225,9 @@ defmodule AshStorage.Pipeline.Service do
   `nil`. A result other than `{:ok, map}` with no key but `:state`, whose
   state is a map, or `{:error, error}`, fails the upload with
   `{:error, %ArgumentError{}}` naming the module: a service cannot set the
-  blob's attributes. The file may be stored by then, so the caller cleans
-  up as after any failed upload.
+  blob's attributes. The message says what kind of term was returned, not
+  what it holds, since it can hold the state. The file may be stored by
+  then, so the caller cleans up as after any failed upload.
   """
   @spec upload(module(), String.t(), AshStorage.Service.Source.t(), Context.t()) ::
           {:ok, map() | nil} | {:error, term()}
@@ -244,7 +245,7 @@ defmodule AshStorage.Pipeline.Service do
       other ->
         {:error,
          ArgumentError.exception(
-           "#{inspect(module)}.upload/3 returned #{inspect(other)}; it returns " <>
+           "#{inspect(module)}.upload/3 returned #{shape(other)}; it returns " <>
              "{:ok, %{}}, {:ok, %{state: map}} or {:error, error}"
          )}
     end
@@ -256,9 +257,24 @@ defmodule AshStorage.Pipeline.Service do
   defp state(module, other) do
     {:error,
      ArgumentError.exception(
-       "#{inspect(module)}.upload/3 returned a :state that is not a map: #{inspect(other)}"
+       "#{inspect(module)}.upload/3 returned a :state that is not a map: #{kind(other)}"
      )}
   end
+
+  # What a result is, without what it holds: an atom, or a pair tagged with
+  # one, as itself; anything else by its kind
+  defp shape(atom) when is_atom(atom), do: inspect(atom)
+  defp shape({tag, value}) when is_atom(tag), do: "{#{inspect(tag)}, #{kind(value)}}"
+  defp shape(other), do: kind(other)
+
+  defp kind(%struct{}), do: "a struct #{inspect(struct)}"
+  defp kind(value) when is_map(value), do: "a map"
+  defp kind(value) when is_list(value), do: "a list"
+  defp kind(value) when is_binary(value), do: "a string"
+  defp kind(value) when is_tuple(value), do: "a tuple"
+  defp kind(value) when is_atom(value), do: "an atom"
+  defp kind(value) when is_number(value), do: "a number"
+  defp kind(_value), do: "a term of another type"
 
   defp result_message(module, keys) do
     "#{inspect(module)}.upload/3 returned #{keys |> Enum.sort() |> Enum.map_join(", ", &inspect/1)}; " <>

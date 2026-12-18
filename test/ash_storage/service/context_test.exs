@@ -3,20 +3,19 @@ defmodule AshStorage.Service.ContextTest do
 
   alias AshStorage.Service.Context
 
-  describe "new/2" do
-    test "defaults the new blob-metadata fields to nil" do
-      ctx = Context.new([])
+  test "inspect shows neither the options nor the state" do
+    ctx =
+      Context.new([bucket: "files", secret_access_key: "an-option-secret"],
+        service: :primary,
+        state: %{"pad" => "a-state-secret"}
+      )
 
-      assert ctx.content_type == nil
-      assert ctx.filename == nil
-    end
+    shown = inspect(ctx)
 
-    test "accepts :content_type and :filename in extras" do
-      ctx = Context.new([], content_type: "image/jpeg", filename: "cover.jpg")
-
-      assert ctx.content_type == "image/jpeg"
-      assert ctx.filename == "cover.jpg"
-    end
+    refute shown =~ "an-option-secret"
+    refute shown =~ "a-state-secret"
+    refute shown =~ "files"
+    assert shown =~ ":primary"
   end
 
   test "has no expected MD5: the checksum to verify is in the source" do

@@ -8,6 +8,8 @@ defmodule AshStorage.BlobState do
   map with string keys and plain values: strings, numbers, booleans, `nil`,
   and lists and maps of them. An extension reads and writes only its own
   namespace through this module; the rest of `ash_storage` is the library's.
+  A string must be valid UTF-8: encode raw bytes, such as a key, for
+  example with Base64.
 
       {:ok, blob} =
         AshStorage.BlobState.update_ext(blob, "encryption", fn state ->
@@ -21,6 +23,11 @@ defmodule AshStorage.BlobState do
 
   There is no way to write a namespace when the blob is created: write it
   once the blob exists.
+
+  The state of the blob's service, what its `upload/3` returned as
+  `:state`, is apart from the namespaces. The service gets it in
+  `ctx.state`, and `update_service/3` rewrites it, for example to wrap a
+  file's key with another key before the old one is retired.
   """
 
   alias AshStorage.Pipeline.{Scope, State}
@@ -98,6 +105,61 @@ defmodule AshStorage.BlobState do
     end)
   end
 
+  @doc """
+  Replaces the state of `blob`'s service, what its `upload/3` returned as
+  `:state` and every later call gets in `ctx.state`, with what `fun`
+  returns for it.
+
+  `fun` gets the whole state as the blob's row holds it now, or `nil` when
+  the service kept none, and returns the new state: a map with string keys
+  and plain values, as `update_ext/4` takes; a string must be valid UTF-8,
+  so encode raw bytes, for example with Base64. Returning what it got
+  writes nothing, `nil` for a blob without a state included. `nil` for a
+  blob that has a state is refused, since it would throw the state away.
+  A service that wraps others, such as `AshStorage.Service.Mirror`, keeps
+  their states inside the state of the composite, and `fun` finds the
+  entry it changes.
+
+  The library cannot check that the service can read the new state: a
+  wrong one can make the file unreadable for good.
+
+  Each row has a separate state, and a variant is a separate blob, so
+  rewriting the state of every file of a service means rewriting each
+  blob, variants included. The read under the lock, the write, the
+  options, what is returned and the notification are those of
+  `update_ext/4`.
+
+  Raises `ArgumentError` when `fun` returns something other than such a
+  map, or `nil` for a blob that has a state. The message says what is
+  wrong without any part of the value.
+  """
+  @spec update_service(struct(), (map() | nil -> map() | nil), keyword()) ::
+          {:ok, struct()} | {:error, term()}
+  def update_service(blob, fun, opts \\ []) when is_function(fun, 1) do
+    State.update(blob, Scope.from_opts(opts), fn fresh ->
+      state = State.read(fresh)
+      current = State.service(state)
+
+      case fun.(current) do
+        value when value == current ->
+          :unchanged
+
+        nil ->
+          raise ArgumentError,
+                "the state of a service cannot be replaced with nil: that would throw it away"
+
+        value ->
+          if problem = problem(value) do
+            raise ArgumentError,
+                  "the state of a service must be a map with string keys and plain values; " <>
+                    "got #{problem}"
+          end
+
+          {:ok, %{ash_storage: State.put_service(state, value)}}
+      end
+    end)
+  end
+
   defp put_ext(state, name, value) do
     ext = Map.get(state, "ext", %{})
     ext = if is_nil(value), do: Map.delete(ext, name), else: Map.put(ext, name, value)
@@ -122,20 +184,44 @@ defmodule AshStorage.BlobState do
   end
 
   defp check_value!(name, value) do
-    if is_map(value) and not is_struct(value) and plain?(value) do
-      :ok
-    else
+    if problem = problem(value) do
       raise ArgumentError,
             "the state of the extension #{inspect(name)} must be a map with string keys " <>
-              "and plain values, or nil; got: #{inspect(value)}"
+              "and plain values, or nil; got #{problem}"
     end
   end
 
-  defp plain?(map) when is_map(map) and not is_struct(map),
-    do: Enum.all?(map, fn {key, value} -> is_binary(key) and plain?(value) end)
+  # What keeps a value from being a map with string keys and plain values,
+  # said without any part of the value, or nil when nothing does
+  defp problem(map) when is_map(map) and not is_struct(map) do
+    Enum.find_value(map, fn {key, value} ->
+      if text?(key), do: value_problem(value), else: "a map with a key that is not a string"
+    end)
+  end
 
-  defp plain?(list) when is_list(list), do: Enum.all?(list, &plain?/1)
+  defp problem(value), do: "#{kind(value)}, not a map"
 
-  defp plain?(value),
-    do: is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value)
+  defp value_problem(map) when is_map(map) and not is_struct(map), do: problem(map)
+  defp value_problem(list) when is_list(list), do: Enum.find_value(list, &value_problem/1)
+
+  defp value_problem(binary) when is_binary(binary),
+    do: if(String.valid?(binary), do: nil, else: "a string that is not valid UTF-8")
+
+  defp value_problem(value) when is_number(value) or is_boolean(value) or is_nil(value),
+    do: nil
+
+  defp value_problem(value), do: "a value that is #{kind(value)}"
+
+  defp text?(key), do: is_binary(key) and String.valid?(key)
+
+  defp kind(%struct{}), do: "a struct #{inspect(struct)}"
+  defp kind(value) when is_binary(value), do: "a string"
+  defp kind(value) when is_atom(value), do: "an atom"
+  defp kind(value) when is_tuple(value), do: "a tuple"
+  defp kind(value) when is_list(value), do: "a list"
+  defp kind(value) when is_number(value), do: "a number"
+  defp kind(value) when is_function(value), do: "a function"
+  defp kind(value) when is_pid(value), do: "a pid"
+  defp kind(value) when is_reference(value), do: "a reference"
+  defp kind(_value), do: "a term of another type"
 end

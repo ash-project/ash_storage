@@ -198,6 +198,12 @@ defmodule AshStorage.Service.ConformanceChecksTest do
     end
   end
 
+  test "a service that needs its state to read passes every check" do
+    for {check, _description} <- Conformance.checks() do
+      assert :ok == run(check, Broken.NeedsState, @fetch), "#{check} failed"
+    end
+  end
+
   test "a check whose capability is not granted is skipped" do
     for {check, capability} <- [url: :url, range: :range, direct_upload: :direct_upload] do
       assert {:skip, ^capability} = run(check, Broken.NoCapabilities)

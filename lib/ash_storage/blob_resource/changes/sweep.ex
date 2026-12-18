@@ -1,19 +1,18 @@
 defmodule AshStorage.BlobResource.Changes.Sweep do
-  @moduledoc """
-  A change that marks an unattached blob for purge, for the `:sweep_blob`
-  action.
-
-  It takes the lock on the blob's row and checks again what the sweep's
-  query found: a source blob, not marked for purge, older than the blob
-  resource's `grace_period` by its `updated_at`, and referenced by no
-  attachment row. Such a blob is marked `:purging`; any other is left as it
-  is, and the action succeeds.
-
-  A marked blob is purged as a removed attachment's blob is: with an AshOban
-  trigger named `:purge_blob` its job is enqueued in the action's
-  transaction; without it `:purge_blob` runs once the transaction has ended,
-  and inside a transaction someone else opened the blob stays `:purging`.
-  """
+  @moduledoc false
+  # A change that marks an unattached blob for purge, for the `:sweep_blob`
+  # action.
+  #
+  # It takes the lock on the blob's row and checks again what the sweep's
+  # query found: a source blob, not marked for purge, older than the blob
+  # resource's `grace_period` by its `updated_at`, and referenced by no
+  # attachment row. Such a blob is marked `:purging`; any other is left as it
+  # is, and the action succeeds.
+  #
+  # A marked blob is purged as a removed attachment's blob is: with an AshOban
+  # trigger named `:purge_blob` its job is enqueued in the action's
+  # transaction; without it `:purge_blob` runs once the transaction has ended,
+  # and inside a transaction someone else opened the blob stays `:purging`.
   use Ash.Resource.Change
 
   alias AshStorage.BlobResource.Info

@@ -222,7 +222,9 @@ over plain HTTP, not against AWS or Azure.
 ## Writing a service
 
 A service is a module that `use`s `AshStorage.Service` and implements its
-callbacks. This one keeps files in a folder:
+callbacks. Write `use`, not `@behaviour AshStorage.Service`: `use` is what
+1.x supports, and a later 1.x version may give a new optional callback its
+default through it. This one keeps files in a folder:
 
 ```elixir
 defmodule MyApp.Storage.FolderService do
@@ -367,6 +369,11 @@ every later call for that file. Keep it to what the service cannot find
 again from the key, such as a version id. A service that wraps another
 one, as below, hands the inner service its state.
 
+A key that holds no file is `NotFound` also when `ctx.state` is `nil`,
+which is how the conformance suite asks for a missing key. A service that
+needs its state to read looks for the file before it looks at the state;
+a wrapper asks its inner service first.
+
 ### The source and checksums
 
 The source carries the bytes, their size, and their SHA-256 as `{:sha256,
@@ -381,9 +388,15 @@ the bytes it was given.
 
 ### Wrapping another service
 
-A service can store through another one. This one encrypts the bytes with
-`MyApp.Cipher`, which stands for the encryption you use, and stores them in
-the service its `:inner` option names, declared beside it:
+A service can store through another one. This one encrypts each file
+with a separate key, and stores the result in the service its `:inner`
+option names, declared beside it. It keeps the file's key in the blob's
+state, wrapped by the key its `:key_id` option names.
+
+The example shows how a wrapping service is built, not how to encrypt: it
+is not for production. `MyApp.Cipher` stands for an encryption library
+you have reviewed, with keys kept outside the database, for example in a
+key management service.
 
 ```elixir
 defmodule MyApp.Storage.EncryptedBlob do
@@ -395,7 +408,7 @@ defmodule MyApp.Storage.EncryptedBlob do
 
   services do
     service :files, {MyApp.Storage.FolderService, root: "priv/encrypted"}
-    service :encrypted, {MyApp.Storage.EncryptedService, inner: :files}
+    service :encrypted, {MyApp.Storage.EncryptedService, inner: :files, key_id: "2026-12"}
   end
 
   attributes do
@@ -408,8 +421,11 @@ end
 
 It resolves the name with `AshStorage.Services.child/2`, as a Mirror
 resolves its children, so the inner service is the one the configuration
-gives. It returns the inner service's state under `"inner"` and hands that
-entry back to the inner service on each call:
+gives. It returns the file's wrapped key and the id of the key that
+wraps it as its state, with the inner service's state under `"inner"`,
+and hands that entry back to the inner service on each call. It asks the
+inner service first, so that a missing file is `NotFound` with or without
+a state:
 
 ```elixir
 defmodule MyApp.Storage.EncryptedService do
@@ -421,7 +437,12 @@ defmodule MyApp.Storage.EncryptedService do
 
   # No :range or :url: the inner service holds ciphertext
   @impl true
-  def capabilities(_ctx), do: [:logical_checksum]
+  def capabilities(ctx) do
+    case inner(ctx) do
+      {:ok, _} -> [:logical_checksum]
+      {:error, _} -> []
+    end
+  end
 
   @impl true
   def upload(key, %Source{} = source, ctx) do
@@ -429,14 +450,25 @@ defmodule MyApp.Storage.EncryptedService do
     {:sha256, expected} = Source.checksum(source, :sha256)
     actual = :sha256 |> :crypto.hash(plaintext) |> Base.encode64()
 
+    file_key = MyApp.Cipher.generate_key()
+    key_id = Keyword.fetch!(ctx.service_opts, :key_id)
+
+    state = %{
+      "key_id" => key_id,
+      "file_key" => Base.encode64(MyApp.Cipher.wrap_key(file_key, key_id))
+    }
+
     # The inner service checks the ciphertext; this checks what the caller gave
     with :ok <- verify(key, ctx, expected, actual),
          {:ok, {inner, inner_ctx}} <- inner(ctx),
-         {:ok, result} <-
-           inner.upload(key, Source.new(MyApp.Cipher.encrypt(plaintext)), inner_ctx) do
+         ciphertext = MyApp.Cipher.encrypt(plaintext, file_key),
+         {:ok, result} <- inner.upload(key, Source.new(ciphertext), inner_ctx) do
       case result do
-        %{state: state} when state != nil -> {:ok, %{state: %{"inner" => state}}}
-        _ -> {:ok, %{}}
+        %{state: inner_state} when inner_state != nil ->
+          {:ok, %{state: Map.put(state, "inner", inner_state)}}
+
+        _ ->
+          {:ok, %{state: state}}
       end
     end
   end
@@ -444,8 +476,9 @@ defmodule MyApp.Storage.EncryptedService do
   @impl true
   def stream(key, ctx, _opts) do
     with {:ok, {inner, inner_ctx}} <- inner(ctx),
-         {:ok, chunks} <- inner.stream(key, inner_ctx, []) do
-      {:ok, [chunks |> Enum.join() |> MyApp.Cipher.decrypt()]}
+         {:ok, chunks} <- inner.stream(key, inner_ctx, []),
+         {:ok, file_key} <- file_key(key, ctx) do
+      {:ok, [chunks |> Enum.join() |> MyApp.Cipher.decrypt(file_key)]}
     end
   end
 
@@ -477,6 +510,27 @@ defmodule MyApp.Storage.EncryptedService do
      }}
   end
 
+  @doc "The state with the file's key wrapped by the key `key_id` names."
+  def rewrap(nil, _key_id), do: nil
+
+  def rewrap(%{"key_id" => old_id, "file_key" => wrapped} = state, key_id) do
+    file_key = MyApp.Cipher.unwrap_key(Base.decode64!(wrapped), old_id)
+    wrapped = Base.encode64(MyApp.Cipher.wrap_key(file_key, key_id))
+    %{state | "key_id" => key_id, "file_key" => wrapped}
+  end
+
+  # Without the state the file cannot be read
+  defp file_key(key, ctx) do
+    case ctx.state do
+      %{"key_id" => key_id, "file_key" => wrapped} ->
+        {:ok, MyApp.Cipher.unwrap_key(Base.decode64!(wrapped), key_id)}
+
+      _ ->
+        {:error,
+         %Error.Invalid{service: ctx.service, operation: :stream, key: key, reason: :no_key}}
+    end
+  end
+
   # The service :inner names, with its entry of this service's state
   defp inner(ctx) do
     with {:ok, {module, inner_ctx}} <-
@@ -486,6 +540,38 @@ defmodule MyApp.Storage.EncryptedService do
   end
 end
 ```
+
+To retire the key that wraps the files' keys, in this order:
+
+1. Give new files the new key: set `:key_id` to it in the configuration,
+   on every node.
+2. Rewrite the state of every blob of the service with
+   `AshStorage.BlobState.update_service/3` while the old key can still
+   unwrap it, here with the example's `rewrap/2`:
+   `AshStorage.BlobState.update_service(blob, &MyApp.Storage.EncryptedService.rewrap(&1, "2027-06"))`.
+   Each blob has a separate state, and each variant is a blob, so this
+   covers every blob of the service, variants included. A variant that is
+   not generated yet has no state, and `rewrap/2` leaves it so.
+3. Check that no blob's state names the old key: an upload or a variant
+   that began before the first step can still have stored a file under
+   it.
+4. Only then retire the old key. A file whose key it still wraps cannot
+   be read without it.
+
+Under a Mirror, or under another wrapper, the wrapper's state is an entry
+of the outer service's state, and the function finds it there.
+
+`AshStorage.Services.child/2` refuses a name that leads back to the
+service asking for it, with `AshStorage.Error.Invalid` and the reason
+`{:service_cycle, name}`, so services that name each other fail instead
+of calling each other without end. Neither the compiler nor
+`AshStorage.Services.validate!/1` knows which names a wrapper calls: an
+inner name that is not declared, or that leads back to the wrapper,
+shows at its first use. Check the inner name with
+`AshStorage.Services.fetch!/3` when the application starts, and run the
+conformance suite under the wrapper's name, as below. `capabilities/1` of
+a wrapper answers `[]` when its inner service cannot be resolved, as the
+example does.
 
 ## Testing a service
 
@@ -518,7 +604,7 @@ defmodule MyApp.Storage.EncryptedServiceTest do
         services: [files: {MyApp.Storage.FolderService, root: root}]
       )
 
-      {MyApp.Storage.EncryptedService, inner: :files}
+      {MyApp.Storage.EncryptedService, inner: :files, key_id: "test"}
     end
 end
 ```
