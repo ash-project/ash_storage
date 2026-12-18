@@ -459,5 +459,7 @@ What is planned and not done yet:
 
 ## Documentation
 
+[What is stable in 1.x](documentation/topics/stability.md) lists what 1.x releases keep working, and what they may change.
+
 - [HexDocs](https://hexdocs.pm/ash_storage)
 - [Ash Framework](https://hexdocs.pm/ash)
