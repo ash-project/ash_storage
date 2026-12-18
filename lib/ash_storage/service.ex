@@ -29,9 +29,11 @@ defmodule AshStorage.Service do
         # ... implement the other callbacks
       end
 
-  `use AshStorage.Service` sets the behaviour. Use it rather than
-  `@behaviour AshStorage.Service`: a later version can give an optional
-  callback a default through it without breaking your service.
+  `use AshStorage.Service` sets the behaviour, and is what 1.x supports. A
+  service that sets only `@behaviour AshStorage.Service` compiles and runs
+  today, and nothing checks for it, but a later 1.x version may add an
+  optional callback whose default only `use` gives; such a service would
+  then miss it.
 
   `AshStorage.Service.Conformance` is a test suite that checks a service
   against the rules of this module.

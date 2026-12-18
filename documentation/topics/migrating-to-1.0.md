@@ -3106,8 +3106,8 @@ end
 What changed: a service implements `capabilities/1`, which lists what may
 be done with it as its context configures it, and `head/2`, which is no
 longer optional. It should `use AshStorage.Service` rather than set
-`@behaviour AshStorage.Service`, so that a later version can give an
-optional callback a default without breaking it. The callbacks
+`@behaviour AshStorage.Service`; see "A service uses
+`AshStorage.Service`". The callbacks
 `exists?/2`, `upload_many/2` and `delete_many/2` are removed: the library
 never called the last two, and `head/2` answers what `exists?/2` did.
 
@@ -3565,6 +3565,36 @@ url = AshStorage.Service.S3.url(blob.key, ctx)
 
 # after
 {:ok, url} = AshStorage.Service.S3.url(blob.key, ctx, %AshStorage.Service.UrlOptions{})
+```
+
+### A service uses `AshStorage.Service`
+
+What changed: 1.x supports services that `use AshStorage.Service`, not
+ones that only set `@behaviour AshStorage.Service` (#105). Both compile
+and run the same today, and nothing checks which a service does. A later
+1.x version may add an optional callback whose default only `use` gives,
+and a service that sets only the behaviour would then miss it.
+
+Who this affects: custom services that set `@behaviour AshStorage.Service`.
+
+What to do: replace the attribute with `use`.
+
+```elixir
+# before
+defmodule MyApp.Storage.CustomService do
+  @behaviour AshStorage.Service
+
+  # callbacks ...
+end
+```
+
+```elixir
+# after
+defmodule MyApp.Storage.CustomService do
+  use AshStorage.Service
+
+  # callbacks ...
+end
 ```
 
 ### The context carries no filename or content type
