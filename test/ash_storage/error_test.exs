@@ -55,7 +55,9 @@ defmodule AshStorage.ErrorTest do
     {%Error.NotDeclared{resource: AshStorage.Test.Post, kind: :variant, name: :thumb},
      Ash.Error.Invalid, "the variant :thumb is not declared on AshStorage.Test.Post"},
     {%Error.VariantUnavailable{blob_id: "b-1", variant: :thumb, reason: :in_progress},
-     Ash.Error.Invalid, "the variant :thumb of the blob \"b-1\" is not available: :in_progress"}
+     Ash.Error.Invalid, "the variant :thumb of the blob \"b-1\" is not available: :in_progress"},
+    {%Error.PurgeRefused{blob_id: "b-1", reason: :file_not_deleted}, Ash.Error.Invalid,
+     "AshStorage did not purge the blob \"b-1\": its file could not be deleted"}
   ]
 
   describe "messages" do

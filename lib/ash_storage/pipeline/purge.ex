@@ -121,7 +121,7 @@ defmodule AshStorage.Pipeline.Purge do
       if Ash.DataLayer.data_layer_can?(blob.__struct__, :transact) do
         {:ok, [deletion]}
       else
-        with :ok <- delete_file(deletion), do: {:ok, []}
+        with :ok <- delete_purged(deletion, blob), do: {:ok, []}
       end
     end
   end
@@ -140,6 +140,24 @@ defmodule AshStorage.Pipeline.Purge do
         {:error,
          "could not delete the file #{inspect(key)} from #{inspect(service_mod)}: " <>
            if(is_exception(reason), do: Exception.message(reason), else: inspect(reason))}
+    end
+  end
+
+  @doc """
+  Deletes one file of the purge of `blob`. A failure is logged with what
+  `delete_file/1` says, and is `AshStorage.Error.PurgeRefused`, reason
+  `:file_not_deleted`, which names the blob and not the service's error.
+  """
+  @spec delete_purged(deletion(), struct()) :: :ok | {:error, AshStorage.Error.PurgeRefused.t()}
+  def delete_purged(deletion, blob) do
+    with {:error, message} <- delete_file(deletion) do
+      Logger.warning(
+        "AshStorage could not delete a file of the blob #{inspect(BlobKey.value(blob))} of " <>
+          "#{inspect(blob.__struct__)} it purges: " <> message
+      )
+
+      {:error,
+       %AshStorage.Error.PurgeRefused{blob_id: BlobKey.value(blob), reason: :file_not_deleted}}
     end
   end
 

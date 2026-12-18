@@ -258,14 +258,18 @@ defmodule AshStorage.PruneVariantsTest do
   end
 
   test "a host the attachment resource lists that is no storage host fails the call, naming it" do
-    assert {:error, message} = Operations.prune_variants(Mislisted.Blob)
-    assert message =~ inspect(Plain)
+    assert {:error, %AshStorage.Error.Invalid{reason: {:not_a_storage_host, detail}}} =
+             Operations.prune_variants(Mislisted.Blob)
+
+    assert detail =~ inspect(Plain)
   end
 
   test "a host the attachment resource lists that cannot be loaded fails the call, naming it" do
-    assert {:error, message} = Operations.prune_variants(Unloadable.Blob)
-    assert message =~ "the host AshStorage.PruneVariantsTest.Ghost"
-    assert message =~ "cannot be loaded"
+    assert {:error, %AshStorage.Error.Invalid{reason: {:host_not_loaded, detail}} = error} =
+             Operations.prune_variants(Unloadable.Blob)
+
+    assert detail =~ "the host AshStorage.PruneVariantsTest.Ghost"
+    assert Exception.message(error) =~ "cannot be loaded"
   end
 
   test "a stale variant that an attachment row references is not counted, and does not use up :limit" do

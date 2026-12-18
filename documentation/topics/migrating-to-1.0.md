@@ -347,7 +347,8 @@ removes the old file the same way `purge_<name>` does.
   foreign keys the variant rows and files were left behind.
 - `purge_<name>`, a replacement, the `dependent` option and the `:purge_blob`
   action remove a blob only when no other attachment row references it. The
-  `:purge_blob` action refuses a blob in use with an error; before, it removed
+  `:purge_blob` action refuses a blob in use with
+  `AshStorage.Error.PurgeRefused`; before, it removed
   the blob it was given, which only data layers without foreign keys allowed.
   The check counts every row in the caller's tenant, also rows the caller's
   read policies would hide. A blob found `:purging` while an attachment row
@@ -3898,12 +3899,27 @@ service's options or a value the caller sent other than a key or a name.
 | what a transform returned as its error (a string, an exception or another term), or a string for a result the library refuses, from `ensure_variant/4`, an attach's eager variants and the `:generate_variant` job | `VariantUnavailable` with the reason `:transform_failed` and in `:detail` the text the variant's row keeps, as before: at most 500 characters. An exception the transform returned used to come back as it was, and from an attach inside `Ash.Error.Unknown`; it is this error now, inside `Ash.Error.Invalid` |
 | a string "AshStorage removed the variant …" for an eager variant whose row went away during the attach | `Ash.Error.Changes.StaleRecord` on the blob resource, inside `Ash.Error.Invalid`; attaching the blob again makes the variant |
 | `{:invalid_storage_key, reason, key}`, `:taken` included, from `AshStorage.Key.validate/1` and every attach | `%AshStorage.Error.Invalid{reason: reason, key: key}`; for a tenant, `reason: {:tenant, reason}` and no key |
+| a string "… an attachment row still references it" from the `:purge_blob` action | `%AshStorage.Error.PurgeRefused{reason: :in_use}` with the blob's id, inside `Ash.Error.Invalid` |
+| a string "could not delete the file …" from the `:purge_blob` action, and in the `errors` of `purge_marked/2`, `sweep/2` and `prune_variants/2` | `PurgeRefused` with the reason `:file_not_deleted`; the service's error and the key are in the log |
+| a string "… it is no longer marked for purge" from the `:purge_blob` action | `Ash.Error.Changes.StaleRecord` on the blob resource, inside `Ash.Error.Invalid`; see below for the `:purge_blob` job |
+| a string from `sweep/2` and `prune_variants/2` for a blob resource whose multitenancy differs from an attachment resource's | `%AshStorage.Error.Invalid{reason: {:tenancy_mismatch, detail}}` |
+| a string from `prune_variants/2` for a listed host that cannot be loaded or is no storage host | `AshStorage.Error.Invalid` with the reason `{:host_not_loaded, detail}` or `{:not_a_storage_host, detail}` |
 
 Who this affects: code that matches the values in the left column, and
 code that rescues `ArgumentError` around `attach/4`, `detach/3`,
 `detach_all/3` or `purge/3`. Such a match no longer matches: the error
 falls through to whatever clause handles any other error, and a rescue no
 longer catches anything, since the call returns the error.
+
+A blob that is put back to `:stored` while its `:purge_blob` job is on
+its way, as an attach puts back a variant that `prune_variants/2` marked,
+is kept. Put back before the job reads it, the blob no longer matches the
+trigger's `where`, and AshOban cancels the job, as before. Put back after
+that read, the job used to purge it, and the attach that put it back had
+already succeeded: an eager variant was then gone. Now the action, run as
+that job, refuses a blob that is not `:purging` with `StaleRecord`, and
+AshOban cancels the job. Called any other way, the action still purges a
+`:stored` blob it is given.
 
 What to do: match the module, and the fields where you need them:
 
