@@ -284,8 +284,6 @@ defmodule AshStorage.UrlTest do
       for {key, filename} <- [{blob.key, "notes.txt"}, {variant.key, "eager_uppercase_notes.txt"}] do
         ctx = AshStorage.Test.ContextCapturingService.captured_url_context(key)
 
-        assert ctx.content_type == "text/plain"
-        assert ctx.filename == filename
         refute Keyword.has_key?(ctx.service_opts, :original_filename)
 
         assert AshStorage.Test.ContextCapturingService.captured_url_options(key) ==

@@ -106,8 +106,6 @@ defmodule AshStorage.Pipeline.BlobUrl do
   # A disposition needs the service's `:url_disposition`, as for a
   # redirect of `AshStorage.Plug.Blobs`; the lifetime is the service's.
   defp service_url(blob, {module, ctx}, disposition) do
-    ctx = %{ctx | content_type: blob.content_type, filename: blob.filename}
-
     options = %AshStorage.Service.UrlOptions{
       disposition: disposition,
       filename: blob.filename,
@@ -128,7 +126,6 @@ defmodule AshStorage.Pipeline.BlobUrl do
   @spec redirect_url(struct(), {module(), AshStorage.Service.Context.t()}, struct()) ::
           {:ok, String.t()} | {:error, term()}
   def redirect_url(blob, {module, ctx}, %AshStorage.Service.UrlOptions{} = options) do
-    ctx = %{ctx | content_type: blob.content_type, filename: blob.filename}
     forced = if options.disposition == :attachment, do: :attachment
 
     with :ok <- AshStorage.Pipeline.Service.check_grant(module, ctx, :url, :url),
