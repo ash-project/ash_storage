@@ -470,8 +470,9 @@ defmodule AshStorage.SignedIdTest do
 
   describe "sign_blob_id/4 refuses" do
     test "an unknown attachment" do
-      assert Operations.sign_blob_id(blob!(), Post, :nope) ==
-               {:error, {:unknown_attachment, :nope}}
+      assert {:error,
+              %AshStorage.Error.NotDeclared{resource: Post, kind: :attachment, name: :nope}} =
+               Operations.sign_blob_id(blob!(), Post, :nope)
     end
 
     test "a variant and a blob marked for purge" do

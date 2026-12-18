@@ -20,7 +20,9 @@ defmodule AshStorage.Error do
   is `NotFound`, bytes that do not match the blob's checksum after a download
   are `ChecksumMismatch`. `UnknownService` is the library's alone: it comes
   from `AshStorage.Services` when a name cannot be resolved, before any
-  service is called.
+  service is called, and when an attachment names no service. So is
+  `AshStorage.Error.NotDeclared` (class `:invalid`), for the name of an
+  attachment, a variant or an analyzer that the resource does not declare.
 
   Each is a `Splode.Error` with the class in the table, so one that leaves an
   Ash action is reported inside the Ash error of that class
@@ -29,7 +31,7 @@ defmodule AshStorage.Error do
 
   ## Fields
 
-  Every exception but `UnknownService` has these fields:
+  Every exception but `UnknownService` and `NotDeclared` has these fields:
 
   - `:service` - the name of the service, or `nil` when the call has none
   - `:operation` - the callback that failed, such as `:upload` or
@@ -62,6 +64,7 @@ defmodule AshStorage.Error do
           | Error.ChecksumMismatch.t()
           | Error.Unsupported.t()
           | Error.UnknownService.t()
+          | Error.NotDeclared.t()
 
   @doc false
   # The part of a message that says where the error came from: the

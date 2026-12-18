@@ -310,7 +310,7 @@ defmodule AshStorage.DirectUploadTest do
     end
 
     test "returns error for unknown attachment" do
-      assert :error =
+      assert {:error, %AshStorage.Error.NotDeclared{kind: :attachment, name: :nonexistent}} =
                Operations.prepare_direct_upload(AshStorage.Test.Post, :nonexistent,
                  filename: "f.txt",
                  byte_size: 5

@@ -35,6 +35,9 @@ defmodule AshStorage.Operations do
   `after_action` hook; the "Migrating to 1.0" guide shows how. To
   attach within the action itself, use `AshStorage.Changes.Builtins.attach_file/2`.
 
+  An attachment the record's resource does not declare is
+  `{:error, %AshStorage.Error.NotDeclared{}}`, and no action runs.
+
   ## Options
 
   - `:filename` - (required) the original filename
@@ -57,22 +60,27 @@ defmodule AshStorage.Operations do
       metadata: Keyword.get(arg_opts, :metadata, %{})
     }
 
-    action_opts =
-      Keyword.put(action_opts, :action, String.to_existing_atom("attach_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok,
-         %{
-           blob: metadata(record, attachment_name, "blob"),
-           attachment: metadata(record, attachment_name, "attachment"),
-           record: record
-         }}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(action_opts, "attach", name)) do
+      {:ok,
+       %{
+         blob: metadata(record, name, "blob"),
+         attachment: metadata(record, name, "attachment"),
+         record: record
+       }}
     end
   end
+
+  # The declared name of an attachment of the record's resource, looked up
+  # before the action's name is made from it
+  defp attachment_name(%resource{}, attachment_name) do
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name) do
+      {:ok, target.attachment.name}
+    end
+  end
+
+  defp action(opts, prefix, name),
+    do: Keyword.put(opts, :action, String.to_existing_atom("#{prefix}_#{name}"))
 
   @doc """
   Prepare a direct upload: ask the service for an upload target, create a
@@ -107,6 +115,9 @@ defmodule AshStorage.Operations do
 
   Returns `{:ok, upload}`, or `{:error, reason}` with:
 
+  - `AshStorage.Error.NotDeclared` - `resource` has no such attachment
+  - `AshStorage.Error.UnknownService` - the attachment has no service, or
+    names one the blob resource cannot resolve
   - an `Ash.Error.Changes.InvalidArgument` on `:byte_size` - no
     `:byte_size`, one that is not a non-negative integer, or one over the
     attachment's `max_size`
@@ -162,12 +173,12 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   @spec prepare_direct_upload(Ash.Resource.t(), atom(), keyword()) ::
-          {:ok, AshStorage.DirectUpload.t()} | {:error, term()} | :error
+          {:ok, AshStorage.DirectUpload.t()} | {:error, term()}
   def prepare_direct_upload(resource, attachment_name, opts \\ []) do
     {sign_opts, opts} = Keyword.split(opts, [:expires_in, :bind_actor?])
     scope = Scope.from_opts(opts)
 
-    with {:ok, target} <- resolve_for_direct_upload(resource, attachment_name),
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name),
          {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
          :ok <-
            AshStorage.Pipeline.Service.check_grant(
@@ -328,7 +339,7 @@ defmodule AshStorage.Operations do
 
   Returns `{:ok, signed_id}`, or `{:error, reason}` with:
 
-  - `{:unknown_attachment, name}` - `resource` has no such attachment
+  - `AshStorage.Error.NotDeclared` - `resource` has no such attachment
   - `:blob_not_attachable` - the blob is a variant or marked for purge
   - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
     longer than the grace period
@@ -366,21 +377,15 @@ defmodule AshStorage.Operations do
     end
   end
 
-  # This function has always answered a bare `:error` for an unknown attachment
-  defp resolve_for_direct_upload(resource, attachment_name) do
-    case Pipeline.resolve(resource, attachment_name) do
-      {:ok, target} -> {:ok, target}
-      {:error, {:unknown_attachment, _}} -> :error
-    end
-  end
-
   @doc """
   Detach an attachment from a record without deleting the blob or file.
 
   Calls the `:detach_<name>` action on the parent resource. The blob and its
   file are kept, and the blob's `updated_at` is stamped: `sweep/2` purges the
   blob once the blob resource's grace period has passed, unless an attachment
-  row references it again by then.
+  row references it again by then. An attachment the record's resource does
+  not declare is `{:error, %AshStorage.Error.NotDeclared{}}`, and no action
+  runs.
 
   ## Options
 
@@ -403,15 +408,9 @@ defmodule AshStorage.Operations do
 
     args = %{blob_id: Keyword.get(arg_opts, :blob_id)}
 
-    action_opts =
-      Keyword.put(action_opts, :action, String.to_existing_atom("detach_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok, metadata(record, attachment_name, "detached") || []}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(action_opts, "detach", name)) do
+      {:ok, metadata(record, name, "detached") || []}
     end
   end
 
@@ -419,7 +418,9 @@ defmodule AshStorage.Operations do
   Detach all attachments for a given name from a record.
 
   Calls the `:detach_<name>` action with `all: true`. The blobs are kept as
-  `detach/3` keeps them.
+  `detach/3` keeps them. An attachment the record's resource does not
+  declare is `{:error, %AshStorage.Error.NotDeclared{}}`, and no action
+  runs.
 
   ## Options
 
@@ -433,22 +434,18 @@ defmodule AshStorage.Operations do
   def detach_all(record, attachment_name, opts \\ []) do
     args = %{all: true}
 
-    action_opts =
-      Keyword.put(opts, :action, String.to_existing_atom("detach_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok, metadata(record, attachment_name, "detached") || []}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(opts, "detach", name)) do
+      {:ok, metadata(record, name, "detached") || []}
     end
   end
 
   @doc """
   Purge an attachment: destroy the attachment record, blob record, and file.
 
-  Calls the `:purge_<name>` action on the parent resource.
+  Calls the `:purge_<name>` action on the parent resource. An attachment the
+  record's resource does not declare is
+  `{:error, %AshStorage.Error.NotDeclared{}}`, and no action runs.
 
   ## Options
 
@@ -475,15 +472,9 @@ defmodule AshStorage.Operations do
       all: Keyword.get(arg_opts, :all, false)
     }
 
-    action_opts =
-      Keyword.put(action_opts, :action, String.to_existing_atom("purge_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok, metadata(record, attachment_name, "purged") || []}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(action_opts, "purge", name)) do
+      {:ok, metadata(record, name, "purged") || []}
     end
   end
 
@@ -809,9 +800,8 @@ defmodule AshStorage.Operations do
   below; the variant's row is written as the library's calls write. See
   [Generating a variant now](variants.md#generating-a-variant-now).
 
-  Returns `{:error, {:unknown_attachment, name}}` or
-  `{:error, {:unknown_variant, name}}` for a name the resource does not
-  declare.
+  Returns `{:error, %AshStorage.Error.NotDeclared{}}` for an attachment or
+  a variant the resource does not declare.
 
   ## Options
 
@@ -831,7 +821,7 @@ defmodule AshStorage.Operations do
     wait_ms = wait_seconds!(wait_seconds) * 1000
     scope = Scope.from_opts(opts)
 
-    with {:ok, target} <- ensure_target(resource, attachment_name),
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name),
          {:ok, variant_def} <- ensure_variant_def(target, variant_name),
          {:ok, record} <- Ash.load(record, [{target.attachment.name, :blob}], read_opts(opts)) do
       # the generation runs as the library's calls run
@@ -852,17 +842,18 @@ defmodule AshStorage.Operations do
           "invalid :wait_seconds option #{inspect(other)}. Expected a non-negative integer"
   end
 
-  defp ensure_target(resource, attachment_name) do
-    case Pipeline.resolve(resource, attachment_name) do
-      {:ok, target} -> {:ok, target}
-      {:error, {:unknown_attachment, _}} = error -> error
-    end
-  end
-
   defp ensure_variant_def(target, variant_name) do
     case Enum.find(target.attachment.variants || [], &(&1.name == variant_name)) do
-      nil -> {:error, {:unknown_variant, variant_name}}
-      variant_def -> {:ok, variant_def}
+      nil ->
+        {:error,
+         %AshStorage.Error.NotDeclared{
+           resource: target.resource,
+           kind: :variant,
+           name: variant_name
+         }}
+
+      variant_def ->
+        {:ok, variant_def}
     end
   end
 
@@ -919,7 +910,7 @@ defmodule AshStorage.Operations do
   holding the blob declares any more is marked `"stale"` instead. Whether
   the blob has an entry for the analyzer is read from its stored row, not
   from the copy given; without one the result is
-  `{:error, :analyzer_not_configured}`.
+  `{:error, %AshStorage.Error.NotDeclared{kind: :analyzer}}`.
 
   ## Options
 

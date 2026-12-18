@@ -359,11 +359,13 @@ defmodule AshStorage.EnsureVariantTest do
     test "an attachment or a variant the resource does not declare is an error" do
       post = post!()
 
-      assert Operations.ensure_variant(post, :nothing, :upper) ==
-               {:error, {:unknown_attachment, :nothing}}
+      assert {:error, %AshStorage.Error.NotDeclared{kind: :attachment, name: :nothing}} =
+               Operations.ensure_variant(post, :nothing, :upper)
 
-      assert Operations.ensure_variant(post, :doc, :nothing) ==
-               {:error, {:unknown_variant, :nothing}}
+      assert {:error, %AshStorage.Error.NotDeclared{kind: :variant, name: :nothing} = error} =
+               Operations.ensure_variant(post, :doc, :nothing)
+
+      assert error.resource == post.__struct__
     end
 
     test "`:wait_seconds` must be a non-negative integer" do
