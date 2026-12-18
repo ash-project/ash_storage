@@ -96,7 +96,7 @@ against `blob.checksum`, in the algorithm it names, and returns
 callers (analyzers, variant generation) use it. A service's `stream/3`
 does not verify.
 
-`AshStorage.Plug.Proxy` deliberately does NOT verify. The plug sends
+`AshStorage.Plug.Blobs` deliberately does NOT verify. The plug sends
 bytes to the client as it reads them; a checksum mismatch found at the
 end could only close the connection after the whole body was sent, worse
 than serving the bytes uncheckable.
