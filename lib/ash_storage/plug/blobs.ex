@@ -738,6 +738,7 @@ defmodule AshStorage.Plug.Blobs do
 
   defp describe(nil), do: ""
   defp describe(error) when is_exception(error), do: ": " <> Exception.message(error)
+  defp describe({:transform_failed, text}) when is_binary(text), do: ": " <> text
   defp describe(error), do: ": " <> inspect(error)
 
   # An answer that is not the file is not kept by any cache, and carries

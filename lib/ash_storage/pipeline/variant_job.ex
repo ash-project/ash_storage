@@ -11,6 +11,7 @@ defmodule AshStorage.Pipeline.VariantJob do
 
   require Ash.Query
 
+  alias AshStorage.Error.VariantUnavailable
   alias AshStorage.Pipeline.{BlobKey, Definitions, Scope}
   alias AshStorage.VariantDefinition
   alias AshStorage.VariantGenerator
@@ -38,10 +39,17 @@ defmodule AshStorage.Pipeline.VariantJob do
           mode = if last_attempt?, do: :last_job, else: :job
 
           case VariantGenerator.generate(source, variant_def, target, scope, mode) do
-            {:ok, _variant} -> :ok
-            {:error, reason} when reason in [:not_claimable, :claim_lost] -> :ok
-            {:error, :not_accepted} -> settle(row, :not_applicable, nil, scope)
-            {:error, _} = error -> error
+            {:ok, _variant} ->
+              :ok
+
+            {:error, reason} when reason in [:not_claimable, :claim_lost] ->
+              :ok
+
+            {:error, :not_accepted} ->
+              settle(row, :not_applicable, nil, scope)
+
+            {:error, reason} ->
+              {:error, VariantUnavailable.from(reason, source, variant_def.name)}
           end
       end
     else

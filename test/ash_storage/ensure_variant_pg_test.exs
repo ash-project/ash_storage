@@ -183,7 +183,12 @@ defmodule AshStorage.EnsureVariantPgTest do
     source: source,
     held: held
   } do
-    assert {{:error, :variant_in_progress}, []} = awaiting(ensuring(post, 0))
+    assert {{:error, %AshStorage.Error.VariantUnavailable{} = error}, []} =
+             awaiting(ensuring(post, 0))
+
+    assert error.reason == :in_progress
+    assert error.variant == :eager_upper
+    assert error.blob_id == source.id
 
     row = unboxed(fn -> row(source, :eager_upper) end)
     assert row.variant_status == :processing
