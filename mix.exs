@@ -84,6 +84,7 @@ defmodule AshStorage.MixProject do
         "documentation/topics/authorization.md",
         "documentation/topics/database.md",
         "documentation/topics/purging-and-cleanup.md",
+        "documentation/topics/stability.md",
         "documentation/topics/migrating-to-1.0.md",
         "CHANGELOG.md"
       ],
@@ -105,7 +106,6 @@ defmodule AshStorage.MixProject do
           AshStorage.DirectUpload.Target
         ],
         "DSL Extensions": [
-          AshStorage,
           AshStorage.BlobResource,
           AshStorage.AttachmentResource
         ],
@@ -114,15 +114,16 @@ defmodule AshStorage.MixProject do
           AshStorage.Variant
         ],
         Changes: [
-          AshStorage.Changes.Builtins,
-          AshStorage.Changes.AttachBlob
+          AshStorage.Changes.Builtins
         ],
         Services: [
           AshStorage.Service,
           AshStorage.Services,
           AshStorage.Service.AzureBlob,
           AshStorage.Service.Conformance,
+          AshStorage.Service.Context,
           AshStorage.Service.Disk,
+          AshStorage.Service.Mirror,
           AshStorage.Service.S3,
           AshStorage.Service.Source,
           AshStorage.Service.Test,
@@ -131,34 +132,30 @@ defmodule AshStorage.MixProject do
         Plugs: [
           AshStorage.Plug.Blobs,
           AshStorage.Plug.DiskServe,
-          AshStorage.Plug.DiskUpload,
-          AshStorage.Plug.Proxy,
-          AshStorage.Plug.Redirect
+          AshStorage.Plug.DiskUpload
         ],
         Utilities: [
           AshStorage.BlobState,
-          AshStorage.Key,
-          AshStorage.Token
+          AshStorage.Key
         ],
         Errors: [
           AshStorage.Error,
           AshStorage.Error.ChecksumMismatch,
           AshStorage.Error.Denied,
           AshStorage.Error.Invalid,
+          AshStorage.Error.NotDeclared,
           AshStorage.Error.NotFound,
+          AshStorage.Error.PurgeRefused,
           AshStorage.Error.UnknownService,
           AshStorage.Error.Unavailable,
-          AshStorage.Error.Unsupported
+          AshStorage.Error.Unsupported,
+          AshStorage.Error.VariantUnavailable
         ],
         Checks: [
           AshStorage.Checks.AshStorageInteraction
         ],
         Introspection: [
-          AshStorage.Info,
-          AshStorage.AttachmentDefinition,
-          AshStorage.AnalyzerDefinition,
-          AshStorage.ServiceDefinition,
-          AshStorage.VariantDefinition
+          AshStorage.Info
         ]
       ]
     ]
