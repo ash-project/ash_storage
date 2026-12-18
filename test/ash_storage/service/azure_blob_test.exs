@@ -309,6 +309,69 @@ defmodule AshStorage.Service.AzureBlobTest do
     end
   end
 
+  describe "the Content-Disposition of a SAS URL" do
+    defp signed_disposition(ctx_opts, options) do
+      ctx =
+        Context.new(
+          [account: @account, container: @container, account_key: @account_key, presigned: true] ++
+            ctx_opts
+        )
+
+      params =
+        AzureBlob
+        |> url!("files/a.bin", ctx, options)
+        |> URI.parse()
+        |> Map.fetch!(:query)
+        |> URI.decode_query()
+
+      # the value in the query is the one the signature covers
+      assert params["sig"] ==
+               expected_signature(
+                 "r",
+                 params["se"],
+                 "/blob/myaccount/uploads/files/a.bin",
+                 "https",
+                 Map.take(params, ["rscd", "rsct"])
+               )
+
+      params["rscd"]
+    end
+
+    for {name, filename} <- [
+          {"a plain name", "report.pdf"},
+          {"a name outside ASCII", "Größe 100%.pdf"},
+          {"a name with quotes, a backslash and CR/LF", ~s(a"b\\c\r\nd.txt)},
+          {"a name with path separators", "../../etc/passwd"},
+          {"a name over 255 characters", String.duplicate("a", 300) <> ".txt"}
+        ] do
+      test "#{name} is sent as UrlOptions.content_disposition/1 gives it" do
+        options = [disposition: :attachment, filename: unquote(filename)]
+
+        assert signed_disposition([], options) ==
+                 UrlOptions.content_disposition(struct!(UrlOptions, options))
+      end
+    end
+
+    test "the service's :disposition and :filename are built the same way" do
+      assert signed_disposition([disposition: :inline, filename: "Größe.pdf"], []) ==
+               UrlOptions.content_disposition(%UrlOptions{
+                 disposition: :inline,
+                 filename: "Größe.pdf"
+               })
+    end
+
+    test "a configured :content_disposition is sent as it is written" do
+      assert signed_disposition([content_disposition: ~s(attachment; filename="x y")], []) ==
+               ~s(attachment; filename="x y")
+    end
+
+    test "a service :disposition other than :inline or :attachment is refused" do
+      assert_raise ArgumentError, ~r/:disposition must be :inline or :attachment/, fn ->
+        signed_disposition([disposition: "attachment; size=1"], [])
+      end
+    end
+  end
+
   describe "credential resolution" do
     @env_account_key "AZURE_TEST_ACCOUNT_KEY_#{System.unique_integer([:positive])}"
     @env_sas_token "AZURE_TEST_SAS_TOKEN_#{System.unique_integer([:positive])}"
