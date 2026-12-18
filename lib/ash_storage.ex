@@ -3,8 +3,10 @@ defmodule AshStorage do
   An Ash extension for adding file attachments to a resource.
 
   AshStorage provides a consistent interface for uploading, storing, and managing
-  file attachments on Ash resources. It supports multiple storage backends
-  (local disk, S3) and per-environment configuration.
+  file attachments on Ash resources. It supports several storage services
+  (local disk, S3, Azure Blob Storage, and a Mirror that keeps a file in
+  more than one of them), services you write with `AshStorage.Service`, and
+  per-environment configuration.
 
   ## Getting started
 
