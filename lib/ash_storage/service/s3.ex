@@ -278,11 +278,7 @@ if Code.ensure_loaded?(ReqS3) do
     defp put_response_query(presign_opts, %{disposition: nil}), do: presign_opts
 
     defp put_response_query(presign_opts, options) do
-      disposition =
-        AshStorage.Plug.ResponseMetadata.content_disposition(
-          options.disposition,
-          options.filename
-        )
+      disposition = AshStorage.Service.UrlOptions.content_disposition(options)
 
       query =
         [{"response-content-disposition", disposition}] ++
