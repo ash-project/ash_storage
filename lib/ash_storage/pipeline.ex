@@ -530,8 +530,8 @@ defmodule AshStorage.Pipeline do
         {:error, reason} when reason in [:not_accepted, :not_claimable, :claim_lost] ->
           {:cont, {:ok, generated}}
 
-        {:error, _} = error ->
-          {:halt, error}
+        {:error, reason} ->
+          {:halt, {:error, AshStorage.Error.VariantUnavailable.from(reason, blob, variant.name)}}
       end
     end)
   end
@@ -555,11 +555,13 @@ defmodule AshStorage.Pipeline do
         [] ->
           :ok
 
+        # the row was removed meanwhile: attaching the blob again makes it
         [name | _] ->
           {:error,
-           "AshStorage removed the variant #{inspect(name)} of the blob " <>
-             "#{inspect(BlobKey.value(blob))} while the blob was being attached through " <>
-             "#{inspect(target.attachment.name)}; attaching the blob again makes it"}
+           Ash.Error.Changes.StaleRecord.exception(
+             resource: target.blob_resource,
+             filter: %{variant_of_blob_id: BlobKey.value(blob), variant_name: to_string(name)}
+           )}
       end
     end
   end
