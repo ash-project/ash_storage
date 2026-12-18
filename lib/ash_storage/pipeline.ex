@@ -149,7 +149,7 @@ defmodule AshStorage.Pipeline do
     |> Ash.read(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
     |> case do
       {:ok, []} -> :ok
-      {:ok, [_ | _]} -> {:error, {:invalid_storage_key, :taken, key}}
+      {:ok, [_ | _]} -> {:error, %AshStorage.Error.Invalid{key: key, reason: :taken}}
       {:error, _} = error -> error
     end
   end
@@ -620,7 +620,7 @@ defmodule AshStorage.Pipeline do
   resource's key.
   """
   @spec select([struct()], Target.t(), term(), boolean()) ::
-          {:ok, [struct()]} | {:error, :blob_id_required_for_has_many}
+          {:ok, [struct()]} | {:error, Exception.t()}
   def select(attachments, %Target{}, _blob_id, true), do: {:ok, attachments}
 
   def select(attachments, %Target{attachment: %{type: :one}}, nil, _all?),
@@ -629,8 +629,14 @@ defmodule AshStorage.Pipeline do
   def select(attachments, %Target{}, blob_id, _all?) when not is_nil(blob_id),
     do: {:ok, Enum.filter(attachments, &(&1.blob_id == blob_id))}
 
-  def select(_attachments, %Target{attachment: %{type: :many}}, nil, _all?),
-    do: {:error, :blob_id_required_for_has_many}
+  def select(_attachments, %Target{attachment: %{type: :many}} = target, nil, _all?) do
+    {:error,
+     Ash.Error.Changes.Required.exception(
+       field: :blob_id,
+       type: :argument,
+       resource: target.resource
+     )}
+  end
 
   @doc """
   Removes attachment rows, and with them each blob no other row references.

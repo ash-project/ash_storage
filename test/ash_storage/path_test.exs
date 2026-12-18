@@ -146,7 +146,7 @@ defmodule AshStorage.PathTest do
             {nil, :not_a_binary}
           ] do
         assert AshStorage.resolve_key(definition(fn _, _ -> key end), ctx, nil) ==
-                 {:error, {:invalid_storage_key, reason, key}}
+                 {:error, %AshStorage.Error.Invalid{reason: reason, key: key}}
       end
     end
 
@@ -178,7 +178,7 @@ defmodule AshStorage.PathTest do
         ctx = AshStorage.Service.Context.new([], tenant: tenant, resource: AshStorage.Test.Post)
 
         assert AshStorage.resolve_key(definition(nil), ctx, nil) ==
-                 {:error, {:invalid_storage_key, {:tenant, reason}, tenant}}
+                 {:error, %AshStorage.Error.Invalid{reason: {:tenant, reason}, key: nil}}
 
         changeset = Ash.Changeset.for_create(AshStorage.Test.Post, :create, %{title: "test"})
         changeset = %{changeset | tenant: tenant}
@@ -188,7 +188,7 @@ defmodule AshStorage.PathTest do
                  AshStorage.Service.Context.new([]),
                  changeset
                ) ==
-                 {:error, {:invalid_storage_key, {:tenant, reason}, tenant}}
+                 {:error, %AshStorage.Error.Invalid{reason: {:tenant, reason}, key: nil}}
       end
     end
 
@@ -209,7 +209,7 @@ defmodule AshStorage.PathTest do
             {"../up/uuid", :parent_segment},
             {"a//uuid", :empty_segment}
           ] do
-        assert {:error, {:invalid_storage_key, ^reason, key}} =
+        assert {:error, %AshStorage.Error.Invalid{reason: ^reason, key: key}} =
                  AshStorage.resolve_variant_key(source)
 
         directory = source |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")

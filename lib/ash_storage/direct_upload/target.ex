@@ -14,7 +14,8 @@ defmodule AshStorage.DirectUpload.Target do
     upload will be verified against it, by the service as it receives the
     bytes or by the library when the upload is attached; `nil` when it will
     not be. `AshStorage.Operations.prepare_direct_upload/3` refuses a
-    declared checksum with `{:error, :checksum_unverifiable}` unless the
+    declared checksum with an `Ash.Error.Changes.InvalidArgument` on
+    `:checksum` unless the
     target names its algorithm here, so a service returns it only for a
     checksum that will be verified.
 

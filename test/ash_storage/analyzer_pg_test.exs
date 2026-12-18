@@ -303,6 +303,14 @@ defmodule AshStorage.AnalyzerPgTest do
       refute inspect(error) =~ blob.key
     end
 
+    test "returns `Ash.Error.Query.NotFound` for a blob that is gone" do
+      {_post, blob} = attach!(Post, :report, "data")
+      gone = %{blob | id: Ash.UUID.generate()}
+
+      assert {:error, %Ash.Error.Query.NotFound{resource: Blob}} =
+               Operations.run_analyzer(gone, :test_analyzer)
+    end
+
     test "leaves the caller's metadata as it is" do
       {_post, blob} = attach!(Post, :report, "hello", metadata: %{"custom" => "value"})
 

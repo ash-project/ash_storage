@@ -26,11 +26,15 @@ defmodule AshStorage.ChecksumTest do
 
     test "refuses an unknown tag, an empty value and a value that is not a string" do
       for value <- ["crc32:abc", "SHA256:abc"] do
-        assert Checksum.parse(value) == {:error, {:invalid_checksum, :unknown_algorithm, value}}
+        assert {:error, %AshStorage.Error.Invalid{reason: :unknown_checksum_algorithm} = error} =
+                 Checksum.parse(value)
+
+        refute inspect(error) =~ value
       end
 
       for value <- ["md5:", ":abc", 42] do
-        assert Checksum.parse(value) == {:error, {:invalid_checksum, :malformed, value}}
+        assert {:error, %AshStorage.Error.Invalid{reason: :malformed_checksum}} =
+                 Checksum.parse(value)
       end
     end
   end
@@ -41,8 +45,8 @@ defmodule AshStorage.ChecksumTest do
     assert Checksum.normalize("sha256:" <> @sha256) == {:ok, "sha256:" <> @sha256}
     assert Checksum.normalize("") == {:ok, nil}
 
-    assert Checksum.normalize("crc32:x") ==
-             {:error, {:invalid_checksum, :unknown_algorithm, "crc32:x"}}
+    assert {:error, %AshStorage.Error.Invalid{reason: :unknown_checksum_algorithm}} =
+             Checksum.normalize("crc32:x")
 
     assert Checksum.compute(:md5, @data) == "md5:" <> @md5
     assert Checksum.compute(:sha256, @data) == "sha256:" <> @sha256
@@ -98,14 +102,18 @@ defmodule AshStorage.ChecksumTest do
                })
                |> Ash.update()
 
-      assert Exception.message(error) =~ ~s({:invalid_checksum, :unknown_algorithm, "crc32:abcd"})
+      assert Exception.message(error) =~ ":unknown_checksum_algorithm"
+      refute Exception.message(error) =~ "crc32:abcd"
     end
 
     test "of a blob whose checksum cannot be read fails" do
       blob = stored_blob("crc32:abcd")
 
-      assert Operations.download(blob) ==
-               {:error, {:invalid_checksum, :unknown_algorithm, "crc32:abcd"}}
+      assert {:error, %AshStorage.Error.Invalid{} = error} = Operations.download(blob)
+      assert error.reason == :unknown_checksum_algorithm
+      assert error.operation == :download
+      assert error.key == blob.key
+      refute inspect(error) =~ "crc32:abcd"
     end
   end
 
@@ -699,11 +707,14 @@ defmodule AshStorage.ChecksumTest do
     end
 
     test "that cannot be read is refused" do
-      assert Operations.prepare_direct_upload(Post, :cover_image,
-               filename: "h.txt",
-               byte_size: 5,
-               checksum: "crc32:abcd"
-             ) == {:error, {:invalid_checksum, :unknown_algorithm, "crc32:abcd"}}
+      assert {:error, %AshStorage.Error.Invalid{reason: :unknown_checksum_algorithm} = error} =
+               Operations.prepare_direct_upload(Post, :cover_image,
+                 filename: "h.txt",
+                 byte_size: 5,
+                 checksum: "crc32:abcd"
+               )
+
+      refute inspect(error) =~ "crc32:abcd"
     end
 
     test "that is empty is stored as none" do

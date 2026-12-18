@@ -337,10 +337,13 @@ defmodule AshStorage.SignedIdTest do
       for key <- [nil, "", %{a: 1}, {:x, 1}, [1, 2]] do
         actor = struct(Post, id: key)
 
-        assert Operations.sign_blob_id(blob, Post, :cover_image,
-                 actor: actor,
-                 bind_actor?: true
-               ) == {:error, :actor_not_bindable},
+        assert match?(
+                 {:error, %Ash.Error.Changes.InvalidArgument{field: :bind_actor?}},
+                 Operations.sign_blob_id(blob, Post, :cover_image,
+                   actor: actor,
+                   bind_actor?: true
+                 )
+               ),
                inspect(key)
 
         # an id whose `u` claim is what an empty key would digest to
@@ -351,8 +354,10 @@ defmodule AshStorage.SignedIdTest do
     end
 
     test "the empty string has no identity", %{blob: blob} do
-      assert Operations.sign_blob_id(blob, Post, :cover_image, actor: "", bind_actor?: true) ==
-               {:error, :actor_not_bindable}
+      assert match?(
+               {:error, %Ash.Error.Changes.InvalidArgument{field: :bind_actor?}},
+               Operations.sign_blob_id(blob, Post, :cover_image, actor: "", bind_actor?: true)
+             )
 
       bound = bound_to(blob, digest_of(["string", ""]))
       assert verify(bound, Post, :cover_image, actor: "") == {:error, :invalid}
@@ -372,10 +377,13 @@ defmodule AshStorage.SignedIdTest do
       assert verify(zero, Post, :cover_image, actor: actor.("a", "b\0c")) == {:error, :invalid}
 
       for {a, b} <- [{"a", ""}, {"", "b"}, {"a", nil}] do
-        assert Operations.sign_blob_id(blob, Post, :cover_image,
-                 actor: actor.(a, b),
-                 bind_actor?: true
-               ) == {:error, :actor_not_bindable},
+        assert match?(
+                 {:error, %Ash.Error.Changes.InvalidArgument{field: :bind_actor?}},
+                 Operations.sign_blob_id(blob, Post, :cover_image,
+                   actor: actor.(a, b),
+                   bind_actor?: true
+                 )
+               ),
                inspect({a, b})
 
         bound = bound_to(blob, digest_of(["record", inspect(CompositeActor), a, b || ""]))
@@ -396,10 +404,13 @@ defmodule AshStorage.SignedIdTest do
 
     test "refuses an actor without an identity", %{blob: blob} do
       for actor <- [nil, %{id: "1"}, :admin, {:user, 1}] do
-        assert Operations.sign_blob_id(blob, Post, :cover_image,
-                 actor: actor,
-                 bind_actor?: true
-               ) == {:error, :actor_not_bindable},
+        assert match?(
+                 {:error, %Ash.Error.Changes.InvalidArgument{field: :bind_actor?}},
+                 Operations.sign_blob_id(blob, Post, :cover_image,
+                   actor: actor,
+                   bind_actor?: true
+                 )
+               ),
                inspect(actor)
       end
     end
@@ -434,8 +445,10 @@ defmodule AshStorage.SignedIdTest do
       %{"i" => i, "e" => e} = claims(sign!(blob, Post, :cover_image, expires_in: @grace))
       assert e - i == @grace
 
-      assert Operations.sign_blob_id(blob, Post, :cover_image, expires_in: @grace + 1) ==
-               {:error, {:expires_in_exceeds_grace_period, @grace}}
+      assert match?(
+               {:error, %Ash.Error.Changes.InvalidArgument{field: :expires_in}},
+               Operations.sign_blob_id(blob, Post, :cover_image, expires_in: @grace + 1)
+             )
 
       for bad <- [0, -1, 1.5, "60"] do
         assert_raise ArgumentError, fn ->
@@ -492,8 +505,10 @@ defmodule AshStorage.SignedIdTest do
       purging = Ash.Seed.update!(blob!(), %{state: :purging})
 
       for blob <- [variant, purging] do
-        assert Operations.sign_blob_id(blob, Post, :cover_image) ==
-                 {:error, :blob_not_attachable}
+        assert match?(
+                 {:error, %AshStorage.Error.Invalid{reason: :not_attachable}},
+                 Operations.sign_blob_id(blob, Post, :cover_image)
+               )
       end
     end
 

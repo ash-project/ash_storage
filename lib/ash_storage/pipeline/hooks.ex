@@ -189,6 +189,9 @@ defmodule AshStorage.Pipeline.Hooks do
       {:error, :blob_not_found} when origin in [:adopted, :linked] ->
         {:error, input_error(:invalid_signed_blob_id, key)}
 
+      {:error, :blob_not_found} ->
+        {:error, Ash.Error.Query.NotFound.exception(resource: target.blob_resource)}
+
       other ->
         other
     end

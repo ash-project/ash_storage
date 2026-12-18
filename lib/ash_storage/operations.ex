@@ -123,20 +123,23 @@ defmodule AshStorage.Operations do
     attachment's `max_size`
   - an `Ash.Error.Changes.InvalidArgument` on `:content_type` - a type the
     attachment's `content_types` does not allow
-  - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
-    longer than the blob resource's grace period
-  - `{:upload_expires_in_exceeds_expires_in, seconds}` -
-    `:upload_expires_in` is longer than the signed blob id lives
-  - `:actor_not_bindable` - `bind_actor?: true` without an actor that has
-    an identity
+  - an `Ash.Error.Changes.InvalidArgument` on `:expires_in` - longer than
+    the blob resource's grace period
+  - an `Ash.Error.Changes.InvalidArgument` on `:upload_expires_in` - longer
+    than the signed blob id lives
+  - an `Ash.Error.Changes.InvalidArgument` on `:bind_actor?` -
+    `bind_actor?: true` without an actor that has an identity
   - `%AshStorage.Error.Unsupported{capability: :direct_upload}` - the
     service does not grant `:direct_upload`, as `AshStorage.Service.Disk`
     without an `:upload_url`
-  - `{:invalid_storage_key, reason, key}` - the key from the attachment's
-    `path`, called with a `nil` changeset, breaks the rules in
-    `AshStorage.Key`
-  - `:checksum_unverifiable` - a checksum was declared, and the target does
-    not verify it in that algorithm
+  - `AshStorage.Error.Invalid` with the key and a reason of
+    `AshStorage.Key` - the key from the attachment's `path`, called with a
+    `nil` changeset, breaks the rules in `AshStorage.Key`, or another file
+    has it (`:taken`)
+  - `AshStorage.Error.Invalid` with the reason `:malformed_checksum` or
+    `:unknown_checksum_algorithm` - a `:checksum` that cannot be read
+  - an `Ash.Error.Changes.InvalidArgument` on `:checksum` - a checksum was
+    declared, and the target does not verify it in that algorithm
   - the error of the service, when it refuses to sign the upload
 
   There is no host record and no host action to authorize the upload, so the
@@ -156,7 +159,8 @@ defmodule AshStorage.Operations do
     before or as `"md5:<base64>"`, or a `"sha256:<base64>"` (default:
     none). It is accepted when the target names its algorithm in
     `:checksum_algorithm`, that is when the upload will be verified
-    against it; otherwise the result is `{:error, :checksum_unverifiable}`.
+    against it; otherwise the result is an
+    `Ash.Error.Changes.InvalidArgument` on `:checksum`.
   - `:metadata` - additional metadata map
   - `:upload_expires_in` - seconds the target accepts the upload, a
     positive integer, at most the signed blob id's lifetime (default: 900)
@@ -280,7 +284,12 @@ defmodule AshStorage.Operations do
   defp upload_expires_in(seconds, expires_in) when is_integer(seconds) and seconds > 0 do
     if seconds <= expires_in,
       do: {:ok, seconds},
-      else: {:error, {:upload_expires_in_exceeds_expires_in, expires_in}}
+      else:
+        {:error,
+         Ash.Error.Changes.InvalidArgument.exception(
+           field: :upload_expires_in,
+           message: "must not be longer than the signed blob id lives, `:expires_in`"
+         )}
   end
 
   defp upload_expires_in(other, _expires_in) do
@@ -309,7 +318,14 @@ defmodule AshStorage.Operations do
   # against it, by the service as it receives the bytes or at confirmation
   defp verified_checksum(nil, _upload_target), do: :ok
   defp verified_checksum({algorithm, _}, %{checksum_algorithm: algorithm}), do: :ok
-  defp verified_checksum(_checksum, _upload_target), do: {:error, :checksum_unverifiable}
+
+  defp verified_checksum(_checksum, _upload_target) do
+    {:error,
+     Ash.Error.Changes.InvalidArgument.exception(
+       field: :checksum,
+       message: "cannot be verified by the upload's target in its algorithm"
+     )}
+  end
 
   # When the upload window closes, in Unix seconds: the target's, else the
   # requested lifetime from now
@@ -340,12 +356,14 @@ defmodule AshStorage.Operations do
   Returns `{:ok, signed_id}`, or `{:error, reason}` with:
 
   - `AshStorage.Error.NotDeclared` - `resource` has no such attachment
-  - `:blob_not_attachable` - the blob is a variant or marked for purge
-  - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
-    longer than the grace period
-  - `:actor_not_bindable` - `bind_actor?: true` without an actor that has an
-    identity: a record of an Ash resource whose primary key has no `nil` or
-    empty part, a non-empty string or an integer
+  - `AshStorage.Error.Invalid` with the blob's key and the reason
+    `:not_attachable` - the blob is a variant or marked for purge
+  - an `Ash.Error.Changes.InvalidArgument` on `:expires_in` - longer than
+    the grace period
+  - an `Ash.Error.Changes.InvalidArgument` on `:bind_actor?` -
+    `bind_actor?: true` without an actor that has an identity: a record of
+    an Ash resource whose primary key has no `nil` or empty part, a
+    non-empty string or an integer
 
   Raises `ArgumentError` when the blob resource has no `signing_secret`, when
   `blob` is not a blob of `resource`'s blob resource, or when an option is
@@ -683,7 +701,8 @@ defmodule AshStorage.Operations do
   Download a blob's bytes from its storage service, verifying them against
   `blob.checksum` when one is recorded, after the download, whichever
   algorithm it names. A checksum that cannot be read fails the download with
-  `{:error, {:invalid_checksum, reason, value}}`.
+  `AshStorage.Error.Invalid`, the reason `:malformed_checksum` or
+  `:unknown_checksum_algorithm`, and the blob's key.
 
   Analyzers and variant generation read through it, so that what they read
   is verified. `stream_download/2` reads without the check.
@@ -910,7 +929,8 @@ defmodule AshStorage.Operations do
   holding the blob declares any more is marked `"stale"` instead. Whether
   the blob has an entry for the analyzer is read from its stored row, not
   from the copy given; without one the result is
-  `{:error, %AshStorage.Error.NotDeclared{kind: :analyzer}}`.
+  `{:error, %AshStorage.Error.NotDeclared{kind: :analyzer}}`; a blob whose
+  row is gone is `{:error, %Ash.Error.Query.NotFound{}}`.
 
   ## Options
 

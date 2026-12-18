@@ -132,7 +132,11 @@ defmodule AshStorage.OperationsTest do
       post = create_post!()
       Operations.attach(post, :documents, "doc", filename: "d.txt")
 
-      assert {:error, %Ash.Error.Unknown{}} = Operations.detach(post, :documents)
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.Required{} = required]}} =
+               Operations.detach(post, :documents)
+
+      assert required.field == :blob_id
+      assert required.type == :argument
     end
 
     test "stamps the blob's updated_at" do
@@ -198,7 +202,11 @@ defmodule AshStorage.OperationsTest do
       post = create_post!()
       Operations.attach(post, :documents, "doc", filename: "d.txt")
 
-      assert {:error, %Ash.Error.Unknown{}} = Operations.purge(post, :documents)
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.Required{} = required]}} =
+               Operations.purge(post, :documents)
+
+      assert required.field == :blob_id
+      assert required.type == :argument
     end
 
     test "of a has_one with another blob's id keeps the row and the file" do
