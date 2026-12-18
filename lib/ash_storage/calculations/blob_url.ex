@@ -42,7 +42,6 @@ defmodule AshStorage.Calculations.BlobUrl do
     }
 
     with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_blob(blob, scope, target),
-         ctx = %{ctx | content_type: blob.content_type, filename: blob.filename},
          {:ok, url} <- AshStorage.Pipeline.Service.url(service_mod, blob.key, ctx, options) do
       url
     else
