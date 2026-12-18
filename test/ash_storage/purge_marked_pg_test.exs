@@ -45,10 +45,38 @@ defmodule AshStorage.PurgeMarkedPgTest do
     test "refuses a blob an attachment row references, before the foreign key does" do
       %{blob: blob} = attached!("used")
 
-      assert {:error, error} = Ash.destroy(blob, action: :purge_blob)
-      assert Exception.message(error) =~ "an attachment row still references it"
+      assert {:error, %Ash.Error.Invalid{errors: [%AshStorage.Error.PurgeRefused{} = refused]}} =
+               Ash.destroy(blob, action: :purge_blob)
+
+      assert refused.blob_id == blob.id
+      assert refused.reason == :in_use
+
+      assert Exception.message(refused) =~
+               "AshStorage did not purge the blob #{inspect(blob.id)}: " <>
+                 "an attachment row still references it"
+
+      refute inspect(refused) =~ blob.key
 
       assert {:ok, _} = Ash.get(PgBlob, blob.id)
+      assert Store.exists?(blob.key)
+    end
+
+    test "a blob that was put back is refused in the form that cancels a job" do
+      blob = seeded!(:stored)
+
+      # the copy a job was given while the blob was marked; the blob is put
+      # back before the job runs, as an attach puts a marked variant back
+      marked = mark!(blob)
+      Ash.Seed.update!(marked, %{state: :stored})
+
+      # the shape on which the AshOban worker cancels the job
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{} = stale]}} =
+               Ash.destroy(marked, action: :purge_blob)
+
+      assert stale.resource == PgBlob
+      assert stale.filter == %{id: blob.id, state: :purging}
+
+      assert reload(blob).state == :stored
       assert Store.exists?(blob.key)
     end
 
@@ -174,6 +202,38 @@ defmodule AshStorage.PurgeMarkedPgTest do
 
       AshOban.schedule(PgBlob, :purge_blob)
       refute_enqueued(worker: worker(PgBlob, :purge_blob))
+    end
+
+    # What AshOban puts in the context of the action its job runs
+    @job_context %{private: %{ash_oban?: true}}
+
+    test "run as its job, the action refuses a blob that is not marked, and keeps it" do
+      blob = seeded!(:stored)
+
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{} = stale]}} =
+               Ash.destroy(blob, action: :purge_blob, context: @job_context)
+
+      assert stale.filter == %{id: blob.id, state: :purging}
+      assert reload(blob).state == :stored
+      assert Store.exists?(blob.key)
+    end
+
+    test "run as its job, the action purges a marked blob" do
+      blob = mark!(seeded!(:stored))
+
+      assert :ok = Ash.destroy(blob, action: :purge_blob, context: @job_context)
+
+      assert {:error, _} = Ash.get(PgBlob, blob.id, action: :read_blobs)
+      refute Store.exists?(blob.key)
+    end
+
+    test "called any other way, the action purges a blob that is not marked" do
+      blob = seeded!(:stored)
+
+      assert :ok = Ash.destroy(blob, action: :purge_blob)
+
+      assert {:error, _} = Ash.get(PgBlob, blob.id, action: :read_blobs)
+      refute Store.exists?(blob.key)
     end
   end
 end

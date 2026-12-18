@@ -241,7 +241,8 @@ defmodule AshStorage.Pipeline.Analysis do
           run_declared(blob, name, Map.get(declared, name), scope)
         end
       else
-        {:error, :analyzer_not_configured}
+        {:error,
+         %AshStorage.Error.NotDeclared{resource: blob.__struct__, kind: :analyzer, name: name}}
       end
     end
   end
@@ -253,7 +254,7 @@ defmodule AshStorage.Pipeline.Analysis do
     |> Ash.Query.filter(^filter)
     |> Ash.read_one(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
     |> case do
-      {:ok, nil} -> {:error, :blob_not_found}
+      {:ok, nil} -> {:error, Ash.Error.Query.NotFound.exception(resource: resource)}
       other -> other
     end
   end

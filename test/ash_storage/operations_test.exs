@@ -104,9 +104,10 @@ defmodule AshStorage.OperationsTest do
     test "returns error for unknown attachment name" do
       post = create_post!()
 
-      assert_raise ArgumentError, fn ->
-        Operations.attach(post, :nonexistent, "data", filename: "f.txt")
-      end
+      assert {:error, %AshStorage.Error.NotDeclared{kind: :attachment, name: :nonexistent}} =
+               Operations.attach(post, :nonexistent, "data", filename: "f.txt")
+
+      assert AshStorage.Service.Test.list_keys() == []
     end
   end
 
@@ -131,7 +132,11 @@ defmodule AshStorage.OperationsTest do
       post = create_post!()
       Operations.attach(post, :documents, "doc", filename: "d.txt")
 
-      assert {:error, %Ash.Error.Unknown{}} = Operations.detach(post, :documents)
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.Required{} = required]}} =
+               Operations.detach(post, :documents)
+
+      assert required.field == :blob_id
+      assert required.type == :argument
     end
 
     test "stamps the blob's updated_at" do
@@ -144,6 +149,20 @@ defmodule AshStorage.OperationsTest do
 
       {:ok, detached} = Ash.get(blob.__struct__, blob.id, action: :read_blobs, authorize?: false)
       assert DateTime.diff(detached.updated_at, past) > 60
+    end
+
+    test "of a has_one with another blob's id detaches nothing" do
+      post = create_post!()
+      {:ok, %{blob: first}} = Operations.attach(post, :cover_image, "one", filename: "1.txt")
+      {:ok, %{blob: second}} = Operations.attach(post, :cover_image, "two", filename: "2.txt")
+
+      assert {:ok, []} = Operations.detach(post, :cover_image, blob_id: first.id)
+
+      assert {:ok, updated} =
+               Ash.update(post, %{blob_id: first.id}, action: :detach_cover_image)
+
+      assert updated.__metadata__.cover_image_detached == []
+      assert Ash.load!(post, cover_image: :blob).cover_image.blob.id == second.id
     end
   end
 
@@ -183,7 +202,43 @@ defmodule AshStorage.OperationsTest do
       post = create_post!()
       Operations.attach(post, :documents, "doc", filename: "d.txt")
 
-      assert {:error, %Ash.Error.Unknown{}} = Operations.purge(post, :documents)
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Changes.Required{} = required]}} =
+               Operations.purge(post, :documents)
+
+      assert required.field == :blob_id
+      assert required.type == :argument
+    end
+
+    test "of a has_one with another blob's id keeps the row and the file" do
+      post = create_post!()
+      {:ok, %{blob: first}} = Operations.attach(post, :cover_image, "one", filename: "1.txt")
+      {:ok, %{blob: second}} = Operations.attach(post, :cover_image, "two", filename: "2.txt")
+
+      assert {:ok, []} = Operations.purge(post, :cover_image, blob_id: first.id)
+
+      assert {:ok, updated} = Ash.update(post, %{blob_id: first.id}, action: :purge_cover_image)
+      assert updated.__metadata__.cover_image_purged == []
+
+      assert Ash.load!(post, cover_image: :blob).cover_image.blob.id == second.id
+      assert AshStorage.Service.Test.exists?(second.key)
+    end
+  end
+
+  describe "a has_one with the id of the blob it holds" do
+    test "is detached, and purged, also with the id as other text of the same UUID" do
+      post = create_post!()
+      {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "one", filename: "1.txt")
+
+      assert {:ok, [%{blob_id: id}]} =
+               Operations.detach(post, :cover_image, blob_id: String.upcase(blob.id))
+
+      assert id == blob.id
+      assert AshStorage.Service.Test.exists?(blob.key)
+
+      {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "two", filename: "2.txt")
+      assert {:ok, [_]} = Operations.purge(post, :cover_image, blob_id: blob.id)
+      refute AshStorage.Service.Test.exists?(blob.key)
+      assert Ash.load!(post, :cover_image).cover_image == nil
     end
   end
 end

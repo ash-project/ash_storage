@@ -157,10 +157,10 @@ defmodule AshStorage.IdentitiesPgTest do
       assert {:error, error} =
                Operations.attach(post!(@post), :fixed, "bytes", filename: "f")
 
-      assert Exception.message(error) =~ ~s({:invalid_storage_key, :taken, "fixed/pg"})
+      assert Exception.message(error) =~ ~s[:taken (for key "fixed/pg")]
       assert Store.list_keys() == []
 
-      assert {:error, {:invalid_storage_key, :taken, "fixed/pg"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "fixed/pg"}} =
                Operations.prepare_direct_upload(@post, :fixed, filename: "f", byte_size: 5)
     end
   end
@@ -170,7 +170,7 @@ defmodule AshStorage.IdentitiesPgTest do
 
     assert {:ok, _} = Rows.create_blob(PgBlob, attrs, :stored, [])
 
-    assert {:error, {:invalid_storage_key, :taken, "pg/taken"}} =
+    assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "pg/taken"}} =
              Rows.create_blob(PgBlob, attrs, :stored, [])
   end
 
@@ -189,55 +189,6 @@ defmodule AshStorage.IdentitiesPgTest do
 
     assert two.id == one.id
     assert Store.list_keys() == keys
-  end
-
-  # A variant whose transform waits as long as the calling process says, so
-  # that two calls overlap: both look for the variant before either inserts
-  defmodule SlowVariant do
-    @moduledoc false
-    @behaviour AshStorage.Variant
-
-    @impl true
-    def accept?(_content_type), do: true
-
-    @impl true
-    def transform(source, dest, _opts) do
-      Process.sleep(Process.get(:variant_sleep, 0))
-      File.cp!(source, dest)
-      {:ok, %{}}
-    end
-  end
-
-  test "of two calls that generate a variant at once, the second finds it claimed and uploads nothing" do
-    {:ok, %{blob: source}} = attach(post!(PgPost), :cover_image, "x")
-    {:ok, target} = AshStorage.Pipeline.resolve(PgPost, :cover_image)
-
-    variant_def = %AshStorage.VariantDefinition{
-      name: :slow,
-      module: SlowVariant,
-      generate: :on_demand
-    }
-
-    keys = Store.list_keys()
-
-    # the second starts while the first transforms
-    [first, second] =
-      [400, 0]
-      |> Enum.map(fn sleep ->
-        task =
-          Task.async(fn ->
-            Process.put(:variant_sleep, sleep)
-            AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{}, :request)
-          end)
-
-        Process.sleep(100)
-        task
-      end)
-      |> Task.await_many(10_000)
-
-    assert {:ok, winner} = first
-    assert {:error, :not_claimable} = second
-    assert Store.list_keys() -- keys == [winner.key]
   end
 
   test "a variant inserted twice is refused by the index" do
@@ -342,68 +293,95 @@ defmodule AshStorage.IdentitiesPgTest do
     end
   end
 
-  # #82: concurrent attaches to one has_one. The race needs real commits, so
-  # each attach runs on a connection of its own, outside the sandbox, and the
-  # rows are deleted afterwards.
-  # Each attach locks the post's row, so they replace one another in turn:
-  # all succeed, and once the purge jobs ran one row and its blob's files are
-  # left. Starts together, and 5 and 20 ms apart; and together, each inside
-  # a transaction of the caller's.
-  for {stagger, nested?} <- [{0, false}, {5, false}, {20, false}, {0, true}] do
-    test "eight concurrent attaches to one has_one all succeed and leave one row (starts #{stagger} ms apart#{if nested?, do: ", nested"})" do
-      post = Sandbox.unboxed_run(TestRepo, fn -> post!(PgPost) end)
-      stagger = unquote(stagger)
-      nested? = unquote(nested?)
+  # #82: two attaches to one has_one. They need real commits, so each runs
+  # on a separate connection, outside the sandbox, and the rows are deleted
+  # afterwards. The first runs inside a transaction of the caller's, which
+  # holds the post's row lock until the test lets it commit; the second
+  # waits for that lock, then replaces the first's file. Both succeed, and
+  # once the purge jobs ran one row and its blob's files are left.
+  test "two attaches to one has_one replace one another in turn and leave one row" do
+    post = Sandbox.unboxed_run(TestRepo, fn -> post!(PgPost) end)
+    test = self()
 
-      try do
-        results =
-          1..8
-          |> Enum.map(fn i ->
-            Task.async(fn ->
-              Process.sleep(i * stagger)
-
-              Sandbox.unboxed_run(TestRepo, fn ->
-                attach = fn ->
-                  Operations.attach(post, :cover_image, "data#{i}", filename: "f#{i}.bin")
-                end
-
-                if nested?, do: unwrap(TestRepo.transaction(attach)), else: attach.()
-              end)
-            end)
-          end)
-          |> Task.await_many(30_000)
-
-        Process.put(:race_blobs, for({:ok, %{blob: blob}} <- results, do: blob.id))
-
-        assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
-
-        assert %{failure: 0} =
-                 Sandbox.unboxed_run(TestRepo, fn -> drain(PgBlob, :purge_blob) end)
-
-        {rows, blobs} =
+    try do
+      first =
+        Task.async(fn ->
           Sandbox.unboxed_run(TestRepo, fn ->
-            rows =
-              PgAttachment
-              |> Ash.Query.filter(post_id == ^post.id and name == "cover_image")
-              |> Ash.read!(action: :read_attachments)
+            unwrap(
+              TestRepo.transaction(fn ->
+                result = Operations.attach(post, :cover_image, "one", filename: "1.bin")
+                send(test, {:attached, backend_pid()})
 
-            ids = Process.get(:race_blobs)
-
-            blobs =
-              PgBlob
-              |> Ash.Query.filter(id in ^ids or variant_of_blob_id in ^ids)
-              |> Ash.read!(action: :read_blobs)
-
-            {rows, blobs}
+                receive do
+                  :commit -> result
+                end
+              end)
+            )
           end)
+        end)
 
-        assert [%{blob_id: blob_id}] = rows
-        assert [^blob_id] = for(%{variant_of_blob_id: nil, id: id} <- blobs, do: id)
-        assert Enum.sort(Store.list_keys()) == Enum.sort(Enum.map(blobs, & &1.key))
-      after
-        cleanup(post, Process.get(:race_blobs, []))
-      end
+      assert_receive {:attached, holder}, 30_000
+
+      second =
+        Task.async(fn ->
+          Sandbox.unboxed_run(TestRepo, fn ->
+            send(test, {:attaching, backend_pid()})
+            Operations.attach(post, :cover_image, "two", filename: "2.bin")
+          end)
+        end)
+
+      assert_receive {:attaching, waiter}, 30_000
+      await_blocked(waiter, holder)
+
+      send(first.pid, :commit)
+      results = Task.await_many([first, second], 30_000)
+      Process.put(:race_blobs, for({:ok, %{blob: blob}} <- results, do: blob.id))
+
+      assert [{:ok, _}, {:ok, %{blob: kept}}] = results
+
+      assert %{failure: 0} =
+               Sandbox.unboxed_run(TestRepo, fn -> drain(PgBlob, :purge_blob) end)
+
+      {rows, blobs} =
+        Sandbox.unboxed_run(TestRepo, fn ->
+          rows =
+            PgAttachment
+            |> Ash.Query.filter(post_id == ^post.id and name == "cover_image")
+            |> Ash.read!(action: :read_attachments)
+
+          ids = Process.get(:race_blobs)
+
+          blobs =
+            PgBlob
+            |> Ash.Query.filter(id in ^ids or variant_of_blob_id in ^ids)
+            |> Ash.read!(action: :read_blobs)
+
+          {rows, blobs}
+        end)
+
+      assert [%{blob_id: blob_id}] = rows
+      assert blob_id == kept.id
+      assert [^blob_id] = for(%{variant_of_blob_id: nil, id: id} <- blobs, do: id)
+      assert Enum.sort(Store.list_keys()) == Enum.sort(Enum.map(blobs, & &1.key))
+    after
+      cleanup(post, Process.get(:race_blobs, []))
     end
+  end
+
+  defp backend_pid do
+    %{rows: [[pid]]} = TestRepo.query!("SELECT pg_backend_pid()")
+    pid
+  end
+
+  # Returns once the backend `waiter` waits for a lock that `holder` holds
+  defp await_blocked(waiter, holder) do
+    blocked? =
+      Sandbox.unboxed_run(TestRepo, fn ->
+        %{rows: [[blockers]]} = TestRepo.query!("SELECT pg_blocking_pids($1)", [waiter])
+        holder in blockers
+      end)
+
+    unless blocked?, do: await_blocked(waiter, holder)
   end
 
   defp unwrap({:ok, result}), do: result

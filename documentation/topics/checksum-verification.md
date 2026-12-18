@@ -21,8 +21,8 @@ bytes it was given. A direct upload's is the MD5 the client declared, or
 what the service reported when the upload was confirmed. A value without a
 tag, written before the tag existed, is read as an MD5, and rows written
 before keep their value. A value with any other tag cannot be read: a
-download of that blob fails with `{:error, {:invalid_checksum,
-:unknown_algorithm, value}}` rather than skip the check.
+download of that blob fails with `AshStorage.Error.Invalid`, the reason
+`:unknown_checksum_algorithm`, rather than skip the check.
 
 ### Services that do not grant `:logical_checksum`
 
@@ -58,7 +58,7 @@ as a blob property, so that `head/2` reports it later.
 `AshStorage.Operations.prepare_direct_upload/3` creates a blob row with the
 caller's `:checksum` (or none), stored tagged: a bare base64 MD5 is taken
 as `"md5:<base64>"`. A declared checksum that the service's target will not
-be verified against is refused there with `{:error, :checksum_unverifiable}`,
+be verified against is refused there with an `Ash.Error.Changes.InvalidArgument` on `:checksum`,
 before the client uploads; which ones each bundled service takes is listed
 in [Direct uploads](direct-uploads.md). The client uploads to the signed
 URL, then passes the signed blob id to a create or update action, which
@@ -96,7 +96,7 @@ against `blob.checksum`, in the algorithm it names, and returns
 callers (analyzers, variant generation) use it. A service's `stream/3`
 does not verify.
 
-`AshStorage.Plug.Proxy` deliberately does NOT verify. The plug sends
+`AshStorage.Plug.Blobs` deliberately does NOT verify. The plug sends
 bytes to the client as it reads them; a checksum mismatch found at the
 end could only close the connection after the whole body was sent, worse
 than serving the bytes uncheckable.

@@ -25,11 +25,15 @@ defmodule AshStorage.Pipeline do
 
   alias AshStorage.Service.Context
 
-  @doc "Resolves an attachment of `resource` by name."
-  @spec resolve(Ash.Resource.t(), atom()) ::
-          {:ok, Target.t()} | {:error, {:unknown_attachment, atom()}}
+  @doc """
+  Resolves an attachment of `resource` by name, an atom or a string. A
+  name the resource does not declare is `AshStorage.Error.NotDeclared`;
+  no atom is made from a string.
+  """
+  @spec resolve(Ash.Resource.t(), atom() | String.t()) ::
+          {:ok, Target.t()} | {:error, AshStorage.Error.NotDeclared.t()}
   def resolve(resource, attachment_name) do
-    case Info.attachment(resource, attachment_name) do
+    case attachment(resource, attachment_name) do
       {:ok, attachment} ->
         service =
           case Info.service_for_attachment(resource, attachment) do
@@ -50,9 +54,23 @@ defmodule AshStorage.Pipeline do
          }}
 
       :error ->
-        {:error, {:unknown_attachment, attachment_name}}
+        {:error,
+         %AshStorage.Error.NotDeclared{
+           resource: resource,
+           kind: :attachment,
+           name: attachment_name
+         }}
     end
   end
+
+  defp attachment(resource, name) when is_binary(name) do
+    case Enum.find(Info.attachments(resource), &(Atom.to_string(&1.name) == name)) do
+      nil -> :error
+      attachment -> {:ok, attachment}
+    end
+  end
+
+  defp attachment(resource, name), do: Info.attachment(resource, name)
 
   @doc """
   Creates the blob row of `source` under the target's attachment, `:pending`,
@@ -131,7 +149,7 @@ defmodule AshStorage.Pipeline do
     |> Ash.read(Scope.to_opts(scope, action: :read_blobs, authorize?: false))
     |> case do
       {:ok, []} -> :ok
-      {:ok, [_ | _]} -> {:error, {:invalid_storage_key, :taken, key}}
+      {:ok, [_ | _]} -> {:error, %AshStorage.Error.Invalid{key: key, reason: :taken}}
       {:error, _} = error -> error
     end
   end
@@ -512,8 +530,8 @@ defmodule AshStorage.Pipeline do
         {:error, reason} when reason in [:not_accepted, :not_claimable, :claim_lost] ->
           {:cont, {:ok, generated}}
 
-        {:error, _} = error ->
-          {:halt, error}
+        {:error, reason} ->
+          {:halt, {:error, AshStorage.Error.VariantUnavailable.from(reason, blob, variant.name)}}
       end
     end)
   end
@@ -537,11 +555,13 @@ defmodule AshStorage.Pipeline do
         [] ->
           :ok
 
+        # the row was removed meanwhile: attaching the blob again makes it
         [name | _] ->
           {:error,
-           "AshStorage removed the variant #{inspect(name)} of the blob " <>
-             "#{inspect(BlobKey.value(blob))} while the blob was being attached through " <>
-             "#{inspect(target.attachment.name)}; attaching the blob again makes it"}
+           Ash.Error.Changes.StaleRecord.exception(
+             resource: target.blob_resource,
+             filter: %{variant_of_blob_id: BlobKey.value(blob), variant_name: to_string(name)}
+           )}
       end
     end
   end
@@ -594,23 +614,31 @@ defmodule AshStorage.Pipeline do
   end
 
   @doc """
-  The attachments a detach or purge acts on: all of a `has_one`, and of a
-  `has_many` the one holding `blob_id`, or all of them with `all?`.
+  The attachments a detach or purge acts on: those holding `blob_id`, or
+  all of them with `all?`. A `has_one` without `blob_id` gives its
+  attachment; a `has_one` that holds another blob gives none, so that a
+  call for a file that was replaced meanwhile leaves the new one alone.
+  `blob_id` is the action's argument, cast to the type of the blob
+  resource's key.
   """
   @spec select([struct()], Target.t(), term(), boolean()) ::
-          {:ok, [struct()]} | {:error, :blob_id_required_for_has_many}
-  def select(attachments, %Target{attachment: %{type: :one}}, _blob_id, _all?),
+          {:ok, [struct()]} | {:error, Exception.t()}
+  def select(attachments, %Target{}, _blob_id, true), do: {:ok, attachments}
+
+  def select(attachments, %Target{attachment: %{type: :one}}, nil, _all?),
     do: {:ok, attachments}
 
-  def select(attachments, %Target{attachment: %{type: :many}}, _blob_id, true),
-    do: {:ok, attachments}
+  def select(attachments, %Target{}, blob_id, _all?) when not is_nil(blob_id),
+    do: {:ok, Enum.filter(attachments, &(&1.blob_id == blob_id))}
 
-  def select(attachments, %Target{attachment: %{type: :many}}, blob_id, _all?)
-      when not is_nil(blob_id),
-      do: {:ok, Enum.filter(attachments, &(&1.blob_id == blob_id))}
-
-  def select(_attachments, %Target{attachment: %{type: :many}}, nil, _all?),
-    do: {:error, :blob_id_required_for_has_many}
+  def select(_attachments, %Target{attachment: %{type: :many}} = target, nil, _all?) do
+    {:error,
+     Ash.Error.Changes.Required.exception(
+       field: :blob_id,
+       type: :argument,
+       resource: target.resource
+     )}
+  end
 
   @doc """
   Removes attachment rows, and with them each blob no other row references.

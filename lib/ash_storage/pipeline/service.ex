@@ -11,11 +11,18 @@ defmodule AshStorage.Pipeline.Service do
 
   @doc """
   The service the target's attachment names, resolved on its blob resource,
-  and a context for it. `{:error, :no_service_configured}` when the host
-  names none.
+  and a context for it. `AshStorage.Error.UnknownService` with the reason
+  `:not_configured` when the host names none.
   """
   @spec for_target(Target.t(), Scope.t()) :: {:ok, {module(), Context.t()}} | {:error, term()}
-  def for_target(%Target{service: nil}, _scope), do: {:error, :no_service_configured}
+  def for_target(%Target{service: nil} = target, _scope) do
+    {:error,
+     %AshStorage.Error.UnknownService{
+       blob_resource: target.blob_resource,
+       name: nil,
+       reason: :not_configured
+     }}
+  end
 
   def for_target(%Target{blob_resource: blob_resource, service: name} = target, %Scope{} = scope) do
     with {:ok, {module, opts}} <- definition(blob_resource, name, fn -> scope.tenant end) do
@@ -126,13 +133,28 @@ defmodule AshStorage.Pipeline.Service do
 
   @doc """
   The URL of `key` from `module.url/3`, for a service that grants `:url`;
-  for any other `AshStorage.Error.Unsupported`.
+  for any other `AshStorage.Error.Unsupported`. A result other than
+  `{:ok, binary}` or `{:error, error}` is `{:error, %ArgumentError{}}`
+  naming the module, and not the result, which can hold a signed URL.
   """
   @spec url(module(), String.t(), Context.t(), AshStorage.Service.UrlOptions.t()) ::
           {:ok, String.t()} | {:error, term()}
   def url(module, key, %Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
     with :ok <- check_grant(module, ctx, :url, :url) do
-      module.url(key, ctx, options)
+      case module.url(key, ctx, options) do
+        {:ok, url} = ok when is_binary(url) ->
+          ok
+
+        {:error, _} = error ->
+          error
+
+        _other ->
+          {:error,
+           ArgumentError.exception(
+             "#{inspect(module)}.url/3 must return {:ok, url} with a binary URL, " <>
+               "or {:error, error}"
+           )}
+      end
     end
   end
 

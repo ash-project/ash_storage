@@ -4,14 +4,14 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
 
 ## Serving plugs now download by default
 
-What changed in `AshStorage.Plug.DiskServe` and `AshStorage.Plug.Proxy`:
+What changed in `AshStorage.Plug.DiskServe`:
 
 - Every response carries `X-Content-Type-Options: nosniff`.
 - `Content-Disposition` is always set. It is `attachment` unless the content type is in the mount's new `:inline` option, which defaults to `:none`.
 - `?disposition=inline` has no effect; `?disposition=attachment` still forces a download.
 - The `?filename=` value is encoded per RFC 6266, with quotes, backslashes, control characters and path separators removed.
 - Only `GET` and `HEAD` are answered; anything else gets `405`. Answer CORS preflight requests before the mount.
-- `:content_type_fallback` is now used, and `Plug.DiskServe` accepts it too.
+- It accepts `:content_type_fallback`.
 
 Who this affects: links that open a file in the browser, and `<iframe>`, 
 `<embed>` or `<object>` previews, now download the file. `Content-Disposition` 
@@ -25,26 +25,7 @@ forward "/files", AshStorage.Plug.DiskServe,
   inline: :images
 ```
 
-Use `:documents` to add PDFs, or a list of content types. A `Plug.Proxy` mount 
-can only tell the type of keys with an extension. See [Serving files](serving.md).
-
-## Plug.Redirect now asks for downloads
-
-What changed in `AshStorage.Plug.Redirect`:
-
-- It takes the same `:inline` and `:content_type_fallback` options as the other serving plugs.
-- It asks the service for a download unless the key's content type is in `:inline`; for an allowed type it asks for inline rendering with that content type. It passes the decision to `url/3` as `AshStorage.Service.UrlOptions`.
-- Only `attachment` is forwarded from `?disposition=`; `?filename=` is cleaned before forwarding.
-- Only `GET` and `HEAD` are answered; anything else gets `405`. The redirect carries `nosniff`.
-
-The storage origin honours the disposition only where the service puts it into
-the URL, which a service says by granting `:url_disposition`: presigned S3 and
-Azure URLs, and signed Disk URLs. Over a service that does not, a forced
-download is answered with `403`; see "`Plug.Redirect` refuses what the service
-cannot express". Set `inline:` on the mount for the types you want rendered.
-This only works for keys with a recognisable extension, or through
-`:content_type_fallback` on a mount that holds one kind of file; generated keys
-have no extension.
+Use `:documents` to add PDFs, or a list of content types. See [Serving files](serving.md).
 
 ## Polymorphic attachments are matched on `record_type`
 
@@ -180,7 +161,8 @@ Who this affects:
 
 - An attachment whose `path` function returns such a key. Attaching, file
   arguments and `AshStorage.Operations.prepare_direct_upload/3` now fail with
-  `{:invalid_storage_key, reason, key}` instead of storing the file. Typical
+  `AshStorage.Error.Invalid`, with the key and the reason, instead of
+  storing the file. Typical
   causes are a file name or another value from a user in the key (a
   space, a non-ASCII letter, a backslash), a leading `/`, or an empty
   interpolated value that leaves `//` or a trailing `/` in the key.
@@ -211,7 +193,8 @@ Before, it was joined to the key as it was, so the tenant `"acme/eu"` produced
 two segments and `".."` pointed outside the store. Now a tenant that contains
 `/` or any character other than ASCII letters, digits, `.`, `_` and `-`, or that
 is `.` or `..` or ends with `.`, fails the operation with
-`{:invalid_storage_key, {:tenant, reason}, tenant}`. It is not encoded. UUIDs,
+`AshStorage.Error.Invalid` with the reason `{:tenant, reason}`. It is not
+encoded. UUIDs,
 integers and names such as `org_42` are fine; `org:123`, an email address or a
 name with a space are not.
 
@@ -246,7 +229,7 @@ for example a web server that serves the storage root itself, or a backup job
 that runs under its own account.
 
 What to do: nothing, when only the application reads the files (through
-`AshStorage.Plug.DiskServe` or `AshStorage.Plug.Proxy`). Otherwise set
+`AshStorage.Plug.DiskServe` or `AshStorage.Plug.Blobs`). Otherwise set
 `owner_only: false` on the service and control the modes with the umask as
 before:
 
@@ -300,30 +283,39 @@ What changed: a signed URL carries one `token` parameter,
 `?token=v1.<payload>.<signature>`, in place of `?token=…&expires=…`. The token
 holds the storage key, the issue time, the expiry and, when they are set, the
 disposition, the filename and the content type, and it is bound to the
-`download` purpose. `AshStorage.Plug.Proxy`, `AshStorage.Plug.Redirect` and
-`AshStorage.Plug.DiskServe` accept only this format. On a signed mount they
-take the disposition, the filename and the content type from the token and
-ignore the `disposition` and `filename` query parameters.
-`AshStorage.Token.sign(secret, key, expires_at)` is removed; `sign/3` now takes
-a map of claims, and `verify/3` checks a token.
+`download` purpose. `AshStorage.Plug.DiskServe` accepts only this format.
+On a signed mount it takes the disposition, the filename and the content
+type from the token and ignores the `disposition` and `filename` query
+parameters. The module AshStorage.Token is internal (#105): code outside the
+library no longer signs or verifies tokens.
 
 Who this affects: every application with a `:secret` on a serving plug or on
 the Disk service. Signed URLs issued before the upgrade get `403`; by default
 they last an hour. During a rolling deploy, instances on the old and the new
-version reject each other's URLs. Code that called `Token.sign/3` with a
-secret, a key and an expiry, or that added `disposition` or `filename` to a
-signed URL by hand, also has to change.
+version reject each other's URLs. Code that called `Token.sign/3`, or that
+added `disposition` or `filename` to a signed URL by hand, also has to change.
 
 What to do: deploy all instances together, or accept that signed URLs fail
-for up to their lifetime. Build URLs with `AshStorage.Token.signed_url/4` and
-pass the response parameters to it instead of appending them:
+for up to their lifetime. Build the URL of a blob with
+`AshStorage.Operations.blob_url/2`, which signs the blob's filename and
+content type, and pass a download to it instead of appending it:
 
 ```elixir
-AshStorage.Token.signed_url("/files/#{key}", secret, key,
-  disposition: "attachment",
-  filename: "report.pdf",
-  content_type: "application/pdf"
-)
+{:ok, url} = AshStorage.Operations.blob_url(blob, disposition: :attachment)
+```
+
+For a file under the mount's root that has no blob row, call the Disk
+service's `url/3` with the mount's `:secret`; it gives a URL that
+`AshStorage.Plug.DiskServe` serves:
+
+```elixir
+ctx = AshStorage.Service.Context.new(root: root, base_url: "/files", secret: secret)
+
+{:ok, url} =
+  AshStorage.Service.Disk.url("exports/report.csv", ctx, %AshStorage.Service.UrlOptions{
+    disposition: :attachment,
+    filename: "report.csv"
+  })
 ```
 
 ## Signed Disk URLs carry the blob's content type
@@ -355,7 +347,8 @@ removes the old file the same way `purge_<name>` does.
   foreign keys the variant rows and files were left behind.
 - `purge_<name>`, a replacement, the `dependent` option and the `:purge_blob`
   action remove a blob only when no other attachment row references it. The
-  `:purge_blob` action refuses a blob in use with an error; before, it removed
+  `:purge_blob` action refuses a blob in use with
+  `AshStorage.Error.PurgeRefused`; before, it removed
   the blob it was given, which only data layers without foreign keys allowed.
   The check counts every row in the caller's tenant, also rows the caller's
   read policies would hide. A blob found `:purging` while an attachment row
@@ -1700,7 +1693,7 @@ indexes on Postgres:
 - A key names one file on a service, within a tenant. Before it uploads under
   a key from an attachment's `path`, AshStorage looks for a blob with that
   service and key in the tenant and refuses the attach with
-  `{:invalid_storage_key, :taken, key}`, before anything is uploaded. So a
+  `AshStorage.Error.Invalid`, reason `:taken`, before anything is uploaded. So a
   fixed key such as `"avatars/#{user_id}"` works for the first file only.
   `prepare_direct_upload/3` returns the same error. Generated keys are not
   looked up.
@@ -1857,10 +1850,10 @@ can be added without guessing what an existing value is.
 - `prepare_direct_upload/3`'s `:checksum` takes a bare base64 MD5, as before,
   or `"md5:<base64>"`. A declared `"sha256:<base64>"` cannot be confirmed
   against the service, which reports an MD5, so `prepare_direct_upload/3`
-  refuses it with `{:error, :checksum_unverifiable}` before the client
-  uploads.
+  refuses it with an `Ash.Error.Changes.InvalidArgument` on `:checksum`
+  before the client uploads.
 - A value with an unknown tag fails a download with
-  `{:error, {:invalid_checksum, :unknown_algorithm, value}}`.
+  `AshStorage.Error.Invalid`, the reason `:unknown_checksum_algorithm`.
 
 Who this affects: code that reads `blob.checksum` as a bare base64 MD5, for
 example to compare it with a client's value.
@@ -1925,7 +1918,7 @@ transaction stays open while the service works. Before, all of it ran in a
   `AshStorage.Operations.purge_marked/2` or the job purges it. A blob from a
   direct upload stays `:stored` and unattached, and can be attached again.
 - A key that another file takes between the lookup and the insert is
-  refused with `{:invalid_storage_key, :taken, key}`, and nothing is
+  refused with `AshStorage.Error.Invalid`, reason `:taken`, and nothing is
   uploaded; before, the attach failed with the identity's error after it had
   overwritten the other file
   ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
@@ -2099,10 +2092,10 @@ Who this affects: code that read `:blob` from the result, matched it as a
 plain map with keys it no longer has, or read `:fields` as a list.
 
 What to do: hand the struct, or the fields you need, to the client; it
-encodes to JSON as it is. Where server code needs the blob row, verify the
-signed blob id with `AshStorage.Token.verify/3`, the blob resource's
-`signing_secret` and `purpose: :attach_blob`, and read the blob whose key is
-in the `b` claim. Read `:fields` as a map. A service of your own sets
+encodes to JSON as it is. Where server code needs the blob row, take it
+from the attach: once the action with `attach_blob/2` has attached the
+upload, load the attachment with its blob. `AshStorage.Operations.blob_url/2`
+gives its URL. Read `:fields` as a map. A service of your own sets
 `:expires_at` in the target it returns, for the struct to carry (see "A
 direct upload takes a request and returns a target").
 
@@ -2154,8 +2147,8 @@ Hosts that gave the same tuple can share one name. Give two places in one
 bucket two names only if they never hold the same key: the uniqueness of
 `[:service_name, :key]` holds per name, not per bucket. A Mirror names its
 children, see "Mirror names its children" below. A host with
-no service anywhere still fails at its first upload with
-`{:error, :no_service_configured}`.
+no service anywhere still fails at its first upload, with
+`AshStorage.Error.UnknownService` and the reason `:not_configured`.
 
 ## The `service` override in a host's configuration is removed
 
@@ -2490,81 +2483,6 @@ def capabilities(_context), do: []
 def capabilities(_context), do: [:logical_checksum]
 ```
 
-## `Plug.Redirect` refuses what the service cannot express
-
-What changed: `AshStorage.Plug.Redirect` passes its decision to the
-service's `url/3` as `AshStorage.Service.UrlOptions`, where it wrote it into
-the service options. When it has to force a download and the service does
-not grant `:url_disposition`, it answers `403` and logs a warning, since the
-file could otherwise render at the storage origin; S3 and Azure URLs without
-`presigned: true` and Disk URLs without a `:secret` are refused this way.
-A type allowed by `:inline` is still redirected over any service. An
-error from the service gives `502` with the error logged (#91);
-`AshStorage.Error.NotFound` gives `404`; a service that does not grant
-`:url` raises (see "The key-only plugs and `:serve_by_key`"). The plug
-does not ask whether the key exists before it redirects: the storage
-origin answers `404` for a missing key, and a check would cost a request
-to the service per redirect.
-
-Who this affects: applications that mount `Plug.Redirect` over plain S3,
-Azure without presigning, or Disk without a `:secret`, for types not in
-`:inline`.
-
-What to do: set `presigned: true` on S3 or Azure, or a `:secret` on Disk;
-or serve those files through `AshStorage.Plug.Proxy`. See
-[Serving files](serving.md#redirects).
-
-```elixir
-# before: the file was served with whatever headers S3 stored on it
-config :my_app, MyApp.Storage.Blob,
-  services: [s3: {AshStorage.Service.S3, bucket: "uploads"}]
-
-# after: S3 signs the download into the URL
-config :my_app, MyApp.Storage.Blob,
-  services: [s3: {AshStorage.Service.S3, bucket: "uploads", presigned: true}]
-```
-
-## The key-only plugs and `:serve_by_key`
-
-What changed: `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` serve
-only from a service that grants the new `:serve_by_key` capability: a file
-can be read from its key alone, with no blob row and no state. The bundled
-services grant it, and a Mirror when every child does. `Plug.Redirect`
-also needs `:url`. A mount on a service without them raises
-`ArgumentError` on each request, where `Plug.Redirect` answered `502`. A
-definition with `:tenant_opts` is refused too, since a request has a key
-and no tenant.
-
-The plugs can now be mounted on a service the blob resource declares, by
-name, with `blob_resource:`. The name is resolved on each request, so a
-definition in runtime configuration is seen.
-
-Who this affects: custom services mounted under either plug, and
-applications that want the plugs to follow the blob resource's
-configuration.
-
-What to do: grant `:serve_by_key` in a custom service that reads a file
-from its key alone, and mount by name where the service is declared:
-
-```elixir
-# before
-forward "/storage", AshStorage.Plug.Proxy,
-  service: {AshStorage.Service.S3, bucket: "uploads"}
-
-# after: the same tuple still works, or the declared service
-forward "/storage", AshStorage.Plug.Proxy,
-  blob_resource: MyApp.Storage.Blob,
-  service: :primary
-```
-
-```elixir
-# in a custom service
-@impl true
-def capabilities(_ctx), do: [:logical_checksum, :serve_by_key, :url]
-```
-
-See [Serving files](serving.md#the-plugs).
-
 ## S3 requests carry the key percent-encoded
 
 What changed: `AshStorage.Service.S3` percent-encodes the key in every
@@ -2652,8 +2570,8 @@ What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
 - No blob row is written until the service has returned a target. Before,
   the row was written first and removed again when the service refused.
 - A declared checksum is accepted when the service's target says it will
-  be verified in that algorithm, and refused with
-  `{:error, :checksum_unverifiable}` otherwise. The bundled services
+  be verified in that algorithm, and refused with an
+  `Ash.Error.Changes.InvalidArgument` on `:checksum` otherwise. The bundled services
   accept an MD5, which is compared at the attach with the MD5 the service
   reports; on Azure that is the blob's `Content-MD5` property of a block
   blob. On Azure a declared MD5 guards the transfer; the attach refuses a
@@ -2667,8 +2585,8 @@ What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
   client to what was declared"), which was refused before; the others
   refuse it.
 - `:upload_expires_in` is new: the seconds the target accepts the upload,
-  900 by default, at most the signed blob id's lifetime. A longer one is
-  `{:error, {:upload_expires_in_exceeds_expires_in, seconds}}`.
+  900 by default, at most the signed blob id's lifetime. A longer one is an
+  `Ash.Error.Changes.InvalidArgument` on `:upload_expires_in`.
 
 Who this affects: every caller of `prepare_direct_upload/3`, and the
 client that asks it for a target.
@@ -2897,7 +2815,7 @@ prepared"`, with `vars` `reason`, `expected` and `actual`. A size over the
 limit is the error of the rule (see "Attached files have a size limit").
 A checksum that does not match is `AshStorage.Error.ChecksumMismatch`, as
 before; where the service reported no checksum in the declared algorithm
-the attach failed with `Ash.Error.Unknown` around `:checksum_unverifiable`,
+the attach failed with `Ash.Error.Unknown` around an atom,
 and now fails with `ChecksumMismatch`, `actual: nil`.
 
 In each case the upload is deleted from the service before the error is
@@ -2982,68 +2900,6 @@ than 50 reads of an endpoint are open at once.
 # mix.exs
 {:req, "~> 0.7"}
 ```
-
-## `AshStorage.Plug.Proxy` sends a file as it is read
-
-What changed (#90): `AshStorage.Plug.Proxy` sends a file as the service
-reads it, in chunks, where it read the whole file into memory and then
-sent it. Three things change for a client:
-
-- The response carries no `Content-Length`; over HTTP/1.1 it is chunked.
-- A `HEAD` opens the file to learn that it is there and closes it unread,
-  where it read the whole file. Its response carries no `Content-Length`
-  either.
-- A failure of the service after the first chunk was sent can no longer
-  be a `502`, since the status has been sent. The plug raises the error,
-  and the response is not completed. A client that speaks HTTP/1.1 or
-  later sees a transfer that failed, not a file that looks complete:
-  over HTTP/1.1 at once, and over HTTP/2, under Bandit 1.15.0, only when
-  the connection closes, which was a minute later in the run. An
-  HTTP/1.0 request is answered without chunking, its body ended by the
-  close of the connection, so there a failure in the middle ends the
-  file early and cleanly; a proxy in front of the application that
-  speaks HTTP/1.0 to it passes such a file on as if it were complete. A
-  failure before the first chunk is a `502` as before, and a missing
-  file a `404`.
-
-When the client leaves, the plug stops reading. Under Bandit 1.15.0, a
-service that failed after two chunks of three gave curl 8.7.1
-`transfer closed with outstanding read data remaining` at once over
-HTTP/1.1, and a short file with exit status 0 over HTTP/1.0; Req, over
-HTTP/1.1, gave `%Req.TransportError{reason: :closed}`. Over HTTP/2 the
-stream was neither ended nor reset, and curl reported
-`Transferred a partial file` only when the connection closed, 60 seconds
-after the failure in the run. This was not run behind Cowboy.
-
-On S3 and Azure a download holds one connection of the service's read
-pool (see "S3 and Azure need Req 0.7") until the client has the file,
-and for as long as the server waits on a client that stopped reading;
-[Serving files](serving.md#how-plug-proxy-sends-a-file) says how long
-that was under Bandit 1.15. With `:read_pool_size` downloads open, the
-next read of that service waits `:read_pool_timeout` and the request
-gets `502`; whole reads such as analyses and variants fail the same way.
-Uploads, `head/2` and deletes are not held up. On an unsigned mount
-anyone can hold the read pool.
-
-Who this affects: clients and caches in front of the plug that need
-`Content-Length`, such as a download that shows its progress; proxies in
-front of the application that speak HTTP/1.0 to it; code that expected a
-`502` for every failure of the service; error reporting, which now sees
-the raised error; clients over HTTP/2 under Bandit 1.15.0, which wait
-for the connection to close before they see the failure; applications
-with many or slow downloads through the plug, and unsigned mounts.
-
-What to do: nothing, in most applications. Where a client needs the
-length, serve the file from the service's URL with
-`AshStorage.Plug.Redirect`. Have a proxy in front speak HTTP/1.1 to the
-application, not HTTP/1.0: a proxy that speaks HTTP/1.0 to the
-application passes a file that failed half-way on as complete, and a
-client of the application over HTTP/1.1, as such a proxy is, saw the
-failure at once, where one over HTTP/2 waited a minute. What such a
-proxy then tells the client in front of it was not run. Raise
-`:read_pool_size` for many downloads at once, and sign a mount that
-strangers can reach. Expect an error in the logs for a transfer that
-failed half-way.
 
 ## A variant's URL no longer generates it
 
@@ -3184,10 +3040,6 @@ asked. Each exception has `:service`, `:operation` and `:key`, and some a
 error. None holds a response body or an option value. Each is reported
 inside the Ash error of its class when it leaves an action, so
 `Exception.message/1` of the action's error names it.
-
-`AshStorage.Plug.Proxy` answers `404` for `NotFound` and `502` for any other
-error. A Disk key that names a directory or a path below a file now gets
-`404` there, as it does from `AshStorage.Plug.DiskServe`, where it got `502`.
 
 Who this affects: code that matches the error of
 `AshStorage.Operations.download/2`, `stream_download/2` or a service
@@ -3558,9 +3410,8 @@ when every child does.
 
 The library reads a whole file through the stream: `AshStorage.Operations.download/2`
 collects it and verifies the bytes, and returns an error raised in the
-middle of the read as `{:error, error}`. `AshStorage.Plug.Proxy` sends the
-stream as it reads it; see "`AshStorage.Plug.Proxy` sends a file as it is
-read". A service error from a read names the operation `:stream`,
+middle of the read as `{:error, error}`. `AshStorage.Plug.Blobs` sends the
+stream as it reads it. A service error from a read names the operation `:stream`,
 where it named `:download` or `:stream_download`.
 
 The `:decode_body` option of S3 and Azure is removed: a read always gets
@@ -3771,8 +3622,8 @@ bytes, `nil` for `:infinity`. Only `:checksum` is `nil`, when none was
 declared. The declared size and type are within the attachment's rules
 when the service is asked.
 
-A declared checksum is now refused by `prepare_direct_upload/3` with
-`{:error, :checksum_unverifiable}` unless the target's
+A declared checksum is now refused by `prepare_direct_upload/3` with an
+`Ash.Error.Changes.InvalidArgument` on `:checksum` unless the target's
 `:checksum_algorithm` names its algorithm. Before, a SHA-256 was refused
 by the library and an MD5 was accepted whatever the target said.
 
@@ -3837,3 +3688,251 @@ The changes above, callback by callback. The
 | `upload_many/2`, `delete_many/2` | removed |
 | `service_opts_fields/0` and options stored on the blob | removed; what a service keeps per blob goes into its state |
 | errors as atoms or provider terms | `AshStorage.Error` exceptions |
+
+## A `blob_id` is checked for a `has_one` too
+
+What changed: given a `blob_id` for a `has_one_attached`,
+`AshStorage.Operations.detach/3` and `AshStorage.Operations.purge/3`, and
+the `detach_<name>` and `purge_<name>` actions, act only when the
+attachment holds that blob. Otherwise they change nothing and return
+`{:ok, []}`, as for a `has_many_attached` (#105). Before, a `has_one`
+ignored the id and detached or purged the blob it held: a request to
+remove a file that had been replaced meanwhile removed the new one.
+Without `blob_id` nothing changes.
+
+Who this affects: code that passes a `blob_id` for a `has_one_attached`.
+
+What to do: nothing, when the id is that of the blob the record holds. To
+remove whatever the attachment holds, leave `blob_id` out.
+
+## `Plug.DiskServe` refuses options it does not know
+
+What changed: `AshStorage.Plug.DiskServe` raises `ArgumentError` when it
+is mounted with an option it does not know, naming it, with an option
+given more than once, or without a `:root` that is a non-empty string
+(#105). Before, it ignored a misspelt option without a word, and used the
+first of two values given for one option.
+
+Who this affects: mounts with an option that `DiskServe` does not take,
+or with one given twice, as `[inline: :none] ++ opts` can make.
+A mount that now raises for `secrets:`, or another spelling of `secret:`,
+was serving without a signature until now: anyone who knew or guessed a
+key could read the file under it, whatever its URL said. Check your logs
+for requests to the mount without a `token` parameter.
+
+What to do: fix the option. The options are `:root`, `:secret`,
+`:max_lifetime_seconds`, `:inline` and `:content_type_fallback`.
+
+```elixir
+# before: unsigned, since :secrets is not an option
+forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secrets: secret
+
+# after
+forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", secret: secret
+```
+
+## `Plug.Proxy` and `Plug.Redirect` are removed
+
+What changed: `AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` are
+removed (#105), and so is the `:serve_by_key` capability, which said that
+a service could serve a file from its key alone for them.
+`AshStorage.Plug.Blobs` serves in their place: it finds the blob by its
+row, from a signed URL that names the blob, and sends the file with the
+headers of the row, `Content-Length` and `ETag` included, and answers
+ranges; with `:redirect` it redirects to the service's URL instead (#116).
+
+Who this affects: applications that mount either plug, and custom
+services that grant `:serve_by_key`. What the `Plug.Blobs` mount does not
+do: it has no unsigned form, and every URL expires; it is mounted on a
+blob resource, not on a `{module, options}` tuple, and serves only keys
+that a blob row has; it takes no `:content_type_fallback`, since the
+content type comes from the row. A redirect is always `302`, as there is
+no `:status`; a `HEAD` is answered from the row, not redirected; and a
+download that the service's URL cannot force is `502`, logged, where
+`Plug.Redirect` answered `403`.
+
+What to do: mount `Plug.Blobs`, give the blob resource a
+`signing_secret` and the mount's path as its `base_url`, and point the
+URLs at it, with `serve_through :app` on the attachments or with
+`AshStorage.Operations.blob_url/2`:
+
+```elixir
+# before
+forward "/storage", AshStorage.Plug.Proxy,
+  blob_resource: MyApp.Storage.Blob,
+  service: :primary
+
+# after
+forward "/storage/blobs", AshStorage.Plug.Blobs,
+  blob_resource: MyApp.Storage.Blob,
+  inline: :images
+```
+
+For `Plug.Redirect`, do the same, and list the services whose blobs are
+redirected. The service's URL lives no longer than the token, but at
+least 60 seconds; see
+[Redirecting to the service](serving.md#redirecting-to-the-service):
+
+```elixir
+# before
+forward "/storage", AshStorage.Plug.Redirect,
+  blob_resource: MyApp.Storage.Blob,
+  service: :primary,
+  inline: :images
+
+# after
+forward "/storage/blobs", AshStorage.Plug.Blobs,
+  blob_resource: MyApp.Storage.Blob,
+  inline: :images,
+  redirect: [:primary]
+```
+
+```elixir
+# the blob resource
+blob do
+  signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+  base_url "/storage/blobs"
+end
+
+# the host: the URL calculations point at the mount
+storage do
+  serve_through :app
+end
+```
+
+```elixir
+# or a URL for one blob
+{:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
+```
+
+Links that should not expire, as an unsigned mount gave: make them with
+a long `:expires_in`, on a mount without `:max_lifetime_seconds`. Such a
+link lasts as long as the `signing_secret` does, so a rotation keeps the
+old secret in the list, after the new one, for as long as the links
+should work:
+
+```elixir
+{:ok, url} =
+  AshStorage.Operations.blob_url(blob, serve_through: :app, expires_in: 10 * 365 * 86_400)
+```
+
+Links to an unsigned mount that were already handed out, in pages,
+emails or stored text: keep a route at the old path, in the application,
+that finds the blob by its key and redirects to a fresh URL. The route is
+as open as the old mount was: whoever knows or guesses a key gets the
+file.
+
+```elixir
+defmodule MyAppWeb.OldStorageController do
+  use MyAppWeb, :controller
+
+  require Ash.Query
+
+  # in the router: get "/storage/*key", MyAppWeb.OldStorageController, :show
+  def show(conn, %{"key" => segments}) do
+    key = Enum.join(segments, "/")
+
+    MyApp.Storage.Blob
+    |> Ash.Query.filter(key == ^key and state == :stored)
+    |> Ash.read_one(authorize?: false)
+    |> case do
+      {:ok, %{} = blob} ->
+        {:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
+        redirect(conn, external: url)
+
+      {:ok, nil} ->
+        send_resp(conn, 404, "Not Found")
+    end
+  end
+end
+```
+
+Signed links to the old mount: nothing to do. They lived as long as
+their token, an hour by default, and stop working with the mount.
+
+Files that no blob row has: serve them from a plug of the application
+that finds the service with `AshStorage.Services.fetch/3` and reads the
+file with the service's `stream/3`, with whatever check the files need.
+
+A custom service that grants `:serve_by_key`: remove it from
+`capabilities/1`. The name is no longer a capability, and a service that
+lists it raises `ArgumentError` at its first call that reads the
+capabilities.
+
+```elixir
+# before
+def capabilities(_ctx), do: [:logical_checksum, :serve_by_key, :url]
+
+# after
+def capabilities(_ctx), do: [:logical_checksum, :url]
+```
+
+See [Serving blobs through the application](serving.md#serving-blobs-through-the-application).
+
+## Errors are structs of `AshStorage.Error`
+
+What changed: the errors that `AshStorage.Operations`, the attach changes
+and the jobs returned as atoms, tuples or strings are exceptions now
+(#105), as the errors of the services already were. Each is an
+`AshStorage.Error` exception or an Ash error, so an error that leaves an
+action is reported inside the Ash error of its class, and none holds a
+service's options or a value the caller sent other than a key or a name.
+
+| Before | Now |
+|---|---|
+| `{:unknown_attachment, name}` from `ensure_variant/4` and `sign_blob_id/4` | `%AshStorage.Error.NotDeclared{resource: resource, kind: :attachment, name: name}` |
+| `:error` from `prepare_direct_upload/3` for an unknown attachment | the same `NotDeclared` |
+| `ArgumentError` "not an already existing atom" raised by `attach/4`, `detach/3`, `detach_all/3` and `purge/3` for an unknown attachment | the same `NotDeclared`, returned, and no action runs |
+| a string "… has no attachment named …" from `attach_file/2` or `attach_blob/2` in an action | the same `NotDeclared`, inside `Ash.Error.Invalid` |
+| `{:unknown_variant, name}` from `ensure_variant/4` | `NotDeclared` with `kind: :variant` |
+| `:analyzer_not_configured` from `run_analyzer/3` | `NotDeclared` with `kind: :analyzer` and the name as a string |
+| `:no_service_configured` for an attachment without a service | `%AshStorage.Error.UnknownService{reason: :not_configured}` |
+| `:blob_id_required_for_has_many` from `detach/3`, `purge/3` and their actions | `Ash.Error.Changes.Required` on `:blob_id`, inside `Ash.Error.Invalid` |
+| `:checksum_unverifiable` from `prepare_direct_upload/3` | `Ash.Error.Changes.InvalidArgument` on `:checksum` |
+| `{:upload_expires_in_exceeds_expires_in, seconds}` from `prepare_direct_upload/3` | `InvalidArgument` on `:upload_expires_in` |
+| `{:expires_in_exceeds_grace_period, seconds}` from `prepare_direct_upload/3` and `sign_blob_id/4` | `InvalidArgument` on `:expires_in`, the grace period in its message |
+| `:actor_not_bindable` from `prepare_direct_upload/3` and `sign_blob_id/4` | `InvalidArgument` on `:bind_actor?` |
+| `:blob_not_attachable` from `sign_blob_id/4` | `%AshStorage.Error.Invalid{reason: :not_attachable}` with the blob's key |
+| `{:invalid_checksum, reason, value}` from `download/2` and `prepare_direct_upload/3` | `AshStorage.Error.Invalid`, reason `:malformed_checksum` or `:unknown_checksum_algorithm`, without the value |
+| `:blob_not_found` from `run_analyzer/3`, and from an attach whose blob went away | `Ash.Error.Query.NotFound` on the blob resource |
+| `:variant_in_progress` from `ensure_variant/4` | `%AshStorage.Error.VariantUnavailable{reason: :in_progress}`, with the source blob's id and the variant's name |
+| what a transform returned as its error (a string, an exception or another term), or a string for a result the library refuses, from `ensure_variant/4`, an attach's eager variants and the `:generate_variant` job | `VariantUnavailable` with the reason `:transform_failed` and in `:detail` the text the variant's row keeps, as before: at most 500 characters. An exception the transform returned used to come back as it was, and from an attach inside `Ash.Error.Unknown`; it is this error now, inside `Ash.Error.Invalid` |
+| a string "AshStorage removed the variant …" for an eager variant whose row went away during the attach | `Ash.Error.Changes.StaleRecord` on the blob resource, inside `Ash.Error.Invalid`; attaching the blob again makes the variant |
+| `{:invalid_storage_key, reason, key}`, `:taken` included, from `AshStorage.Key.validate/1` and every attach | `%AshStorage.Error.Invalid{reason: reason, key: key}`; for a tenant, `reason: {:tenant, reason}` and no key |
+| a string "… an attachment row still references it" from the `:purge_blob` action | `%AshStorage.Error.PurgeRefused{reason: :in_use}` with the blob's id, inside `Ash.Error.Invalid` |
+| a string "could not delete the file …" from the `:purge_blob` action, and in the `errors` of `purge_marked/2`, `sweep/2` and `prune_variants/2` | `PurgeRefused` with the reason `:file_not_deleted`; the service's error and the key are in the log |
+| a string "… it is no longer marked for purge" from the `:purge_blob` action | `Ash.Error.Changes.StaleRecord` on the blob resource, inside `Ash.Error.Invalid`; see below for the `:purge_blob` job |
+| a string from `sweep/2` and `prune_variants/2` for a blob resource whose multitenancy differs from an attachment resource's | `%AshStorage.Error.Invalid{reason: {:tenancy_mismatch, detail}}` |
+| a string from `prune_variants/2` for a listed host that cannot be loaded or is no storage host | `AshStorage.Error.Invalid` with the reason `{:host_not_loaded, detail}` or `{:not_a_storage_host, detail}` |
+
+Who this affects: code that matches the values in the left column, and
+code that rescues `ArgumentError` around `attach/4`, `detach/3`,
+`detach_all/3` or `purge/3`. Such a match no longer matches: the error
+falls through to whatever clause handles any other error, and a rescue no
+longer catches anything, since the call returns the error.
+
+A blob that is put back to `:stored` while its `:purge_blob` job is on
+its way, as an attach puts back a variant that `prune_variants/2` marked,
+is kept. Put back before the job reads it, the blob no longer matches the
+trigger's `where`, and AshOban cancels the job, as before. Put back after
+that read, the job used to purge it, and the attach that put it back had
+already succeeded: an eager variant was then gone. Now the action, run as
+that job, refuses a blob that is not `:purging` with `StaleRecord`, and
+AshOban cancels the job. Called any other way, the action still purges a
+`:stored` blob it is given.
+
+What to do: match the module, and the fields where you need them:
+
+```elixir
+case AshStorage.Operations.ensure_variant(post, :cover, :thumb) do
+  {:ok, variant} -> {:ok, variant}
+  {:error, %AshStorage.Error.NotDeclared{kind: :variant}} -> {:error, :no_such_variant}
+  {:error, error} -> {:error, error}
+end
+```
+
+An attachment's name can be given as an atom or a string to every
+function of `AshStorage.Operations` that takes one, as `attach/4`,
+`detach/3`, `detach_all/3` and `purge/3` took it before; a string that
+names no attachment is `NotDeclared` with the string as `name`, and makes
+no atom.

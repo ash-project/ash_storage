@@ -16,11 +16,12 @@ defmodule AshStorage.Plug.BlobsTest do
     @moduledoc false
     # Yields the chunks the test put under the key in its process
     # dictionary, which the plug reads in the same process; a chunk `:fail`
-    # raises. Tells the test about each read and about the stream's end.
+    # raises. Tells the test about the stream, each chunk read and the
+    # stream's end.
     use AshStorage.Test.StubService
 
     @impl true
-    def capabilities(_ctx), do: [:serve_by_key]
+    def capabilities(_ctx), do: []
 
     @impl true
     def stream(key, _ctx, _opts) do
@@ -49,6 +50,7 @@ defmodule AshStorage.Plug.BlobsTest do
                  }
 
                [chunk | rest] ->
+                 send(self(), {:read, chunk})
                  {[chunk], rest}
              end,
              fn _ -> send(self(), :stream_closed) end
@@ -57,13 +59,25 @@ defmodule AshStorage.Plug.BlobsTest do
     end
   end
 
+  defmodule LeavingClient do
+    @moduledoc false
+    # The adapter of a connection whose client has left once the response
+    # started
+    def send_chunked({adapter, state}, status, headers) do
+      {:ok, body, state} = adapter.send_chunked(state, status, headers)
+      {:ok, body, {adapter, state}}
+    end
+
+    def chunk(_payload, _body), do: {:error, :closed}
+  end
+
   defmodule EmptyRangeService do
     @moduledoc false
     # Grants `:range` and yields nothing, whatever is asked
     use AshStorage.Test.StubService
 
     @impl true
-    def capabilities(_ctx), do: [:serve_by_key, :range]
+    def capabilities(_ctx), do: [:range]
 
     @impl true
     def stream(_key, _ctx, _opts), do: {:ok, []}
@@ -596,6 +610,7 @@ defmodule AshStorage.Plug.BlobsTest do
 
       log = capture_log(fn -> assert request(path(blob)).status == 502 end)
       assert log =~ "its service failed"
+      assert_received :stream_closed
 
       blob = chunked!({:error, %AshStorage.Error.Unavailable{reason: :pool_timeout}}, 4)
 
@@ -607,6 +622,19 @@ defmodule AshStorage.Plug.BlobsTest do
       blob = chunked!(["ab", :fail], 4)
 
       assert_raise AshStorage.Error.Unavailable, fn -> request(path(blob)) end
+      assert_received {:read, "ab"}
+      assert_received :stream_closed
+    end
+
+    test "whose client leaves stops the read" do
+      blob = chunked!(["a", "b", "c"], 3)
+      conn = conn(:get, path(blob))
+
+      Blobs.call(%{conn | adapter: {LeavingClient, conn.adapter}}, Blobs.init(@opts))
+
+      assert_received {:read, "a"}
+      assert_received :stream_closed
+      refute_received {:read, "b"}
     end
   end
 
@@ -899,6 +927,16 @@ defmodule AshStorage.Plug.BlobsTest do
         error = assert_raise ArgumentError, fn -> Blobs.init(@opts ++ [option]) end
         assert Exception.message(error) =~ "unknown options [#{inspect(elem(option, 0))}]"
       end
+    end
+
+    test "refuses an option given twice as given twice" do
+      error =
+        assert_raise ArgumentError, fn ->
+          Blobs.init([inline: :none] ++ @opts ++ [inline: :images])
+        end
+
+      assert Exception.message(error) =~ "options given more than once: [:inline]"
+      refute Exception.message(error) =~ "unknown"
     end
 
     test "refuses a missing blob resource, or a module that is not one" do
