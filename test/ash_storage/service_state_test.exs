@@ -197,11 +197,11 @@ defmodule AshStorage.ServiceStateTest do
   describe "a result upload/3 may not return" do
     for {title, result, message} <- [
           {"a bare :ok", :ok, "returned :ok; it returns {:ok, %{}}"},
-          {"a struct", {:ok, %URI{}}, "returned {:ok, %URI{"},
+          {"a struct", {:ok, %URI{}}, "returned {:ok, a struct URI}"},
           {"a struct as the state", {:ok, %{state: %URI{}}},
            "returned a :state that is not a map"},
           {"a state that is not a map", {:ok, %{state: [1]}},
-           "returned a :state that is not a map: [1]"}
+           "returned a :state that is not a map: a list"}
         ] do
       test "is an ArgumentError naming the module: #{title}" do
         Process.put(:upload_result, unquote(Macro.escape(result)))
@@ -216,6 +216,28 @@ defmodule AshStorage.ServiceStateTest do
 
         assert message =~ inspect(Returns)
         assert message =~ unquote(message)
+      end
+    end
+
+    test "is refused without any part of what it holds" do
+      for result <- [
+            {:ok, %{state: [file_key: "TOPSECRET"]}},
+            {:ok, [state: %{"file_key" => "TOPSECRET"}]},
+            {:ok, {"TOPSECRET"}},
+            {:stored, "TOPSECRET"},
+            {:ok, %{state: %{"file_key" => "TOPSECRET"}}, :extra}
+          ] do
+        Process.put(:upload_result, result)
+
+        assert {:error, %ArgumentError{message: message}} =
+                 AshStorage.Pipeline.Service.upload(
+                   Returns,
+                   "k",
+                   AshStorage.Service.Source.new("x"),
+                   AshStorage.Service.Context.new([])
+                 )
+
+        refute message =~ "TOPSECRET"
       end
     end
 

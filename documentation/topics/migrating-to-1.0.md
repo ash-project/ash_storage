@@ -3269,7 +3269,9 @@ keeps its children's states under their names,
 child the entry under its name, whatever its role is now, so swapping the
 primary and a mirror keeps every child's state. Renaming a child means
 moving its entry in the rows' state, as renaming any service means moving
-its rows.
+its rows. `inspect/1` shows neither the state nor the service's options:
+a context leaves out `state` and `service_opts`, and a blob its
+`ash_storage` attribute.
 
 Who this affects: custom services that returned attributes to keep on
 the blob, such as an encryption layer's key id.
