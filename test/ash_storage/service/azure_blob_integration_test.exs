@@ -13,6 +13,7 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
   alias AshStorage.Service.AzureBlob
   alias AshStorage.Service.Context
+  alias AshStorage.Service.UrlOptions
 
   @moduletag :azure_integration
 
@@ -319,6 +320,24 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:ok, %{status: 200, headers: headers}} = Req.get(url, decode_body: false)
       assert headers["content-disposition"] == [~s(attachment; filename="page.html")]
       assert ["text/plain" <> _] = headers["content-type"]
+    end
+
+    for {name, filename} <- [
+          {"a name outside ASCII", "Größe 100%.pdf"},
+          {"a name with quotes", ~s(the "final" report.pdf)}
+        ] do
+      test "a SAS URL for #{name} is answered with the disposition the plugs send" do
+        key = unique_key()
+        AzureBlob.upload(key, source("report", content_type: "application/pdf"), ctx())
+        options = [disposition: :attachment, filename: unquote(filename)]
+
+        url = url!(AzureBlob, key, ctx(presigned: true), options)
+
+        assert {:ok, %{status: 200, headers: headers}} = Req.get(url, decode_body: false)
+
+        assert headers["content-disposition"] ==
+                 [UrlOptions.content_disposition(struct!(UrlOptions, options))]
+      end
     end
 
     test "expires_in reaches a context resolved from the blob's row" do
