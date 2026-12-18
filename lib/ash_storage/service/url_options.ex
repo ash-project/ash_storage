@@ -52,4 +52,34 @@ defmodule AshStorage.Service.UrlOptions do
   @spec lifetime(t(), pos_integer()) :: pos_integer()
   def lifetime(%__MODULE__{expires_in: nil}, seconds), do: seconds
   def lifetime(%__MODULE__{expires_in: limit}, seconds), do: min(limit, seconds)
+
+  @doc """
+  The `Content-Disposition` header value for the options' `disposition`
+  and `filename`, as `AshStorage.Plug.Blobs` sends it, or `nil` when
+  `disposition` is `nil`. For a service that grants `:url_disposition` and
+  has its storage provider set the header from the URL.
+
+  The filename loses control characters, quotes, backslashes and slashes,
+  and is cut to 255 characters; one that is left empty is not sent. A
+  name with characters outside printable ASCII, or with `%`, is sent in
+  both forms: `filename` with each such character replaced by `_`, and
+  `filename*` with the name in UTF-8, percent-encoded.
+
+      iex> options = %AshStorage.Service.UrlOptions{disposition: :inline, filename: "report.pdf"}
+      iex> AshStorage.Service.UrlOptions.content_disposition(options)
+      ~s(inline; filename="report.pdf")
+
+      iex> options = %AshStorage.Service.UrlOptions{disposition: :attachment}
+      iex> AshStorage.Service.UrlOptions.content_disposition(options)
+      "attachment"
+
+      iex> AshStorage.Service.UrlOptions.content_disposition(%AshStorage.Service.UrlOptions{})
+      nil
+  """
+  @spec content_disposition(t()) :: String.t() | nil
+  def content_disposition(%__MODULE__{disposition: nil}), do: nil
+
+  def content_disposition(%__MODULE__{disposition: disposition, filename: filename})
+      when disposition in [:inline, :attachment],
+      do: AshStorage.Plug.ResponseMetadata.content_disposition(disposition, filename)
 end

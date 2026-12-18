@@ -68,7 +68,9 @@ defmodule AshStorage.Service do
     `Plug.Blobs` is `502`.
   - `:url_disposition` - the response to the service's URL carries the
     disposition, filename and content type of the
-    `AshStorage.Service.UrlOptions` it was made with. Without it
+    `AshStorage.Service.UrlOptions` it was made with;
+    `AshStorage.Service.UrlOptions.content_disposition/1` gives the header
+    as `AshStorage.Plug.Blobs` sends it. Without it
     `AshStorage.Plug.Blobs` answers `502` when a redirect has to force a
     download, since the file could render in the browser, and
     `AshStorage.Operations.blob_url/2` refuses a `:disposition`.
