@@ -241,7 +241,8 @@ defmodule AshStorage.Pipeline.Analysis do
           run_declared(blob, name, Map.get(declared, name), scope)
         end
       else
-        {:error, :analyzer_not_configured}
+        {:error,
+         %AshStorage.Error.NotDeclared{resource: blob.__struct__, kind: :analyzer, name: name}}
       end
     end
   end
