@@ -53,6 +53,11 @@ defmodule AshStorage.MixProject do
   defp docs do
     [
       main: "readme",
+      # The demo application in dev/ is compiled in :dev, where the docs
+      # are built, and is not part of the library
+      filter_modules: fn module, _metadata ->
+        not String.starts_with?(inspect(module), "Demo.")
+      end,
       source_ref: "v#{@version}",
       extra_section: "GUIDES",
       before_closing_head_tag: fn type ->
