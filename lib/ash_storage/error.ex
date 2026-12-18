@@ -23,8 +23,9 @@ defmodule AshStorage.Error do
   service is called, and when an attachment names no service. So is
   `AshStorage.Error.NotDeclared` (class `:invalid`), for the name of an
   attachment, a variant or an analyzer that the resource does not declare,
-  and `AshStorage.Error.VariantUnavailable` (class `:invalid`), for a
-  variant that cannot be had.
+  `AshStorage.Error.VariantUnavailable` (class `:invalid`), for a variant
+  that cannot be had, and `AshStorage.Error.PurgeRefused` (class
+  `:invalid`), for a blob that the `:purge_blob` action did not purge.
 
   Each is a `Splode.Error` with the class in the table, so one that leaves an
   Ash action is reported inside the Ash error of that class
@@ -33,8 +34,8 @@ defmodule AshStorage.Error do
 
   ## Fields
 
-  Every exception but `UnknownService`, `NotDeclared` and
-  `VariantUnavailable` has these fields:
+  Every exception but `UnknownService`, `NotDeclared`,
+  `VariantUnavailable` and `PurgeRefused` has these fields:
 
   - `:service` - the name of the service, or `nil` when the call has none
   - `:operation` - the callback that failed, such as `:upload` or
@@ -69,6 +70,7 @@ defmodule AshStorage.Error do
           | Error.UnknownService.t()
           | Error.NotDeclared.t()
           | Error.VariantUnavailable.t()
+          | Error.PurgeRefused.t()
 
   @doc false
   # The part of a message that says where the error came from: the
