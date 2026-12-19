@@ -53,7 +53,8 @@ A `:content_type` or `:filename` that breaks these rules fails the generation, a
 
 ## Adding variants to attachments
 
-Declare variants inside `has_one_attached` or `has_many_attached` blocks:
+Declare variants inside `has_one_attached` or `has_many_attached` blocks
+(see [`variant`](../dsls/DSL-AshStorage.md#storage-has_one_attached-variant) in the DSL reference):
 
 ```elixir
 storage do

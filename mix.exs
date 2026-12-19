@@ -53,6 +53,11 @@ defmodule AshStorage.MixProject do
   defp docs do
     [
       main: "readme",
+      # The demo application in dev/ is compiled in :dev, where the docs
+      # are built, and is not part of the library
+      filter_modules: fn module, _metadata ->
+        not String.starts_with?(inspect(module), "Demo.")
+      end,
       source_ref: "v#{@version}",
       extra_section: "GUIDES",
       before_closing_head_tag: fn type ->
@@ -86,7 +91,21 @@ defmodule AshStorage.MixProject do
         "documentation/topics/purging-and-cleanup.md",
         "documentation/topics/stability.md",
         "documentation/topics/migrating-to-1.0.md",
+        {"documentation/dsls/DSL-AshStorage.md",
+         search_data: Spark.Docs.search_data_for(AshStorage)},
+        {"documentation/dsls/DSL-AshStorage.BlobResource.md",
+         search_data: Spark.Docs.search_data_for(AshStorage.BlobResource)},
+        {"documentation/dsls/DSL-AshStorage.AttachmentResource.md",
+         search_data: Spark.Docs.search_data_for(AshStorage.AttachmentResource)},
         "CHANGELOG.md"
+      ],
+      # CHANGELOG.md names functions and a module that are gone or hidden
+      skip_code_autolink_to: [
+        "AshStorage.resolve_key/3",
+        "AshStorage.resolve_key_with_tenant/3",
+        "AshStorage.Service.Context.put_expected_md5/2",
+        "AshStorage.Service.stream_download/2",
+        "AshStorage.VariantGenerator"
       ],
       groups_for_extras: [
         Tutorials: ~r'documentation/tutorials',
@@ -239,11 +258,14 @@ defmodule AshStorage.MixProject do
       "test.generate_migrations":
         "ash_postgres.generate_migrations --domains AshStorage.Test.PgDomain --snapshot-path priv/resource_snapshots --migration-path priv/test_repo/migrations",
       docs: [
+        "spark.cheat_sheets",
         "docs",
         "spark.replace_doc_links"
       ],
       "spark.formatter":
-        "spark.formatter --extensions AshStorage,AshStorage.BlobResource,AshStorage.AttachmentResource"
+        "spark.formatter --extensions AshStorage,AshStorage.BlobResource,AshStorage.AttachmentResource",
+      "spark.cheat_sheets":
+        "spark.cheat_sheets --extensions AshStorage,AshStorage.BlobResource,AshStorage.AttachmentResource"
     ]
   end
 end

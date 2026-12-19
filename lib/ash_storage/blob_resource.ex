@@ -117,7 +117,7 @@ defmodule AshStorage.BlobResource do
   transaction, and writes the analyzer's entry from that row, so outcomes
   recorded at the same time do not undo each other. It is not atomic. An
   `analyzer` the blob has no entry for is an `Ash.Error.Changes.InvalidArgument`
-  and writes nothing. Each outcome is a write of its own: the
+  and writes nothing. Each outcome is written separately: the
   `:run_pending_analyzers` action has no transaction, so an outcome recorded
   before a later analyzer fails stays.
 

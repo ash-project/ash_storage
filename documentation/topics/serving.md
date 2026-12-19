@@ -18,7 +18,7 @@ resource's `url`, point either at the service or at the application:
   reading the blob's row and streaming the file from its service. See
   [Serving blobs through the application](#serving-blobs-through-the-application).
 
-Declare `serve_through` in the `storage` section for every attachment of a resource,
+Declare [`serve_through`](../dsls/DSL-AshStorage.md#storage-serve_through) in the `storage` section for every attachment of a resource,
 and on an attachment to override the section:
 
 ```elixir
