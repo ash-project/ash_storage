@@ -11,7 +11,6 @@ defmodule AshStorage.Test.Post do
 
   storage do
     service(:test)
-    blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.Attachment)
 
     has_one_attached(:cover_image)

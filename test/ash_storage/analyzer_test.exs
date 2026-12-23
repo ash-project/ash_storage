@@ -79,7 +79,6 @@ defmodule AshStorage.AnalyzerTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AnalyzerTest.Storage.Attachment)
 
       has_one_attached :too_large do

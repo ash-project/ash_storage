@@ -235,7 +235,6 @@ defmodule AshStorage.VariantTransformTest do
 
             storage do
               service :test
-              blob_resource #{inspect(Storage.Blob)}
               attachment_resource #{inspect(Storage.Attachment)}
 
               has_one_attached :document do

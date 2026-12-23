@@ -33,7 +33,6 @@ defmodule AshStorage.Transformers.SetupStorage do
          :ok <- check_on_demand(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource),
-         :ok <- check_blob_resource(dsl_state, attachments, attachment_resource),
          :ok <- check_key_type(dsl_state, key, owner, attachment_resource),
          {:ok, blob_key} <- blob_key(dsl_state, attachments) do
       dsl_state
@@ -70,7 +69,7 @@ defmodule AshStorage.Transformers.SetupStorage do
         :ok
 
       asks ->
-        blob_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :blob_resource)
+        blob_resource = AshStorage.Info.storage_blob_resource!(dsl_state)
         Code.ensure_compiled!(blob_resource)
 
         Enum.find_value(asks, :ok, fn {attachment_def, kind, item} ->
@@ -369,37 +368,13 @@ defmodule AshStorage.Transformers.SetupStorage do
     end
   end
 
-  # A blob resource finds the rows that reference its blobs through the
-  # attachment resources that name it. A row written through an attachment
-  # resource of another blob resource would not keep its blob. `owner/3` has
-  # read the attachment resource already.
-  defp check_blob_resource(_dsl_state, [], _attachment_resource), do: :ok
-
-  defp check_blob_resource(dsl_state, _attachments, attachment_resource) do
-    resource = Spark.Dsl.Extension.get_persisted(dsl_state, :module)
-    blob_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :blob_resource)
-    named = Spark.Dsl.Extension.get_opt(attachment_resource, [:attachment], :blob_resource)
-
-    if named == blob_resource do
-      :ok
-    else
-      not_listed(resource, """
-      #{inspect(resource)} uses the blob resource #{inspect(blob_resource)} with the \
-      attachment resource #{inspect(attachment_resource)}, which is an attachment resource \
-      of #{inspect(named)}. A host's `blob_resource` has to be the one its \
-      `attachment_resource` names: set `blob_resource #{inspect(named)}`, or use an \
-      attachment resource of #{inspect(blob_resource)}.
-      """)
-    end
-  end
-
   # The blob resource's primary key, which the `blob_id` argument of
   # `detach_<name>` and `purge_<name>` takes its type from
   defp blob_key(_dsl_state, []), do: {:ok, nil}
 
   defp blob_key(dsl_state, _attachments) do
     dsl_state
-    |> Spark.Dsl.Extension.get_opt([:storage], :blob_resource)
+    |> AshStorage.Info.storage_blob_resource!()
     |> InternalActions.blob_key()
   end
 

@@ -90,7 +90,6 @@ and name it on the host:
 ```elixir
 storage do
   service :uploads
-  blob_resource MyApp.StorageBlob
   attachment_resource MyApp.StorageAttachment
 
   has_one_attached :cover_image

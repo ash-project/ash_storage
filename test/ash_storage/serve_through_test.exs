@@ -83,7 +83,6 @@ defmodule AshStorage.ServeThroughTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.ServeThroughTest.Storage.Blob
       attachment_resource AshStorage.ServeThroughTest.Storage.Attachment
 
       has_one_attached :avatar
@@ -123,7 +122,6 @@ defmodule AshStorage.ServeThroughTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.ServeThroughTest.PolyStorage.Blob
       attachment_resource AshStorage.ServeThroughTest.PolyStorage.Attachment
 
       has_one_attached :document
@@ -153,7 +151,6 @@ defmodule AshStorage.ServeThroughTest do
 
     storage do
       service :test
-      blob_resource AshStorage.ServeThroughTest.NoBaseUrl.Blob
       attachment_resource AshStorage.ServeThroughTest.NoBaseUrl.Attachment
 
       has_one_attached :document
@@ -184,7 +181,6 @@ defmodule AshStorage.ServeThroughTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.ServeThroughTest.NoSecret.Blob
       attachment_resource AshStorage.ServeThroughTest.NoSecret.Attachment
 
       has_one_attached :document
@@ -217,7 +213,6 @@ defmodule AshStorage.ServeThroughTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.ServeThroughTest.TenantStorage.Blob
       attachment_resource AshStorage.ServeThroughTest.TenantStorage.Attachment
 
       has_one_attached :document

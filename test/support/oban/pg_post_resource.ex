@@ -4,12 +4,13 @@ defmodule AshStorage.Test.PgPostResource do
   #
   # Options:
   #
-  #   * `:storage` - `{blob, attachment}`
+  #   * `:storage` - `{blob, attachment}`; the host names the attachment
+  #     resource
   #   * `:domain` - default `AshStorage.Test.OpenDomain`
   #   * `:policies` - `nil`, or `:deny` for a host that requires an actor
 
   defmacro __using__(opts) do
-    {blob, attachment} = Keyword.fetch!(opts, :storage)
+    {_blob, attachment} = Keyword.fetch!(opts, :storage)
     domain = Keyword.get(opts, :domain, AshStorage.Test.OpenDomain)
     deny? = Keyword.get(opts, :policies) == :deny
 
@@ -41,7 +42,6 @@ defmodule AshStorage.Test.PgPostResource do
       storage do
         # the test service, which refuses to upload the content "REFUSE"
         service(:refusing)
-        blob_resource(unquote(blob))
         attachment_resource(unquote(attachment))
 
         has_one_attached :cover_image do

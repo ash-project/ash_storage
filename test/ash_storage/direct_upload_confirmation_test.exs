@@ -51,7 +51,6 @@ defmodule AshStorage.DirectUploadConfirmationTest do
 
     storage do
       service :confirm
-      blob_resource AshStorage.DirectUploadConfirmationTest.Storage.Blob
       attachment_resource AshStorage.DirectUploadConfirmationTest.Storage.Attachment
 
       has_one_attached :doc, max_size: 10, content_types: ["text/plain", "image/png"]

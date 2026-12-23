@@ -33,10 +33,10 @@ errors their documentation describes:
 - `AshStorage.Info`: `attachment/2`, `attachments/1`,
   `has_one_attachments/1`, `has_many_attachments/1`, `max_size/1`,
   `record_type/1`, `service_for_attachment/2`, `serve_through/2`, and the
-  `storage*` functions it generates for the `storage` section. Of the
-  attachment definitions they return, the fields `name`, `type`,
-  `service`, `dependent`, `max_size` and `content_types`, and the `name`
-  of each of `variants` and `analyzers`
+  `storage*` functions for the `storage` section, with
+  `storage_blob_resource/1`. Of the attachment definitions they return,
+  the fields `name`, `type`, `service`, `dependent`, `max_size` and
+  `content_types`, and the `name` of each of `variants` and `analyzers`
 - `AshStorage.Analyzer` and `AshStorage.Variant`, with `accept?/1`,
   `transform/3` and `transform/4`
 - `AshStorage.Service`, `AshStorage.Service.Context` and its `new/2`,
@@ -80,7 +80,7 @@ table lists them:
 
 | Extension | Section or entity | Options |
 |---|---|---|
-| [`AshStorage`](../dsls/DSL-AshStorage.md) | `storage` | `service`, `serve_through`, `blob_resource`, `attachment_resource` |
+| [`AshStorage`](../dsls/DSL-AshStorage.md) | `storage` | `service`, `serve_through`, `attachment_resource` |
 | | `has_one_attached` | `name`, `service`, `serve_through`, `dependent`, `path`, `max_size`, `content_types` |
 | | `has_many_attached` | the options of `has_one_attached`, and `sort` |
 | | `analyzer`, in either | `name`, `module`, `analyze` |

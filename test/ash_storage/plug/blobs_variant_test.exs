@@ -67,7 +67,6 @@ defmodule AshStorage.Plug.BlobsVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.Plug.BlobsVariantTest.Storage.Blob
       attachment_resource AshStorage.Plug.BlobsVariantTest.Storage.Attachment
 
       has_one_attached :doc do
@@ -104,7 +103,6 @@ defmodule AshStorage.Plug.BlobsVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.Plug.BlobsVariantTest.TenantStorage.Blob
       attachment_resource AshStorage.Plug.BlobsVariantTest.TenantStorage.Attachment
 
       has_one_attached :doc do

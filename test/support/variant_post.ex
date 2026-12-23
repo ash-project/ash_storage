@@ -49,7 +49,6 @@ defmodule AshStorage.Test.VariantPost do
   storage do
     # tests redefine `:variant` in the blob resource's configuration
     service(:variant)
-    blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.Attachment)
 
     has_one_attached :document do

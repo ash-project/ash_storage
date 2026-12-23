@@ -209,7 +209,6 @@ defmodule AshStorage.AttributeVisibilityTest do
 
     storage do
       service(:purging)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AttributeVisibilityTest.Storage.Attachment)
 
       has_one_attached(:cover)

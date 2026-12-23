@@ -28,7 +28,6 @@ defmodule AshStorage.UploadRulesTest do
 
     storage do
       service :test
-      blob_resource AshStorage.Test.Blob
       attachment_resource AshStorage.UploadRulesTest.Storage.Attachment
 
       has_one_attached :small, max_size: 10

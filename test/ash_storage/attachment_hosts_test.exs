@@ -27,14 +27,6 @@ defmodule AshStorage.AttachmentHostsTest do
       host: AshStorage.Test.Post
   end
 
-  # A polymorphic attachment resource over a blob resource of its own, which
-  # lists a host compiled in a test over `AshStorage.Test.Blob`
-  defmodule OtherBlob do
-    @moduledoc false
-    use AshStorage.Test.StorageResources,
-      hosts: [{"mismatched_post", AshStorage.AttachmentHostsTest.MismatchedPost}]
-  end
-
   # A host listed with the value rows had before 1.0, the module name
   defmodule Legacy do
     @moduledoc false
@@ -59,7 +51,6 @@ defmodule AshStorage.AttachmentHostsTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AttachmentHostsTest.Legacy.Attachment)
 
       has_one_attached(:cover)
@@ -151,14 +142,23 @@ defmodule AshStorage.AttachmentHostsTest do
     end
   end
 
-  describe "a host over another blob resource than its attachment resource's" do
-    test "does not compile, and names both blob resources" do
-      error = compile_host(:mismatched_post, __MODULE__.OtherBlob.Attachment)
+  describe "a host that sets `blob_resource`" do
+    test "does not compile, and shows the line to delete" do
+      error =
+        compile_error(
+          host(
+            __MODULE__.NamingPost,
+            "blob_resource AshStorage.Test.Blob\n has_one_attached :cover"
+          )
+        )
 
-      assert error.path == [:storage, :attachment_resource]
+      assert error.path == [:storage, :blob_resource]
+      assert error.module == __MODULE__.NamingPost
 
       assert error.message == """
-             AshStorage.AttachmentHostsTest.MismatchedPost uses the blob resource AshStorage.Test.Blob with the attachment resource AshStorage.AttachmentHostsTest.OtherBlob.Attachment, which is an attachment resource of AshStorage.AttachmentHostsTest.OtherBlob.Blob. A host's `blob_resource` has to be the one its `attachment_resource` names: set `blob_resource AshStorage.AttachmentHostsTest.OtherBlob.Blob`, or use an attachment resource of AshStorage.Test.Blob.
+             A host no longer names its blob resource: it uses the one its `attachment_resource` names. Delete this line from the `storage` section:
+
+                 blob_resource AshStorage.Test.Blob
              """
     end
   end

@@ -101,7 +101,6 @@ defmodule AshStorage.VariantTest do
 
       storage do
         service(:test)
-        blob_resource(AshStorage.VariantTest.DefaultStorage.Blob)
         attachment_resource(AshStorage.VariantTest.DefaultStorage.Attachment)
 
         # no `serve_through :app`: nothing would answer a first request
@@ -414,7 +413,6 @@ defmodule AshStorage.VariantTest do
 
               storage do
                 service(:test)
-                blob_resource(AshStorage.Test.Blob)
                 attachment_resource(AshStorage.Test.Attachment)
 
                 has_one_attached :document do

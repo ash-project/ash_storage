@@ -54,4 +54,28 @@ defmodule AshStorage.Removed do
         end
     """
   end
+
+  @doc "The message for a host that still sets `blob_resource` to the code `value`."
+  @spec blob_resource(String.t()) :: String.t()
+  def blob_resource(value) do
+    """
+    A host no longer names its blob resource: it uses the one its \
+    `attachment_resource` names. Delete this line from the `storage` section:
+
+        blob_resource #{value}
+    """
+  end
+
+  defmodule Storage do
+    @moduledoc false
+    # Imported inside a host's `storage` section only
+
+    defmacro blob_resource(value) do
+      raise Spark.Error.DslError,
+        module: __CALLER__.module,
+        path: [:storage, :blob_resource],
+        location: :erl_anno.set_file(__CALLER__.file, :erl_anno.new(__CALLER__.line)),
+        message: AshStorage.Removed.blob_resource(Macro.to_string(value))
+    end
+  end
 end

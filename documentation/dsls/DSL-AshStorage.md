@@ -25,7 +25,6 @@ per-environment configuration.
 
       storage do
         service :primary
-        blob_resource MyApp.Storage.Blob
         attachment_resource MyApp.Storage.Attachment
 
         has_one_attached :cover_image do
@@ -78,8 +77,7 @@ Configure file storage and attachments for this resource.
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`blob_resource`](#storage-blob_resource){: #storage-blob_resource .spark-required} | `module` |  | The blob resource module (must use `AshStorage.BlobResource` extension). |
-| [`attachment_resource`](#storage-attachment_resource){: #storage-attachment_resource .spark-required} | `module` |  | The attachment resource module (must use `AshStorage.AttachmentResource` extension). |
+| [`attachment_resource`](#storage-attachment_resource){: #storage-attachment_resource .spark-required} | `module` |  | The attachment resource module (must use `AshStorage.AttachmentResource` extension). The blob resource it names is the one this resource uses. |
 | [`service`](#storage-service){: #storage-service } | `atom` |  | The name of the storage service for the attachments of this resource, one the blob resource declares in its `services` section. An attachment's `service` overrides it. |
 | [`serve_through`](#storage-serve_through){: #storage-serve_through } | `:service \| :app` | `:service` | Where the URLs of the attachments of this resource point: `:service` (default), at the URL of the blob's service, or `:app`, at `AshStorage.Plug.Blobs` under the blob resource's `base_url`. With `:service`, a blob whose service makes no URLs gets the application's URL when the blob resource has a `base_url`. An attachment's `serve_through` overrides it. See the serving guide. |
 
