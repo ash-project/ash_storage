@@ -724,25 +724,18 @@ defmodule AshStorage.VariantGenerator do
 
   # sobelow_skip ["Traversal.FileModule"]
   defp run_transform(module, opts, source_blob, source_data) do
-    source_path =
-      Path.join(System.tmp_dir!(), "ash_storage_variant_src_#{AshStorage.generate_key()}")
+    AshStorage.Pipeline.Temp.with_directory(fn directory ->
+      source_path = Path.join(directory, "source")
+      dest_path = Path.join(directory, "result")
+      File.write!(source_path, source_data)
 
-    dest_path =
-      Path.join(System.tmp_dir!(), "ash_storage_variant_dst_#{AshStorage.generate_key()}")
-
-    File.write!(source_path, source_data)
-
-    try do
       with {:ok, metadata} <-
              transformed(call_transform(module, source_path, dest_path, opts, source_blob)),
            {:ok, metadata} <- transformed(checked(module, metadata)) do
         variant_data = File.read!(dest_path)
         {:ok, metadata, variant_data}
       end
-    after
-      File.rm(source_path)
-      File.rm(dest_path)
-    end
+    end)
   end
 
   # The transform's failure, told apart from a service's by its mark: what
