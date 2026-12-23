@@ -3,8 +3,7 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
   # A change that attaches from an argument names an attachment and an argument.
   # A wrong name would otherwise only show when the action runs. A change that
   # names one of the removed file-argument modules compiles without a word and
-  # raises whenever the action is called, so it is pointed at here as well. The
-  # removed modules are compared by name only; they no longer exist to load.
+  # raises whenever the action is called, so it is pointed at here as well.
   # `attach_blob/2` takes a signed blob id, a string, which the blob resource's
   # `signing_secret` verifies: an argument of another type would refuse every
   # id in its cast, and a blob resource without a secret raises at the attach.
@@ -12,8 +11,11 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
   # fail once the action is called with one.
   use Spark.Dsl.Verifier
 
+  import AshStorage.Removed, only: [is_change: 1]
+
+  alias AshStorage.Removed
+
   @changes [AshStorage.Changes.AttachFileArgument, AshStorage.Changes.AttachBlob]
-  @removed [AshStorage.Changes.HandleFileArgument, AshStorage.Changes.AttachFile]
 
   def verify(dsl_state) do
     resource = Spark.Dsl.Verifier.get_persisted(dsl_state, :module)
@@ -54,11 +56,11 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
 
   defp check_entry(_action, _entry, _attachments), do: nil
 
-  defp check(action, {module, opts}, _attachments) when module in @removed,
-    do: removed(action, module, replacement(opts[:attachment], opts[:argument]))
+  defp check(action, {module, opts}, _attachments) when is_change(module),
+    do: Removed.change(action.name, module, opts)
 
-  defp check(action, module, _attachments) when module in @removed,
-    do: removed(action, module, "attach_file/2")
+  defp check(action, module, _attachments) when is_change(module),
+    do: Removed.change(action.name, module)
 
   defp check(action, {AshStorage.Changes.AttachBlob, opts}, {attachments, blob_resource}) do
     problem(action, opts, attachments) || signed_id_problem(action, opts, blob_resource)
@@ -113,20 +115,6 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
 
   defp array_note({:array, _}), do: ". An attach takes one id at a time"
   defp array_note(_type), do: ""
-
-  defp replacement(nil, _argument), do: "attach_file/2"
-
-  defp replacement(attachment, argument) when argument in [nil, attachment],
-    do: "change attach_file(#{inspect(attachment)})"
-
-  defp replacement(attachment, argument),
-    do: "change attach_file(#{inspect(attachment)}, argument: #{inspect(argument)})"
-
-  defp removed(action, module, replacement) do
-    "action #{inspect(action.name)} uses #{inspect(module)}, which was removed, so the " <>
-      "action raises when it is called. Use #{replacement} instead; see " <>
-      "AshStorage.Changes.Builtins.attach_file/2"
-  end
 
   defp problem(action, opts, attachments) do
     attachment = opts[:attachment]

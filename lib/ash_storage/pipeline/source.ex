@@ -98,8 +98,8 @@ defmodule AshStorage.Pipeline.Source do
   """
   @spec name_and_type(term()) :: {String.t(), String.t()}
   def name_and_type(%Ash.Type.File{} = file) do
-    {file_value(file, :filename, @default_filename),
-     file_value(file, :content_type, @default_content_type)}
+    {declared(Ash.Type.File.filename(file), @default_filename),
+     declared(Ash.Type.File.content_type(file), @default_content_type)}
   end
 
   def name_and_type(_io), do: {@default_filename, @default_content_type}
@@ -149,14 +149,6 @@ defmodule AshStorage.Pipeline.Source do
   defp path(%{__struct__: Plug.Upload, path: path}) when is_binary(path), do: path
   defp path(_io), do: nil
 
-  # `Ash.Type.File.filename/1` and `content_type/1` are missing from older Ash
-  # versions
-  defp file_value(file, function, default) do
-    with true <- function_exported?(Ash.Type.File, function, 1),
-         {:ok, value} when is_binary(value) <- apply(Ash.Type.File, function, [file]) do
-      value
-    else
-      _ -> default
-    end
-  end
+  defp declared({:ok, value}, _default) when is_binary(value), do: value
+  defp declared(_not_declared, default), do: default
 end

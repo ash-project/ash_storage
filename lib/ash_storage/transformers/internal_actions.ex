@@ -8,6 +8,7 @@ defmodule AshStorage.Transformers.InternalActions do
   # there for Ash and for users: `Ash.read/2`, `Ash.get/3`, record loads,
   # aggregates and relationship-following policies need a primary read.
 
+  alias AshStorage.Removed
   alias Spark.Dsl.Transformer
 
   @doc """
@@ -113,8 +114,12 @@ defmodule AshStorage.Transformers.InternalActions do
     |> Transformer.get_entities([:oban, :triggers])
     |> Enum.find_value(:ok, fn trigger ->
       cond do
-        :run_pending_variants in [trigger.name, trigger.action] ->
-          replaced_trigger(module, trigger)
+        Removed.variants_trigger?(trigger) ->
+          error(
+            module,
+            [:oban, :triggers, trigger.name],
+            Removed.variants_trigger(module, trigger.name)
+          )
 
         trigger.name in names and trigger.action != trigger.name ->
           wrong_action(module, trigger, names)
@@ -123,23 +128,6 @@ defmodule AshStorage.Transformers.InternalActions do
           nil
       end
     end)
-  end
-
-  # The per-blob variant job is gone; its trigger would fail later on the
-  # missing action with a message that does not say what replaced it
-  defp replaced_trigger(module, trigger) do
-    error(module, [:oban, :triggers, trigger.name], """
-    The AshOban trigger `#{inspect(trigger.name)}` on #{inspect(module)} names \
-    `:run_pending_variants`, which AshStorage no longer has. Variants are generated one job \
-    per variant row, on a trigger named `:generate_variant`. Replace the trigger with:
-
-        trigger :generate_variant do
-          action :generate_variant
-          read_action :read_blobs
-          where expr(variant_due)
-          max_attempts 3
-        end
-    """)
   end
 
   defp wrong_action(module, trigger, names) do
