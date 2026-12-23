@@ -436,10 +436,11 @@ rules, for `path` functions and for tenant prefixes.
 
 ## Serving files
 
-Mount a plug to serve stored files, for example for the Disk service:
+Mount a plug to serve stored files, for example for the Disk service, at the path its `base_url`
+names:
 
 ```elixir
-forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", inline: :images
+forward "/storage", AshStorage.Plug.DiskServe, root: "priv/storage", inline: :images
 ```
 
 The serving plugs send `X-Content-Type-Options: nosniff` and serve every file as a download unless
