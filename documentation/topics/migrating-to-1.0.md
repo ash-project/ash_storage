@@ -1473,10 +1473,11 @@ This affects blob resources with AshOban, and hosts with `analyze: :oban`
 analyzers or `generate: :oban` variants.
 
 What changed: AshStorage enqueues its jobs on the triggers named
-`:purge_blob` and `:run_pending_analyzers`, as before, on
+`:purge_blob` and `:run_pending_analyzers`, as before, and on
 `:generate_variant`, which replaces `:run_pending_variants` (see
-[One job per variant, on the trigger `:generate_variant`](#one-job-per-variant-on-the-trigger-generate_variant)),
-and on the new `:sweep_blob` (see
+[One job per variant, on the trigger `:generate_variant`](#one-job-per-variant-on-the-trigger-generate_variant)).
+The new `:sweep_blob` runs on the schedule you give it, and AshStorage
+enqueues no job on it (see
 [Unattached blobs are swept after a grace period](#unattached-blobs-are-swept-after-a-grace-period)).
 The names are now documented, and each of these triggers must run the
 action of its name. Other triggers on these actions, under other names, are
@@ -1486,7 +1487,7 @@ yours: AshStorage does not enqueue on them.
   compile:
 
   ```text
-  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:generate_variant`, `:purge_blob`, `:run_pending_analyzers` and `:sweep_blob`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:generate_variant`, `:purge_blob` and `:run_pending_analyzers`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
   ```
 
 - The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
