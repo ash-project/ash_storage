@@ -86,7 +86,34 @@ if Code.ensure_loaded?(Plug.Conn) do
     what a signed URL returned. They also carry
     `Referrer-Policy: no-referrer`: the token is in the path, and a document
     shown in the page would otherwise hand its URL to whatever it links to.
-    A `HEAD` is answered from the row, without asking the service.
+    A `HEAD` is answered from the row, without asking the service, when the
+    mount is in front of `Plug.Head`. See "`HEAD` and `Plug.Head`" below.
+
+    ## `HEAD` and `Plug.Head`
+
+    `Plug.Head` turns a `HEAD` into a `GET`, and a Phoenix endpoint runs it
+    before the router. Behind it the plug cannot tell the two apart: it reads
+    the file from the service, weighs a `Range` and redirects under
+    `:redirect`, as for a `GET`, and the server drops the body. For a `HEAD`
+    that reads no file, mount the plug in front of `Plug.Head`, for example
+    in a small router that the endpoint names above it:
+
+        defmodule MyAppWeb.Files do
+          use Plug.Router
+
+          plug :match
+          plug :dispatch
+
+          forward "/storage/blobs",
+            to: AshStorage.Plug.Blobs,
+            init_opts: [blob_resource: MyApp.Storage.Blob]
+
+          match _, do: conn
+        end
+
+        # in the endpoint
+        plug MyAppWeb.Files
+        plug Plug.Head
 
     ## Conditional and range requests
 

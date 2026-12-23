@@ -46,6 +46,10 @@ if Code.ensure_loaded?(Plug.Conn) do
     Every response carries `X-Content-Type-Options: nosniff`, and only `GET` and
     `HEAD` are answered (`405` otherwise). A file is sent with
     `Content-Disposition: attachment` unless its content type is in `:inline`.
+    A `HEAD` reads no file, wherever the mount is: the server sends the file,
+    and leaves it out for a `HEAD`, also when `Plug.Head` in front of the
+    mount has made the request a `GET`. That is not so for
+    `AshStorage.Plug.Blobs`, which goes in front of `Plug.Head`.
 
     On a signed mount the token decides: it may force a download and set the
     download name, and the `disposition` and `filename` query parameters are
