@@ -222,7 +222,9 @@ over plain HTTP, not against AWS or Azure.
 ## Writing a service
 
 A service is a module that `use`s `AshStorage.Service` and implements its
-callbacks. This one keeps files in a folder:
+callbacks. Write `use`, not `@behaviour AshStorage.Service`: `use` is what
+1.x supports, and a later 1.x version may give a new optional callback its
+default through it. This one keeps files in a folder:
 
 ```elixir
 defmodule MyApp.Storage.FolderService do

@@ -1,15 +1,14 @@
 defmodule AshStorage.BlobResource.Calculations.Sweepable do
-  @moduledoc """
-  Whether a blob is one the sweep purges: a source blob, not marked for
-  purge, older than the blob resource's `grace_period` by its `updated_at`,
-  that no row of any attachment resource of the blob resource references.
-
-  The attachment resources are looked up each time a query is built, so one
-  that appears after the blob resource compiled is part of the next query.
-  The blob resource, its grace period and the name of its primary key come
-  in the options: used in a filter, the calculation's context names no
-  resource.
-  """
+  @moduledoc false
+  # Whether a blob is one the sweep purges: a source blob, not marked for
+  # purge, older than the blob resource's `grace_period` by its `updated_at`,
+  # that no row of any attachment resource of the blob resource references.
+  #
+  # The attachment resources are looked up each time a query is built, so one
+  # that appears after the blob resource compiled is part of the next query.
+  # The blob resource, its grace period and the name of its primary key come
+  # in the options: used in a filter, the calculation's context names no
+  # resource.
   use Ash.Resource.Calculation
 
   require Ash.Expr

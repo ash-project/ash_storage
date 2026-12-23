@@ -1,8 +1,27 @@
 defmodule AshStorage.Info do
-  @moduledoc "Introspection helpers for `AshStorage`"
+  @moduledoc """
+  Introspection helpers for `AshStorage`.
+
+  `attachments/1` and its kin return the definitions of a resource's
+  attachments as structs. Of their fields, these are stable in 1.x:
+
+  - `name` - the attachment's name
+  - `type` - `:one` for `has_one_attached`, `:many` for `has_many_attached`
+  - `service` - the service it names, or `nil`; see
+    `service_for_attachment/2`
+  - `dependent` - what happens to its files when the record is destroyed
+  - `max_size` - as declared, or `nil`; see `max_size/1`
+  - `content_types` - as declared, or `nil`
+  - `variants` and `analyzers` - lists of structs whose `name` is stable
+
+  The other fields, and the structs' modules, are internal and may change.
+  """
   use Spark.InfoGenerator, extension: AshStorage, sections: [:storage]
 
-  @doc "All attachment definitions on the resource"
+  @typedoc "An attachment's definition; the module documents its stable fields."
+  @type attachment :: struct()
+
+  @doc "All attachment definitions on the resource; see the stable fields above"
   def attachments(resource) do
     resource
     |> storage()
@@ -36,7 +55,7 @@ defmodule AshStorage.Info do
       AshStorage.Info.max_size(attachment)
       #=> 50_000_000
   """
-  @spec max_size(AshStorage.AttachmentDefinition.t()) :: pos_integer() | :infinity
+  @spec max_size(attachment()) :: pos_integer() | :infinity
   def max_size(%AshStorage.AttachmentDefinition{} = attachment),
     do: AshStorage.Pipeline.Rules.max_size(attachment)
 
@@ -87,7 +106,7 @@ defmodule AshStorage.Info do
   """
   @spec service_for_attachment(
           Ash.Resource.t() | Spark.Dsl.t(),
-          AshStorage.AttachmentDefinition.t()
+          attachment()
         ) ::
           {:ok, AshStorage.Services.name()} | :error
   def service_for_attachment(resource, attachment) do
@@ -101,7 +120,7 @@ defmodule AshStorage.Info do
   Where the URLs of an attachment point, `:service` or `:app`: its
   `serve_through`, else the `storage` section's, else `:service`.
   """
-  @spec serve_through(Ash.Resource.t(), AshStorage.AttachmentDefinition.t()) :: :service | :app
+  @spec serve_through(Ash.Resource.t(), attachment()) :: :service | :app
   def serve_through(resource, %AshStorage.AttachmentDefinition{} = attachment) do
     attachment.serve_through ||
       Spark.Dsl.Extension.get_opt(resource, [:storage], :serve_through, :service)

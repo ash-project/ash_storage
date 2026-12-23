@@ -22,25 +22,18 @@ defmodule AshStorage.Service.Context do
     `AshStorage.Service`.
   - `:resource` - the host resource module (e.g. `MyApp.Post`) when the call
     comes through one, or `nil`
-  - `:attachment` - the `%AttachmentDefinition{}` struct, or `nil`
+  - `:attachment` - the attachment's definition, as `AshStorage.Info`
+    returns it, or `nil`
   - `:actor` - the current actor, or `nil`
   - `:tenant` - the current tenant, or `nil`
-  - `:content_type` - set by the URL calculations and
-    `AshStorage.Operations.blob_url/2` to the recorded content type of the
-    blob the URL is for; `nil` when unknown. `url/3` gets it in its
-    `AshStorage.Service.UrlOptions` as well, and an upload's content type
-    is in the source `upload/3` gets.
-  - `:filename` - set by the URL calculations and
-    `AshStorage.Operations.blob_url/2` to the filename of the blob the URL
-    is for; `nil` when unknown. `url/3` gets it in its
-    `AshStorage.Service.UrlOptions` as well, and an upload's filename is in
-    the source `upload/3` gets.
   - `:parents` - the names of the services this one was reached through by
     `AshStorage.Services.child/2`, the nearest first; `[]` for a service
     the library calls itself
 
-  The checksum an upload is verified against is in the source as well:
-  `AshStorage.Service.Source`.
+  A file's name and content type are not in the context: `url/3` gets
+  them in its `AshStorage.Service.UrlOptions`, and `upload/3` in its
+  `AshStorage.Service.Source`, with the checksum the upload is verified
+  against.
 
   ## Inspecting a context
 
@@ -68,8 +61,6 @@ defmodule AshStorage.Service.Context do
     :attachment,
     :actor,
     :tenant,
-    :content_type,
-    :filename,
     service_opts: [],
     parents: []
   ]
@@ -83,8 +74,6 @@ defmodule AshStorage.Service.Context do
           attachment: struct() | nil,
           actor: term(),
           tenant: term(),
-          content_type: String.t() | nil,
-          filename: String.t() | nil,
           service_opts: keyword(),
           parents: [atom()]
         }
@@ -93,8 +82,8 @@ defmodule AshStorage.Service.Context do
   Build a context from service opts and optional extras.
 
   Recognized keys in `extras`: `:service`, `:blob_resource`, `:blob`,
-  `:state`, `:resource`, `:attachment`, `:actor`, `:tenant`, `:content_type`,
-  `:filename`. Anything else is ignored.
+  `:state`, `:resource`, `:attachment`, `:actor`, `:tenant`. Anything else
+  is ignored.
   """
   def new(service_opts, extras \\ []) when is_list(service_opts) do
     %__MODULE__{
@@ -106,9 +95,7 @@ defmodule AshStorage.Service.Context do
       resource: Keyword.get(extras, :resource),
       attachment: Keyword.get(extras, :attachment),
       actor: Keyword.get(extras, :actor),
-      tenant: Keyword.get(extras, :tenant),
-      content_type: Keyword.get(extras, :content_type),
-      filename: Keyword.get(extras, :filename)
+      tenant: Keyword.get(extras, :tenant)
     }
   end
 end

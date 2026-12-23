@@ -76,16 +76,33 @@ defmodule AshStorage.Changes.Builtins do
   Attaches a blob that was uploaded directly to the storage service, by the
   signed blob id passed in an action argument.
 
+  Use it for direct uploads, where the file went to the storage service
+  (through an S3 presigned URL or an Azure Blob SAS URL, for example) and
+  the blob's row already exists:
+
+      create :create do
+        accept [:title]
+        argument :cover_image_signed_id, :string, allow_nil?: true
+
+        change attach_blob(:cover_image, argument: :cover_image_signed_id)
+      end
+
   The id comes from `AshStorage.Operations.prepare_direct_upload/3` or
   `AshStorage.Operations.sign_blob_id/4`, signed for this resource and this
   attachment. Declare the argument as `:string`. An id that is not valid
   here, or names no blob that can be attached, fails the action with an
   `Ash.Error.Changes.InvalidArgument` on the argument, "is not a valid signed
-  blob id"; an expired one with "is an expired signed blob id". The blob is
-  confirmed with the service before the record is written, and a direct
-  upload that is not what was declared is deleted, its blob left pending;
-  see the "Direct
-  Uploads" guide.
+  blob id"; an expired one with "is an expired signed blob id".
+
+  The blob is confirmed with the service before the record is written: a
+  direct upload whose size, content type or checksum is not what was
+  declared, or whose size is over the attachment's limit, fails the action
+  and is deleted, its blob left pending; see "What the attach compares" in
+  the "Direct Uploads" guide. The attachment's analyzers and variants then
+  run as for any other attach, which downloads the object when an eager
+  analyzer or an eager variant needs its bytes. A `has_one_attached`
+  replaces its file, and a `has_many_attached` appends. Attaching a blob
+  that is already attached changes nothing.
 
   ## Options
 
