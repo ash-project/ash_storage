@@ -486,14 +486,36 @@ defmodule AshStorage.Service.Disk do
   defp left(:all, _read), do: :all
   defp left(remaining, read), do: remaining - read
 
-  # `File.read/1` reads whatever the path opens, so a device or a FIFO under
-  # the root would be read too; only a regular file holds a stored file.
+  # The size and the SHA-256 of a stored file, read a chunk at a time.
+  # Opening a path reads whatever it names, so a device or a FIFO under the
+  # root would be read too; only a regular file holds a stored file.
   # sobelow_skip ["Traversal.FileModule"]
-  defp read_regular_file(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :regular}} -> File.read(path)
+  defp digest_regular_file(path) do
+    with {:ok, %File.Stat{type: :regular}} <- File.stat(path),
+         {:ok, device} <- File.open(path, [:read, :binary]) do
+      try do
+        digest(device, 0, :crypto.hash_init(:sha256))
+      after
+        File.close(device)
+      end
+    else
       {:ok, %File.Stat{}} -> {:error, :not_regular}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The size is counted with the hash, so that the two are of the same bytes
+  # when the file is replaced meanwhile
+  defp digest(device, size, hash) do
+    case IO.binread(device, @default_chunk_size) do
+      :eof ->
+        {:ok, size, hash |> :crypto.hash_final() |> Base.encode64()}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      chunk ->
+        digest(device, size + byte_size(chunk), :crypto.hash_update(hash, chunk))
     end
   end
 
@@ -530,13 +552,8 @@ defmodule AshStorage.Service.Disk do
   @impl true
   def head(key, %AshStorage.Service.Context{} = ctx) do
     with {:ok, safe_path} <- path(key, ctx),
-         {:ok, data} <- read_regular_file(safe_path) do
-      {:ok,
-       %{
-         byte_size: byte_size(data),
-         checksum: {:sha256, Base.encode64(:crypto.hash(:sha256, data))},
-         content_type: nil
-       }}
+         {:ok, byte_size, sha256} <- digest_regular_file(safe_path) do
+      {:ok, %{byte_size: byte_size, checksum: {:sha256, sha256}, content_type: nil}}
     else
       {:error, reason} -> {:error, error(ctx, :head, key, reason)}
     end
