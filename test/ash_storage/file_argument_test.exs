@@ -98,6 +98,23 @@ defmodule AshStorage.FileArgumentTest do
   end
 
   describe "create with :file argument" do
+    test "attaches an empty file" do
+      path = tmp_path("ash_storage_create_empty_test.txt")
+      File.write!(path, "")
+
+      post =
+        AshStorage.Test.Post
+        |> Ash.Changeset.for_create(:create_with_image, %{
+          title: "with an empty file",
+          cover_image: Ash.Type.File.from_path(path)
+        })
+        |> Ash.create!()
+        |> Ash.load!(cover_image: :blob)
+
+      assert %{byte_size: 0, state: :stored} = blob = post.cover_image.blob
+      assert AshStorage.Operations.download(blob) == {:ok, ""}
+    end
+
     test "stores the bytes of an Ash.Type.File on create" do
       path = tmp_path("ash_storage_create_test.txt")
       File.write!(path, "hello from create")

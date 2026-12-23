@@ -127,7 +127,9 @@ defmodule AshStorage.Pipeline.Source do
     {:ok, device} = Ash.Type.File.open(file, [:read, :binary])
     data = IO.binread(device, :eof)
     File.close(device)
-    data
+
+    # an empty file has nothing before its end
+    if data == :eof, do: "", else: data
   end
 
   defp read(%File.Stream{} = stream), do: Enum.into(stream, <<>>, &IO.iodata_to_binary/1)
