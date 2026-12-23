@@ -48,6 +48,23 @@ defmodule AshStorage.Pipeline.SourceTest do
       assert %Source{data: @content, byte_size: 12, checksum: @sha256, path: ^path} =
                Source.new(upload(path))
     end
+
+    test "each input can be empty", %{path: path} do
+      File.write!(path, "")
+      {:ok, uploaded} = Ash.Type.cast_input(Ash.Type.File, upload(path))
+      sha256 = "sha256:" <> Base.encode64(:crypto.hash(:sha256, ""))
+
+      for input <- [
+            "",
+            [],
+            File.stream!(path, [], 4),
+            Ash.Type.File.from_path(path),
+            uploaded,
+            upload(path)
+          ] do
+        assert %Source{data: "", byte_size: 0, checksum: ^sha256} = Source.new(input)
+      end
+    end
   end
 
   describe "filename and content type" do

@@ -36,7 +36,11 @@ defmodule AshStorage.BlobUrlTest do
           {AshStorage.Service.Disk,
            root: "priv/blob_url_test",
            base_url: "/files",
-           secret: "blob-url-test-disk-secret-0123456789abcdef"}
+           secret: "blob-url-test-disk-secret-0123456789abcdef"},
+        plain_disk: {AshStorage.Service.Disk, root: "priv/blob_url_test", base_url: "/plain"},
+        sas_token:
+          {AshStorage.Service.AzureBlob,
+           account: "account", container: "files", sas_token: "sp=r&sig=x", presigned: true}
       ]
   end
 
@@ -199,11 +203,35 @@ defmodule AshStorage.BlobUrlTest do
       assert claims["e"] - claims["i"] == 60
     end
 
-    test "does not change a service URL" do
-      blob = blob!()
+    test "of a signed service URL is `:expires_in` when that is shorter, and never longer" do
+      blob = blob!(Storage.Blob, %{service_name: "disk"})
 
-      assert Operations.blob_url(blob, expires_in: 60) ==
-               {:ok, "http://test.local/storage/#{blob.key}"}
+      # the Disk service's default is an hour
+      for {opts, lifetime} <- [
+            {[expires_in: 60], 60},
+            {[expires_in: 60, serve_through: :service], 60},
+            {[expires_in: 7200], 3600},
+            {[], 3600}
+          ] do
+        assert {:ok, "/files/" <> rest} = Operations.blob_url(blob, opts)
+        assert [_key, "token=" <> token] = String.split(rest, "?")
+        assert {:ok, claims} = Token.verify(token, @disk_secret, purpose: :download)
+        assert claims["e"] - claims["i"] == lifetime
+      end
+    end
+
+    test "does not change a service URL that never expires" do
+      blob = blob!(Storage.Blob, %{service_name: "plain_disk"})
+      assert {:ok, "/plain/" <> _ = url} = Operations.blob_url(blob)
+      assert Operations.blob_url(blob, expires_in: 60) == {:ok, url}
+    end
+
+    test "is Unsupported for a service URL that cannot be limited" do
+      blob = blob!(Storage.Blob, %{service_name: "sas_token"})
+      assert {:ok, "https://" <> _} = Operations.blob_url(blob)
+
+      assert {:error, %AshStorage.Error.Unsupported{reason: :expires_in_with_sas_token}} =
+               Operations.blob_url(blob, expires_in: 60)
     end
 
     test "of an application URL without `:expires_in` is the `app_url_lifetime`" do

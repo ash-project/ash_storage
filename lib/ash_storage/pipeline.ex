@@ -190,8 +190,10 @@ defmodule AshStorage.Pipeline do
   tenant and, when it binds one, for the scope's actor, else the result is
   `{:error, :invalid_signed_blob_id}`, or `{:error, :expired_signed_blob_id}`
   for an id that is valid but expired. Nothing is read before the id is
-  verified. The blob must be readable with `scope`, and must be neither a
-  variant nor `:purging`, else the result is `:invalid_signed_blob_id` too.
+  verified. A blob that is not found with `scope`, is a variant or is
+  `:purging` is `:invalid_signed_blob_id` too. A read that is forbidden
+  returns that error as it is; one that fails for another reason, which
+  says nothing about the id, is logged, and its error returned.
   When `record` already links this blob under the target's attachment it is
   `:linked`, and nothing else is asked.
 
@@ -259,8 +261,28 @@ defmodule AshStorage.Pipeline do
 
   defp fetch_adoptable(blob_ref, target, scope) do
     case Ash.get(target.blob_resource, blob_ref, Scope.to_opts(scope, action: :read_blobs)) do
-      {:ok, %{variant_of_blob_id: nil, state: state} = blob} when state != :purging -> {:ok, blob}
-      _ -> {:error, :invalid_signed_blob_id}
+      {:ok, %{variant_of_blob_id: nil, state: state} = blob} when state != :purging ->
+        {:ok, blob}
+
+      {:ok, _variant_or_purging} ->
+        {:error, :invalid_signed_blob_id}
+
+      {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.NotFound{}]}} ->
+        {:error, :invalid_signed_blob_id}
+
+      # the answer to the caller, and not a failure: a client could
+      # otherwise write to the log at will
+      {:error, %Ash.Error.Forbidden{} = error} ->
+        {:error, error}
+
+      {:error, error} ->
+        Logger.error(
+          "AshStorage could not read the blob #{inspect(blob_ref)} of " <>
+            "#{inspect(target.blob_resource)}, which a signed blob id names: " <>
+            Exception.message(error)
+        )
+
+        {:error, error}
     end
   end
 
