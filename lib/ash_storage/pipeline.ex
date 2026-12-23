@@ -3,6 +3,9 @@ defmodule AshStorage.Pipeline do
   # The steps of attaching, replacing, detaching and purging a file, shared by
   # every way of doing so. Each step takes an explicit `Pipeline.Scope`.
 
+  # ash_oban is optional: a trigger exists only where it is present
+  @compile {:no_warn_undefined, [{AshOban, :run_trigger, 3}, {AshOban, :run_triggers, 3}]}
+
   require Ash.Query
   require Logger
 

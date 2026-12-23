@@ -15,6 +15,9 @@ defmodule AshStorage.BlobResource.Changes.Sweep do
   # and inside a transaction someone else opened the blob stays `:purging`.
   use Ash.Resource.Change
 
+  # ash_oban is optional: a trigger exists only where it is present
+  @compile {:no_warn_undefined, {AshOban, :run_trigger, 3}}
+
   alias AshStorage.BlobResource.Info
   alias AshStorage.Pipeline.{Hooks, Lock, Purge, Scope, Triggers}
 

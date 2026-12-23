@@ -2,6 +2,9 @@ defmodule AshStorage.Transformers.SetupStorage do
   @moduledoc false
   use Spark.Dsl.Transformer
 
+  # ash_oban is optional: a trigger exists only where it is present
+  @compile {:no_warn_undefined, {AshOban.Info, :oban_triggers, 1}}
+
   require Ash.Expr
 
   alias AshStorage.AttachmentResource.Info, as: AttachmentInfo

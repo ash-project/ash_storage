@@ -6,6 +6,10 @@ defmodule AshStorage.Plug.StreamedBody do
   # chunk at a time. A failure of the service after that is raised, and the
   # response is not completed. A client that leaves stops the read.
 
+  # plug is optional, and the plugs, the callers of this module, are defined
+  # only where it is present
+  @compile {:no_warn_undefined, Plug.Conn}
+
   @errors AshStorage.Pipeline.Service.errors()
 
   @typedoc "What `open/1` read: nothing, or the first chunk and the rest"

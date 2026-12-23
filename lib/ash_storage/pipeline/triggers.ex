@@ -6,6 +6,9 @@ defmodule AshStorage.Pipeline.Triggers do
   # Other triggers on these actions, under other names, are the
   # application's, and the library does not enqueue on them.
 
+  # ash_oban is optional: without it no trigger is declared
+  @compile {:no_warn_undefined, {AshOban.Info, :oban_trigger, 2}}
+
   @doc "Whether `blob_resource` has an AshOban trigger named `name`."
   @spec declared?(Ash.Resource.t(), atom()) :: boolean()
   def declared?(blob_resource, name) do

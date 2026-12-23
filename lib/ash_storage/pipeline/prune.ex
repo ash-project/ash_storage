@@ -23,6 +23,9 @@ defmodule AshStorage.Pipeline.Prune do
   # leaves it and counts it as restored. The marked rows go through the purge
   # the sweep uses.
 
+  # ash_oban is optional: a trigger exists only where it is present
+  @compile {:no_warn_undefined, {AshOban, :run_trigger, 3}}
+
   require Ash.Query
 
   alias AshStorage.BlobResource.Info
