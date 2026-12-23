@@ -135,6 +135,19 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:ok, "hello azure"} = read(AzureBlob, key, ctx())
     end
 
+    test "stores a file with its source's content type, whatever the option says" do
+      key = unique_key()
+      ctx = ctx(content_type: "text/csv")
+      assert {:ok, %{}} = AzureBlob.upload(key, source("bytes", content_type: "image/png"), ctx)
+
+      assert {:ok, %{content_type: "image/png"}} = AzureBlob.head(key, ctx)
+
+      # a SAS URL of a service without the option names no type
+      {:ok, url} = AzureBlob.url(key, ctx(presigned: true), %AshStorage.Service.UrlOptions{})
+      assert {:ok, %{status: 200, headers: headers, body: "bytes"}} = fetch(url)
+      assert {"content-type", "image/png"} in headers
+    end
+
     test "round-trips binary data (large)" do
       key = unique_key()
       data = :crypto.strong_rand_bytes(1024 * 1024)
