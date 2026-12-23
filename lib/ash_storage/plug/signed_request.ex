@@ -3,6 +3,10 @@ defmodule AshStorage.Plug.SignedRequest do
   # The signed-URL check shared by the serving plugs. A mount without a secret
   # accepts every request and never reads the `token` parameter.
 
+  # plug is optional, and the plugs, the callers of `verify/3`, are defined
+  # only where it is present
+  @compile {:no_warn_undefined, Plug.Conn}
+
   alias AshStorage.Token
 
   @type mount :: %{

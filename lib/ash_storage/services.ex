@@ -515,8 +515,8 @@ defmodule AshStorage.Services do
   def read_pool_problems(name, module, opts) do
     for option <- [:read_pool_size, :read_pool_timeout],
         module in @read_pool_services,
-        Keyword.has_key?(opts, option),
-        not AshStorage.Service.HttpStream.positive_integer?(Keyword.get(opts, option)) do
+        {:ok, value} <- [Keyword.fetch(opts, option)],
+        not (is_integer(value) and value > 0) do
       "#{inspect(name)} is defined with `#{inspect(option)}` that is not a positive integer"
     end
   end

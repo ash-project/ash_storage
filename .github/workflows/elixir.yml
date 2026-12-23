@@ -16,3 +16,13 @@ jobs:
       ex-unit-args: "--include s3_integration --include azure_integration"
     secrets:
       HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+  no-optional-deps:
+    name: compile without optional dependencies
+    runs-on: ubuntu-latest
+    env:
+      MIX_ENV: prod
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: team-alembic/staple-actions/actions/install-elixir@d0100ed95465c8874abf7e7a0e3a95d0402ca010 # main
+      - run: mix deps.get
+      - run: mix compile --no-optional-deps --warnings-as-errors
