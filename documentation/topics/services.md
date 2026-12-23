@@ -496,6 +496,15 @@ defmodule MyApp.Storage.EncryptedService do
      }}
   end
 
+  @doc "The state with the file's key wrapped by the key `key_id` names."
+  def rewrap(nil, _key_id), do: nil
+
+  def rewrap(%{"key_id" => old_id, "file_key" => wrapped} = state, key_id) do
+    file_key = MyApp.Cipher.unwrap_key(Base.decode64!(wrapped), old_id)
+    wrapped = Base.encode64(MyApp.Cipher.wrap_key(file_key, key_id))
+    %{state | "key_id" => key_id, "file_key" => wrapped}
+  end
+
   # Without the state the file cannot be read
   defp file_key(key, ctx) do
     case ctx.state do
@@ -517,6 +526,26 @@ defmodule MyApp.Storage.EncryptedService do
   end
 end
 ```
+
+To retire the key that wraps the files' keys, in this order:
+
+1. Give new files the new key: set `:key_id` to it in the configuration,
+   on every node.
+2. Rewrite the state of every blob of the service with
+   `AshStorage.BlobState.update_service/3` while the old key can still
+   unwrap it, here with the example's `rewrap/2`:
+   `AshStorage.BlobState.update_service(blob, &MyApp.Storage.EncryptedService.rewrap(&1, "2027-06"))`.
+   Each blob has a separate state, and each variant is a blob, so this
+   covers every blob of the service, variants included. A variant that is
+   not generated yet has no state, and `rewrap/2` leaves it so.
+3. Check that no blob's state names the old key: an upload or a variant
+   that began before the first step can still have stored a file under
+   it.
+4. Only then retire the old key. A file whose key it still wraps cannot
+   be read without it.
+
+Under a Mirror, or under another wrapper, the wrapper's state is an entry
+of the outer service's state, and the function finds it there.
 
 `AshStorage.Services.child/2` refuses a name that leads back to the
 service asking for it, with `AshStorage.Error.Invalid` and the reason

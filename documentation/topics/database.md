@@ -50,8 +50,10 @@ What the other columns hold:
   row what its transform returned besides the content type and filename,
   under `"transform"`;
 - `ash_storage`: the library's bookkeeping on the blob, a map with a
-  version, `"v"`, each analyzer's status under `"analyzers"`, by name, and
-  the state extensions keep through `AshStorage.BlobState` under `"ext"`;
+  version, `"v"`, each analyzer's status under `"analyzers"`, by name, the
+  state of the blob's service under `"service"`, which
+  `AshStorage.BlobState.update_service/3` rewrites, and the state
+  extensions keep through `AshStorage.BlobState` under `"ext"`;
   on a variant's row, the token of the call that generates it, or the
   reason it failed, under `"variant"`;
 - `variant_of_blob_id`, `variant_name`, `variant_digest`: on a variant's row,

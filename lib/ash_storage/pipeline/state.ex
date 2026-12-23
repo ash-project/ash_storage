@@ -12,8 +12,9 @@ defmodule AshStorage.Pipeline.State do
   #     }
   #
   # `"service"` is the state the blob's service returned from `upload/3`,
-  # opaque to the library; it is written when the blob is stored, or when a
-  # variant's generation ends, and nowhere else.
+  # opaque to the library; it is written when the blob is stored, when a
+  # variant's generation ends, and by `AshStorage.BlobState.update_service/3`
+  # for an extension, and nowhere else.
   #
   # The functions over the map are pure. `update/3` reads the row again under
   # the lock on it, inside a transaction where the data layer has them, so

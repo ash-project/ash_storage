@@ -18,6 +18,7 @@ defmodule AshStorage.WrappingServicePgTest do
 
   @plain "a file to be wrapped, in plain text"
   @plain_store :wrapping_pg_plain
+  @keys %{"k1" => "0123456789abcdef", "k2" => "fedcba9876543210"}
   @copy_store :wrapping_pg_copy
 
   defmodule Peek do
@@ -46,7 +47,9 @@ defmodule AshStorage.WrappingServicePgTest do
       services: [
         plain: {AshStorage.Service.Test, name: :wrapping_pg_plain},
         copy: {AshStorage.Service.Test, name: :wrapping_pg_copy},
-        wrapped: {AshStorage.Test.WrappingService, inner: :plain},
+        wrapped:
+          {AshStorage.Test.WrappingService,
+           inner: :plain, keys: %{"k1" => "0123456789abcdef", "k2" => "fedcba9876543210"}},
         mirror: {AshStorage.Service.Mirror, primary: :plain, mirrors: [:copy]},
         over_mirror: {AshStorage.Test.WrappingService, inner: :mirror},
         wrapped_copy: {AshStorage.Test.WrappingService, inner: :copy},
@@ -300,6 +303,65 @@ defmodule AshStorage.WrappingServicePgTest do
     assert conn.status == 502
     assert log =~ blob.key
     refute log =~ "0123456789abcdef"
+  end
+
+  describe "a key rotation" do
+    # Reads `blob` as the wrapper would with only the keys given
+    defp read_with(blob, keys) do
+      ctx =
+        AshStorage.Service.Context.new([inner: :plain, keys: keys],
+          service: :wrapped,
+          blob_resource: Blob,
+          blob: blob,
+          state: State.service(blob)
+        )
+
+      with {:ok, chunks} <- WrappingService.stream(blob.key, ctx, []),
+           do: {:ok, Enum.join(chunks)}
+    end
+
+    defp rotate(blob) do
+      {:ok, blob} =
+        AshStorage.BlobState.update_service(blob, &WrappingService.rekey(&1, @keys, "k2"))
+
+      blob
+    end
+
+    test "a key is rotated, and the old one is no longer needed" do
+      {:ok, %{blob: blob}} = attach(post())
+      only_new = Map.take(@keys, ["k2"])
+
+      assert {:error, %AshStorage.Error.Invalid{reason: :no_key}} =
+               read_with(reread(blob), only_new)
+
+      blob = rotate(blob)
+
+      assert %{"key_id" => "k2"} = State.service(reread(blob))
+      assert read_with(reread(blob), only_new) == {:ok, @plain}
+      assert Operations.download(reread(blob)) == {:ok, @plain}
+
+      assert {:error, %AshStorage.Error.Invalid{reason: :no_key}} =
+               read_with(reread(blob), Map.take(@keys, ["k1"]))
+    end
+
+    test "a rotation reaches the variants" do
+      {:ok, %{blob: blob}} = attach(post())
+      drain(Blob, :generate_variant)
+      variants = variants(blob)
+      assert map_size(variants) == 2
+
+      for variant <- Map.values(variants), do: rotate(variant)
+
+      for {name, variant} <- variants(blob) do
+        assert %{"key_id" => "k2"} = State.service(variant)
+
+        assert {:ok, data} = read_with(variant, Map.take(@keys, ["k2"]))
+        assert data =~ String.upcase(@plain), name
+      end
+
+      # The source keeps its key until it is rotated itself
+      assert %{"key_id" => "k1"} = State.service(reread(blob))
+    end
   end
 
   describe "nested" do
