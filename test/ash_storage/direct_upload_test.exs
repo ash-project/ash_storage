@@ -142,6 +142,166 @@ defmodule AshStorage.DirectUploadTest do
     end
   end
 
+  defmodule FailingRead do
+    @moduledoc false
+    # Fails a read when the calling process holds an error under this module
+    use Ash.Resource.Preparation
+
+    @impl true
+    def prepare(query, _opts, _context) do
+      case Process.get(__MODULE__) do
+        nil -> query
+        error -> Ash.Query.add_error(query, error)
+      end
+    end
+  end
+
+  defmodule FailingStorage.Blob do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage.BlobResource]
+
+    ets do
+      private? true
+    end
+
+    blob do
+      signing_secret "ash-storage-test-signing-secret-0123456789"
+    end
+
+    services do
+      service :test, {AshStorage.Service.Test, []}
+    end
+
+    preparations do
+      prepare AshStorage.DirectUploadTest.FailingRead
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+  end
+
+  defmodule FailingStorage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.DirectUploadTest.FailingStorage.Blob,
+      host: AshStorage.DirectUploadTest.FailingPost
+  end
+
+  defmodule FailingPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage]
+
+    ets do
+      private? true
+    end
+
+    storage do
+      service :test
+      blob_resource AshStorage.DirectUploadTest.FailingStorage.Blob
+      attachment_resource AshStorage.DirectUploadTest.FailingStorage.Attachment
+      has_one_attached :cover
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    actions do
+      defaults [:read, create: []]
+
+      update :attach_cover_blob do
+        require_atomic? false
+        argument :blob_id, :string
+        change attach_blob(:cover, argument: :blob_id)
+      end
+    end
+  end
+
+  defmodule RefusingStorage.Blob do
+    @moduledoc false
+    # Forbids `read_blobs`, and does not filter it, to an actor that is blocked
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer],
+      extensions: [AshStorage.BlobResource]
+
+    ets do
+      private? true
+    end
+
+    blob do
+      signing_secret "ash-storage-test-signing-secret-0123456789"
+    end
+
+    services do
+      service :test, {AshStorage.Service.Test, []}
+    end
+
+    policies do
+      policy action(:read_blobs) do
+        access_type :strict
+        forbid_if actor_attribute_equals(:blocked, true)
+        authorize_if always()
+      end
+
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+  end
+
+  defmodule RefusingStorage do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      blob: AshStorage.DirectUploadTest.RefusingStorage.Blob,
+      host: AshStorage.DirectUploadTest.RefusingPost
+  end
+
+  defmodule RefusingPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage]
+
+    ets do
+      private? true
+    end
+
+    storage do
+      service :test
+      blob_resource AshStorage.DirectUploadTest.RefusingStorage.Blob
+      attachment_resource AshStorage.DirectUploadTest.RefusingStorage.Attachment
+      has_one_attached :cover
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    actions do
+      defaults [:read, create: []]
+
+      update :attach_cover_blob do
+        require_atomic? false
+        argument :blob_id, :string
+        change attach_blob(:cover, argument: :blob_id)
+      end
+    end
+  end
+
   defp attach_counting(post, name, blob) do
     post
     |> Ash.Changeset.for_update(:"attach_#{name}_blob", %{
@@ -359,6 +519,53 @@ defmodule AshStorage.DirectUploadTest do
                  message: "is not a valid signed blob id"
                } = error
       end
+    end
+
+    test "a read of the blob that fails is that error and not an invalid id" do
+      blob = direct_upload!(FailingPost, :cover, "x", [])
+      post = Ash.create!(FailingPost)
+
+      changeset =
+        Ash.Changeset.for_update(post, :attach_cover_blob, %{
+          blob_id: signed_id(blob, FailingPost, :cover)
+        })
+
+      Process.put(
+        FailingRead,
+        Ash.Error.Unknown.UnknownError.exception(error: "the database is gone")
+      )
+
+      {result, log} = ExUnit.CaptureLog.with_log(fn -> Ash.update(changeset) end)
+
+      assert {:error, %Ash.Error.Unknown{} = error} = result
+      assert Exception.message(error) =~ "the database is gone"
+      refute Exception.message(error) =~ "signed blob id"
+      assert log =~ blob.id
+      assert log =~ "the database is gone"
+
+      # the id is as good as it was
+      Process.delete(FailingRead)
+      assert {:ok, _} = Ash.update(changeset)
+    end
+
+    test "a read of the blob that is forbidden to the actor is that error, and is not logged" do
+      blob = direct_upload!(RefusingPost, :cover, "x", [])
+      post = Ash.create!(RefusingPost)
+      params = %{blob_id: signed_id(blob, RefusingPost, :cover)}
+
+      attach = fn actor ->
+        post
+        |> Ash.Changeset.for_update(:attach_cover_blob, params, actor: actor)
+        |> Ash.update()
+      end
+
+      {result, log} = ExUnit.CaptureLog.with_log(fn -> attach.(%{blocked: true}) end)
+
+      assert {:error, %Ash.Error.Forbidden{}} = result
+      assert log == ""
+
+      # the id is good for an actor who may read the blob
+      assert {:ok, _} = attach.(%{blocked: false})
     end
   end
 
