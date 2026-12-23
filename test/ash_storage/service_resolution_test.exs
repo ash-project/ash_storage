@@ -45,11 +45,11 @@ defmodule AshStorage.ServiceResolutionTest do
 
       has_one_attached :avatar do
         analyzer(AshStorage.Test.TestAnalyzer)
-        variant(:upper, AshStorage.Test.UppercaseVariant)
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
 
       has_many_attached :photos do
-        variant(:upper, AshStorage.Test.UppercaseVariant)
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
     end
 
@@ -82,12 +82,15 @@ defmodule AshStorage.ServiceResolutionTest do
   defp reread(blob), do: Ash.get!(@blob, blob.id, action: :read_blobs, authorize?: false)
 
   # A post whose avatar was stored while the host named `:old`: its file is
-  # in the old service, and its row names it
+  # in the old service, and its row names it. It has no variant yet.
   defp post_with_old_avatar(content \\ "old avatar") do
     post = Ash.create!(Post, %{})
 
     {:ok, %{blob: blob, record: post}} =
       Operations.attach(post, :avatar, content, filename: "a.txt", content_type: "text/plain")
+
+    for variant <- Ash.load!(blob, :all_variants, authorize?: false).all_variants,
+        do: Ash.destroy!(variant, action: :destroy_blob, authorize?: false)
 
     {:ok, data} = read(Store, blob.key, Context.new([]))
     :ok = Store.delete(blob.key, Context.new([]))
@@ -106,6 +109,7 @@ defmodule AshStorage.ServiceResolutionTest do
     test "gets a variant in that service, whose row names it, and its URL from there" do
       {post, blob} = post_with_old_avatar()
 
+      assert {:ok, _} = Operations.ensure_variant(post, :avatar, :upper)
       assert "/old/" <> _ = Ash.load!(post, :avatar_upper_url).avatar_upper_url
 
       [variant] = Ash.load!(reread(blob), :variants, authorize?: false).variants
@@ -141,13 +145,14 @@ defmodule AshStorage.ServiceResolutionTest do
       assert pending.service_name == "old"
 
       # and generated there
+      assert {:ok, _} = Operations.ensure_variant(post, :avatar, :upper)
       assert "/old/" <> _ = Ash.load!(post, :avatar_upper_url).avatar_upper_url
       assert in_old?(reread(pending).key)
     end
 
     test "loses the file of a variant whose claim was taken over, in that service" do
       {post, blob} = post_with_old_avatar()
-      assert "/old/" <> _ = Ash.load!(post, :avatar_upper_url).avatar_upper_url
+      assert {:ok, _} = Operations.ensure_variant(post, :avatar, :upper)
       [variant] = Ash.load!(reread(blob), :variants, authorize?: false).variants
       assert in_old?(variant.key)
 
@@ -159,7 +164,7 @@ defmodule AshStorage.ServiceResolutionTest do
         updated_at: DateTime.add(DateTime.utc_now(), -20, :minute)
       })
 
-      assert "/old/" <> _ = Ash.load!(post, :avatar_upper_url).avatar_upper_url
+      assert {:ok, _} = Operations.ensure_variant(post, :avatar, :upper)
       refute in_old?(variant.key)
       [taken_over] = Ash.load!(reread(blob), :variants, authorize?: false).variants
       assert taken_over.key != variant.key

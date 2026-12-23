@@ -582,7 +582,7 @@ defmodule AshStorage.InternalActionsTest do
           attachment_resource(AshStorage.Test.Attachment)
 
           has_one_attached :cover do
-            variant :thumb, AshStorage.Test.UppercaseVariant
+            variant :thumb, AshStorage.Test.UppercaseVariant, generate: :eager
           end
         end
 

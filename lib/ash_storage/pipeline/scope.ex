@@ -21,7 +21,7 @@ defmodule AshStorage.Pipeline.Scope do
     %{from_opts(opts) | tenant: changeset.tenant || opts[:tenant]}
   end
 
-  @doc "The scope of a calculation, such as an on-demand variant URL."
+  @doc "The scope of a calculation, such as a URL calculation."
   @spec from_calculation(map()) :: t()
   def from_calculation(context) do
     %__MODULE__{

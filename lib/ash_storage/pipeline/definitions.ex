@@ -29,6 +29,24 @@ defmodule AshStorage.Pipeline.Definitions do
     end)
   end
 
+  @doc """
+  The `{host, attachment}` declaration that `host_name`, a host resource as
+  `inspect/1` writes its module name, and `attachment_name` name among the
+  hosts of `blob_resource`'s attachment resources, or `:error`. Compared as
+  text, so that no atom is made from either; nothing is read.
+  """
+  @spec declared(Ash.Resource.t(), String.t(), String.t()) :: {:ok, declaration()} | :error
+  def declared(blob_resource, host_name, attachment_name)
+      when is_binary(host_name) and is_binary(attachment_name) do
+    blob_resource
+    |> AshStorage.BlobResource.Info.attachment_resources()
+    |> Enum.flat_map(&candidates/1)
+    |> Enum.find_value(:error, fn {host, attachment, _owner} ->
+      if inspect(host) == host_name and to_string(attachment.name) == attachment_name,
+        do: {:ok, {host, attachment}}
+    end)
+  end
+
   # Asks, for each attachment that a host of `attachment_resource` declares,
   # whether a row of that host and name references the blob: one read per
   # declaration, by `blob_id`, limited to one row. It never reads every row

@@ -92,7 +92,7 @@ defmodule AshStorage.IdentitiesTest do
         attachment_resource(attachment)
 
         has_one_attached :cover do
-          variant(:upper, AshStorage.Test.UppercaseVariant)
+          variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
         end
 
         has_many_attached(:docs)
@@ -545,13 +545,25 @@ defmodule AshStorage.IdentitiesTest do
       }
 
       assert {:ok, one} =
-               AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+               AshStorage.VariantGenerator.generate(
+                 source,
+                 variant_def,
+                 target,
+                 %Scope{},
+                 :request
+               )
 
       assert_received :transformed
       uploads = Store.list_keys()
 
       assert {:ok, %{id: id}} =
-               AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+               AshStorage.VariantGenerator.generate(
+                 source,
+                 variant_def,
+                 target,
+                 %Scope{},
+                 :request
+               )
 
       assert id == one.id
       refute_received :transformed
@@ -562,16 +574,32 @@ defmodule AshStorage.IdentitiesTest do
       %{blob: source} =
         attach!(Ash.create!(KeyedPost, %{}), :cover, "x", content_type: "text/plain")
 
+      # without the row the attach made
+      for row <- Ash.load!(source, :all_variants, authorize?: false).all_variants,
+          do: Ash.destroy!(row, action: :destroy_blob, authorize?: false)
+
       {:ok, target} = AshStorage.Pipeline.resolve(KeyedPost, :cover)
       [variant_def] = target.attachment.variants
 
       assert {:ok, one} =
-               AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+               AshStorage.VariantGenerator.generate(
+                 source,
+                 variant_def,
+                 target,
+                 %Scope{},
+                 :request
+               )
 
       keys = Store.list_keys()
 
       assert {:ok, two} =
-               AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+               AshStorage.VariantGenerator.generate(
+                 source,
+                 variant_def,
+                 target,
+                 %Scope{},
+                 :request
+               )
 
       assert two.id == one.id
       assert Store.list_keys() == keys

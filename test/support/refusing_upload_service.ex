@@ -1,10 +1,15 @@
 defmodule AshStorage.Test.RefusingUploadService do
   @moduledoc false
   # The test service, except that `upload/3` refuses the content "REFUSE",
-  # stores "RAISE" and then raises, and stores "BARE" and returns a bare
-  # `:ok`, the result of a service written for 0.x.
+  # stores "RAISE", "EXIT" or "THROW" and then raises, exits or throws, and
+  # stores "BARE" and returns a bare `:ok`, the result of a service written
+  # for 0.x.
   # A process with `:hold_delete` set to a test's pid tells it of each
-  # delete, `{:deleting, pid}`, and waits for `:go` first.
+  # delete, `{:deleting, pid}`, and waits for `:go` first. One with
+  # `:hold_upload` set to a test's pid stores the file, tells it
+  # `{:uploaded, key, pid}`, and waits for `:go`. One with
+  # `:delete_fails` set to `:exit` or `:throw` exits or throws in its next
+  # delete, before it deletes anything.
   # A test that calls `watch_missing_deletes/0` receives
   # `{:missing_delete, key}` for each delete of a key with no file.
   use AshStorage.Test.DelegatingService
@@ -21,12 +26,30 @@ defmodule AshStorage.Test.RefusingUploadService do
         {:ok, _} = AshStorage.Service.Test.upload(key, source, ctx)
         raise "the upload raised"
 
+      "EXIT" ->
+        {:ok, _} = AshStorage.Service.Test.upload(key, source, ctx)
+        exit(:upload_exited)
+
+      "THROW" ->
+        {:ok, _} = AshStorage.Service.Test.upload(key, source, ctx)
+        throw(:upload_threw)
+
       "BARE" ->
         {:ok, _} = AshStorage.Service.Test.upload(key, source, ctx)
         :ok
 
       _ ->
-        AshStorage.Service.Test.upload(key, source, ctx)
+        result = AshStorage.Service.Test.upload(key, source, ctx)
+
+        if test = Process.get(:hold_upload) do
+          send(test, {:uploaded, key, self()})
+
+          receive do
+            :go -> :ok
+          end
+        end
+
+        result
     end
   end
 
@@ -38,6 +61,12 @@ defmodule AshStorage.Test.RefusingUploadService do
       receive do
         :go -> :ok
       end
+    end
+
+    case Process.delete(:delete_fails) do
+      :exit -> exit(:delete_exited)
+      :throw -> throw(:delete_threw)
+      nil -> :ok
     end
 
     with pid when is_pid(pid) <- :persistent_term.get(@watcher, nil),

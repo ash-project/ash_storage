@@ -27,6 +27,7 @@ defmodule AshStorage.Transformers.SetupStorage do
          :ok <- check_reserved_names(dsl_state, attachments),
          :ok <- check_analyzer_names(dsl_state, attachments),
          :ok <- check_variant_data(dsl_state, attachments),
+         :ok <- check_on_demand(dsl_state, attachments),
          {:ok, key} <- record_key(dsl_state, attachments),
          {:ok, owner} <- owner(dsl_state, attachments, attachment_resource),
          :ok <- check_blob_resource(dsl_state, attachments, attachment_resource),
@@ -196,6 +197,39 @@ defmodule AshStorage.Transformers.SetupStorage do
        numbers, and tuples, lists and maps of them: no functions, pids, references, ports or \
        structs.
        """
+     )}
+  end
+
+  # A variant generated on demand is generated on the first request to its
+  # URL, which only `AshStorage.Plug.Blobs` answers: the attachment has to
+  # declare `serve_through :app`, itself or through the `storage` section.
+  # Only what is declared counts. A service without `:url` is served through
+  # the application when the blob resource has a `base_url`, but both are
+  # known at run time only, from the configuration.
+  defp check_on_demand(dsl_state, attachments) do
+    section = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :serve_through, :service)
+
+    attachments
+    |> Enum.reject(&((&1.serve_through || section) == :app))
+    |> Enum.find_value(:ok, fn attachment_def ->
+      case Enum.find(attachment_def.variants || [], &(&1.generate == :on_demand)) do
+        nil -> nil
+        variant -> on_demand_error(dsl_state, attachment_def, variant)
+      end
+    end)
+  end
+
+  defp on_demand_error(dsl_state, attachment_def, variant) do
+    {:error,
+     Spark.Error.DslError.exception(
+       module: Spark.Dsl.Extension.get_persisted(dsl_state, :module),
+       path: [:storage, entity(attachment_def), attachment_def.name, :variant, variant.name],
+       message:
+         "variant #{inspect(variant.name)} of #{inspect(attachment_def.name)} is generated " <>
+           "on demand, which needs the attachment's URLs to go through the application. " <>
+           "Either declare `serve_through :app` (on the attachment or in the `storage` " <>
+           "section) and mount `AshStorage.Plug.Blobs`, or generate the variant when the " <>
+           "file is attached, with `generate: :eager` or `generate: :oban`."
      )}
   end
 

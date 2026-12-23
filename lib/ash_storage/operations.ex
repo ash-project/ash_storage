@@ -696,6 +696,130 @@ defmodule AshStorage.Operations do
   end
 
   @doc """
+  Generate a variant of a record's attached files now, and return when it
+  exists.
+
+  For a `has_one_attached`, returns `{:ok, variant_blob}`, or `{:ok, nil}`
+  when no file is attached or the variant does not accept it. A file whose
+  `content_type` a field policy hides from the caller counts as one the
+  variant does not accept. For a
+  `has_many_attached`, returns `{:ok, [variant_blob]}`: the variants of the
+  files the variant accepts, in the order the attachment loads its files. A
+  variant that is ready is returned as it is. The first failure stops the
+  call and is returned.
+
+  A variant is generated as an attach generates it: a variant that failed
+  before is tried again at once. A variant another call is generating is
+  waited for, for each file up to `:wait_seconds`, and then the call
+  returns `{:error, :variant_in_progress}`. The wait reads the variant's
+  row again every 250 ms and holds no lock and no transaction open; called
+  inside a transaction you opened, the claims are written in it. A variant
+  that a background job found not applicable to the file is left as it is,
+  as for a file the variant does not accept.
+
+  The attachment and its blobs are read as the caller, with the options
+  below; the variant's row is written as the library's calls write. See
+  [Generating a variant now](variants.md#generating-a-variant-now).
+
+  Returns `{:error, {:unknown_attachment, name}}` or
+  `{:error, {:unknown_variant, name}}` for a name the resource does not
+  declare.
+
+  ## Options
+
+  - `:wait_seconds` - how long to wait for a variant another call is
+    generating, a non-negative integer (default: 15)
+  - `:actor` - the actor performing the operation
+  - `:tenant` - the tenant
+  - `:authorize?` - whether to run authorization
+  - `:context` - context for the read
+  - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
+    options above; options given explicitly win over the scope's
+  """
+  @spec ensure_variant(Ash.Resource.record(), atom(), atom(), keyword()) ::
+          {:ok, struct() | [struct()] | nil} | {:error, term()}
+  def ensure_variant(%resource{} = record, attachment_name, variant_name, opts \\ []) do
+    {wait_seconds, opts} = Keyword.pop(opts, :wait_seconds, 15)
+    wait_ms = wait_seconds!(wait_seconds) * 1000
+    scope = Scope.from_opts(opts)
+
+    with {:ok, target} <- ensure_target(resource, attachment_name),
+         {:ok, variant_def} <- ensure_variant_def(target, variant_name),
+         {:ok, record} <- Ash.load(record, [{target.attachment.name, :blob}], read_opts(opts)) do
+      # the generation runs as the library's calls run
+      scope = %{scope | authorize?: false}
+      generate = &ensure_one(&1, variant_def, target, scope, wait_ms)
+
+      case Map.get(record, target.attachment.name) do
+        attachments when is_list(attachments) -> ensure_many(attachments, generate)
+        attachment -> generate.(attachment)
+      end
+    end
+  end
+
+  defp wait_seconds!(seconds) when is_integer(seconds) and seconds >= 0, do: seconds
+
+  defp wait_seconds!(other) do
+    raise ArgumentError,
+          "invalid :wait_seconds option #{inspect(other)}. Expected a non-negative integer"
+  end
+
+  defp ensure_target(resource, attachment_name) do
+    case Pipeline.resolve(resource, attachment_name) do
+      {:ok, target} -> {:ok, target}
+      {:error, {:unknown_attachment, _}} = error -> error
+    end
+  end
+
+  defp ensure_variant_def(target, variant_name) do
+    case Enum.find(target.attachment.variants || [], &(&1.name == variant_name)) do
+      nil -> {:error, {:unknown_variant, variant_name}}
+      variant_def -> {:ok, variant_def}
+    end
+  end
+
+  # The caller's read: no library context, so policies apply as to any read
+  defp read_opts(opts) do
+    opts
+    |> Keyword.take([:actor, :tenant, :authorize?, :context, :scope, :tracer])
+    |> Keyword.put(:reuse_values?, false)
+  end
+
+  defp ensure_many(attachments, generate) do
+    attachments
+    |> Enum.reduce_while({:ok, []}, fn attachment, {:ok, variants} ->
+      case generate.(attachment) do
+        {:ok, nil} -> {:cont, {:ok, variants}}
+        {:ok, variant} -> {:cont, {:ok, [variant | variants]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, variants} -> {:ok, Enum.reverse(variants)}
+      error -> error
+    end
+  end
+
+  # No file, or a blob the caller may not read
+  defp ensure_one(nil, _variant_def, _target, _scope, _wait_ms), do: {:ok, nil}
+  defp ensure_one(%{blob: nil}, _variant_def, _target, _scope, _wait_ms), do: {:ok, nil}
+
+  defp ensure_one(%{blob: blob}, variant_def, target, scope, wait_ms) do
+    case AshStorage.VariantGenerator.generate_or_wait(
+           blob,
+           variant_def,
+           target,
+           scope,
+           :ensure,
+           wait_ms
+         ) do
+      {:ok, variant} -> {:ok, variant}
+      {:error, reason} when reason in [:not_accepted, :not_applicable] -> {:ok, nil}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
   Run a specific analyzer on a blob, downloading the file from storage if needed.
 
   `name` is the analyzer's name, as an atom or a string, such as

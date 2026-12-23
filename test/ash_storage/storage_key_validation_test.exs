@@ -184,7 +184,8 @@ defmodule AshStorage.StorageKeyValidationTest do
                  blob,
                  variant_def,
                  target,
-                 %AshStorage.Pipeline.Scope{}
+                 %AshStorage.Pipeline.Scope{},
+                 :request
                )
 
       assert AshStorage.Service.Test.list_keys() == [key]

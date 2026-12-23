@@ -139,7 +139,7 @@ defmodule AshStorage.ServiceStateTest do
     [variant_def] = target.attachment.variants
 
     assert {:ok, generated} =
-             AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{})
+             AshStorage.VariantGenerator.generate(source, variant_def, target, %Scope{}, :request)
 
     refute Map.has_key?(generated.ash_storage, "service")
     refute Map.has_key?(Ash.get!(AshStorage.Test.Blob, variant.id).ash_storage, "service")
