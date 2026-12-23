@@ -1,7 +1,7 @@
 defmodule AshStorage.Service.AzureBlobTest do
   use ExUnit.Case, async: true
 
-  import AshStorage.Test.Helpers, only: [source: 1, read: 3, url!: 3, url!: 4]
+  import AshStorage.Test.Helpers, only: [source: 1, source: 2, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Error.Invalid
   alias AshStorage.Service.AzureBlob
@@ -805,6 +805,24 @@ defmodule AshStorage.Service.AzureBlobTest do
       [put_request] = recorded_requests(server_state)
       assert put_request.headers["content-md5"] == md5
       assert put_request.headers["x-ms-blob-content-md5"] == md5
+    end
+
+    test "sends the source's content type, and the option's only for a source without one",
+         %{endpoint_url: endpoint_url, server_state: server_state} do
+      with_option = http_context(endpoint_url, content_type: "text/csv")
+
+      for {source, ctx} <- [
+            {source("x", content_type: "image/png"), with_option},
+            {source("x", content_type: "image/png"), http_context(endpoint_url)},
+            {source("x"), with_option},
+            {source("x", content_type: ""), with_option},
+            {source("x"), http_context(endpoint_url)}
+          ] do
+        assert {:ok, _} = AzureBlob.upload("typed.bin", source, ctx)
+      end
+
+      assert Enum.map(recorded_requests(server_state), & &1.headers["content-type"]) ==
+               ["image/png", "image/png", "text/csv", "text/csv", nil]
     end
 
     test "surfaces unexpected download statuses as errors", %{endpoint_url: endpoint_url} do

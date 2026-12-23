@@ -8,6 +8,11 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
 - **S3 endpoint.** If `AWS_ENDPOINT_URL_S3` is set and the service has no
   `:endpoint_url`, requests now go to that endpoint, as presigned URLs
   already did. Set `:endpoint_url` to choose another.
+- **Azure content type.** If an Azure service sets `content_type:`, each file
+  is now stored with the type it was attached with, which is
+  `application/octet-stream` when none was given, and the option applies only
+  to an upload with no type at all. Nothing to change unless one type for
+  every file was meant; then give that type when attaching.
 
 ## Serving plugs now download by default
 
