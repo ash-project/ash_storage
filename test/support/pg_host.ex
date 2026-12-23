@@ -6,7 +6,8 @@ defmodule AshStorage.Test.PgHost do
   # Options:
   #
   #   * `:storage` - the storage resources: a module that holds them as `Blob`
-  #     and `Attachment`, or `{blob, attachment}`
+  #     and `Attachment`, or `{blob, attachment}`; the host names the
+  #     attachment resource
   #   * `:attachments` - `has_one_attached` attachments, by name or as
   #     `{name, opts}`
   #   * `:service` - default `:test`
@@ -22,7 +23,7 @@ defmodule AshStorage.Test.PgHost do
   alias AshStorage.Test.StorageResources
 
   defmacro __using__(opts) do
-    {blob, attachment} = storage(Keyword.fetch!(opts, :storage), __CALLER__)
+    attachment = attachment(Keyword.fetch!(opts, :storage), __CALLER__)
     multitenancy = Keyword.get(opts, :multitenancy)
 
     resource_opts =
@@ -52,7 +53,6 @@ defmodule AshStorage.Test.PgHost do
 
       storage do
         service(unquote(Keyword.get(opts, :service, :test)))
-        blob_resource(unquote(blob))
         attachment_resource(unquote(attachment))
         unquote_splicing(attachments)
       end
@@ -69,10 +69,8 @@ defmodule AshStorage.Test.PgHost do
     end
   end
 
-  defp storage({blob, attachment}, _caller), do: {blob, attachment}
+  defp attachment({_blob, attachment}, _caller), do: attachment
 
-  defp storage(module, caller) do
-    module = Macro.expand(module, caller)
-    {Module.concat(module, Blob), Module.concat(module, Attachment)}
-  end
+  defp attachment(module, caller),
+    do: module |> Macro.expand(caller) |> Module.concat(Attachment)
 end

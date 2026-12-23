@@ -160,7 +160,6 @@ defmodule AshStorage.EnsureVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.EnsureVariantTest.HiddenTypeBlob
       attachment_resource AshStorage.EnsureVariantTest.HiddenTypeAttachment
 
       has_one_attached :doc do
@@ -191,7 +190,6 @@ defmodule AshStorage.EnsureVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.EnsureVariantTest.Storage.Blob
       attachment_resource AshStorage.EnsureVariantTest.Storage.Attachment
 
       has_one_attached :doc do
@@ -240,7 +238,6 @@ defmodule AshStorage.EnsureVariantTest do
       storage do
         service :test
         serve_through :app
-        blob_resource Module.concat(storage, Blob)
         attachment_resource Module.concat(storage, Attachment)
 
         has_one_attached :doc do

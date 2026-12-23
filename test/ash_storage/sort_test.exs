@@ -39,7 +39,6 @@ defmodule AshStorage.SortTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
       has_many_attached :documents, sort: [{:blob_id, :asc}]
@@ -68,7 +67,6 @@ defmodule AshStorage.SortTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
       has_many_attached :documents do
@@ -99,7 +97,6 @@ defmodule AshStorage.SortTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.SortTest.SortAttachment)
 
       has_many_attached :documents

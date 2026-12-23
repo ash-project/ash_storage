@@ -13,7 +13,6 @@ defmodule AshStorage.Test.ConfigurablePost do
     # tests redefine `:configurable` and `:mirrored_documents` in the blob
     # resource's configuration
     service(:configurable)
-    blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.PolymorphicAttachment)
 
     has_one_attached(:avatar)

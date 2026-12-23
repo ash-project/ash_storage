@@ -49,7 +49,6 @@ defmodule AshStorage.VariantUrlsTest do
 
     storage do
       service :test
-      blob_resource AshStorage.VariantUrlsTest.Storage.Blob
       attachment_resource AshStorage.VariantUrlsTest.Storage.Attachment
 
       has_one_attached :doc do
@@ -182,7 +181,6 @@ defmodule AshStorage.VariantUrlsTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.VariantUrlsTest.HiddenTypeBlob
       attachment_resource AshStorage.VariantUrlsTest.HiddenTypeAttachment
 
       has_one_attached :doc do

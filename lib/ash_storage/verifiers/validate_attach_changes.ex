@@ -20,7 +20,7 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
   def verify(dsl_state) do
     resource = Spark.Dsl.Verifier.get_persisted(dsl_state, :module)
     attachments = dsl_state |> AshStorage.Info.attachments() |> Enum.map(& &1.name)
-    blob_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :blob_resource)
+    blob_resource = AshStorage.Info.storage_blob_resource!(dsl_state)
 
     dsl_state
     |> Ash.Resource.Info.actions()
@@ -95,7 +95,7 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
           "attach_blob/2 takes one signed blob id, a string: declare it as " <>
           "`argument #{inspect(argument.name)}, :string`" <> array_note(argument.type)
 
-      blob_resource && is_nil(AshStorage.BlobResource.Info.signing_secret(blob_resource)) ->
+      is_nil(AshStorage.BlobResource.Info.signing_secret(blob_resource)) ->
         "action #{inspect(action.name)} attaches #{inspect(opts[:attachment])} from a signed " <>
           "blob id, which #{inspect(blob_resource)} verifies with its signing_secret, but it " <>
           "has none. Set signing_secret in its blob section"

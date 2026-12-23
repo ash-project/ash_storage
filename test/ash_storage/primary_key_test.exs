@@ -29,7 +29,6 @@ defmodule AshStorage.PrimaryKeyTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.PrimaryKeyTest.Storage.Attachment)
 
       has_one_attached(:cover)
@@ -58,7 +57,6 @@ defmodule AshStorage.PrimaryKeyTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.PrimaryKeyTest.Storage.Attachment)
     end
 
@@ -124,7 +122,6 @@ defmodule AshStorage.PrimaryKeyTest do
 
           storage do
             service(:test)
-            blob_resource(AshStorage.Test.Blob)
             attachment_resource(AshStorage.PrimaryKeyTest.Storage.Attachment)
 
             has_one_attached(:cover)

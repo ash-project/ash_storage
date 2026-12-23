@@ -49,23 +49,21 @@ defmodule AshStorage.Test.CompileError do
 
   Options:
 
-    * `:storage` - a module that holds the storage resources, as `Blob` and
+    * `:storage` - a module that holds the attachment resource, as
       `Attachment`; or
-    * `:blob` and `:attachment` - the storage resources, by default
-      `AshStorage.Test.Blob` and `AshStorage.Test.Attachment`
+    * `:attachment` - the attachment resource, by default
+      `AshStorage.Test.Attachment`
     * `:service` - the host's service, `:test` by default; `nil` leaves it out
     * `:body` - further sections
   """
   def host(module, entries, opts \\ []) do
     storage = Keyword.get(opts, :storage, AshStorage.Test)
-    blob = Keyword.get(opts, :blob, Module.concat(storage, Blob))
     attachment = Keyword.get(opts, :attachment, Module.concat(storage, Attachment))
     service = Keyword.get(opts, :service, :test)
 
     resource(module, [AshStorage], """
     storage do
       #{if service, do: "service #{inspect(service)}"}
-      blob_resource #{inspect(blob)}
       attachment_resource #{inspect(attachment)}
       #{entries}
     end

@@ -30,7 +30,6 @@ defmodule AshStorage.PruneVariantsAttachEtsTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.PruneVariantsAttachEtsTest.Storage.Blob)
       attachment_resource(AshStorage.PruneVariantsAttachEtsTest.Storage.Attachment)
 
       has_one_attached(:plain)

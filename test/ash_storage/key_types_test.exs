@@ -41,7 +41,6 @@ defmodule AshStorage.KeyTypesTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.KeyTypesTest.StringBlob.Storage.Blob)
       attachment_resource(AshStorage.KeyTypesTest.StringBlob.Storage.Attachment)
 
       has_one_attached :cover do
@@ -79,7 +78,6 @@ defmodule AshStorage.KeyTypesTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.KeyTypesTest.IntegerBlob.Storage.Blob)
       attachment_resource(AshStorage.KeyTypesTest.IntegerBlob.Storage.Attachment)
 
       has_one_attached :cover do
@@ -129,7 +127,6 @@ defmodule AshStorage.KeyTypesTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.KeyTypesTest.Poly.Attachment)
 
       has_one_attached(:doc)
@@ -162,7 +159,6 @@ defmodule AshStorage.KeyTypesTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.KeyTypesTest.Poly.Attachment)
 
       has_one_attached(:doc)
@@ -229,7 +225,6 @@ defmodule AshStorage.KeyTypesTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.KeyTypesTest.GuardedAttachment)
 
       has_one_attached(:doc)
@@ -507,7 +502,6 @@ defmodule AshStorage.KeyTypesTest do
 
           storage do
             service(:test)
-            blob_resource(AshStorage.Test.Blob)
             attachment_resource(AshStorage.KeyTypesTest.Poly.Attachment)
             has_one_attached(:doc)
           end
@@ -538,7 +532,6 @@ defmodule AshStorage.KeyTypesTest do
 
           storage do
             service(:test)
-            blob_resource(AshStorage.Test.Blob)
             attachment_resource(AshStorage.KeyTypesTest.IntegerKeyed.Attachment)
             has_one_attached(:cover_image)
           end
@@ -568,7 +561,6 @@ defmodule AshStorage.KeyTypesTest do
 
           storage do
             service(:test)
-            blob_resource(AshStorage.Test.Blob)
             attachment_resource(AshStorage.KeyTypesTest.SlugKeyed.Attachment)
             has_one_attached(:cover_image)
           end

@@ -19,7 +19,6 @@ defmodule AshStorage.Test.ServicePost do
 
       storage do
         service(unquote(service))
-        blob_resource(AshStorage.Test.Blob)
         attachment_resource(AshStorage.Test.PolymorphicAttachment)
 
         has_one_attached(:cover_image)

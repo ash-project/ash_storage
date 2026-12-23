@@ -88,7 +88,6 @@ defmodule AshStorage.IdentitiesTest do
 
       storage do
         service(:test)
-        blob_resource(blob)
         attachment_resource(attachment)
 
         has_one_attached :cover do
@@ -176,7 +175,6 @@ defmodule AshStorage.IdentitiesTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.IdentitiesTest.HiddenBlob)
       attachment_resource(AshStorage.IdentitiesTest.Hidden.Attachment)
 
       has_one_attached :fixed do
@@ -256,7 +254,6 @@ defmodule AshStorage.IdentitiesTest do
 
       storage do
         service(:test)
-        blob_resource(Module.concat([AshStorage.IdentitiesTest, name, Blob]))
         attachment_resource(Module.concat([AshStorage.IdentitiesTest, name, Attachment]))
 
         has_one_attached :fixed do

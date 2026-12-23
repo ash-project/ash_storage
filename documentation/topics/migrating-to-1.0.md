@@ -19,6 +19,9 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   file is attached. To keep it made on the first request, add
   `generate: :on_demand` to the variant; the attachment needs
   `serve_through :app`.
+- **`blob_resource` of a host.** Delete the `blob_resource` line from each
+  host's `storage` section. The host uses the blob resource its
+  `attachment_resource` names.
 
 ## Serving plugs now download by default
 
@@ -384,9 +387,8 @@ removes the old file the same way `purge_<name>` does.
   purge, and elsewhere the blob and its file were removed under that row.
   Each attachment resource now defines a module
   `AshStorage.Registry.Attachments.<YourResource>` in your application, which
-  tools that list modules will show. A host's `blob_resource` has to be the one
-  its `attachment_resource` names: a host with another one no longer
-  compiles, and the error names the blob resource to use.
+  tools that list modules will show. A host uses the blob resource its
+  `attachment_resource` names.
 - `purge_<name>` and a replacement delete the files after the transaction
   commits, as the `dependent` option already did, or leave them to the
   trigger's job; see the next section. A failure later in the same action no
@@ -2157,7 +2159,6 @@ end
 # after: the host
 storage do
   service :primary
-  blob_resource MyApp.Storage.Blob
   attachment_resource MyApp.Storage.Attachment
 
   has_one_attached :avatar, service: :avatars

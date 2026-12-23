@@ -27,7 +27,6 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
 
     storage do
       service(:mirrored)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.Service.MirrorAttachmentTest.Storage.Attachment)
 
       # `:upper` is generated on demand, which needs the application to

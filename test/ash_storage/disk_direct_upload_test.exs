@@ -37,7 +37,6 @@ defmodule AshStorage.DiskDirectUploadTest do
 
     storage do
       service :local
-      blob_resource AshStorage.DiskDirectUploadTest.Storage.Blob
       attachment_resource AshStorage.DiskDirectUploadTest.Storage.Attachment
 
       has_one_attached :notes do

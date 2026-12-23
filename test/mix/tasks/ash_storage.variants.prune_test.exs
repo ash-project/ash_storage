@@ -36,7 +36,6 @@ defmodule Mix.Tasks.AshStorage.Variants.PruneTest do
 
     storage do
       service(:test)
-      blob_resource(Mix.Tasks.AshStorage.Variants.PruneTest.Storage.Blob)
       attachment_resource(Mix.Tasks.AshStorage.Variants.PruneTest.Storage.Attachment)
 
       has_one_attached :cover do

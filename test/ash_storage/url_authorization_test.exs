@@ -90,7 +90,6 @@ defmodule AshStorage.UrlAuthorizationTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.UrlAuthorizationTest.Blob)
       attachment_resource(AshStorage.UrlAuthorizationTest.Attachment)
 
       has_one_attached :doc do
@@ -184,7 +183,6 @@ defmodule AshStorage.UrlAuthorizationTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.UrlAuthorizationTest.ContextBlob)
       attachment_resource(AshStorage.UrlAuthorizationTest.ContextAttachment)
 
       has_one_attached :doc do
@@ -257,7 +255,6 @@ defmodule AshStorage.UrlAuthorizationTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.UrlAuthorizationTest.AdminAttachment)
       has_one_attached(:doc)
     end

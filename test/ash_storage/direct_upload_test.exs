@@ -79,7 +79,6 @@ defmodule AshStorage.DirectUploadTest do
 
     storage do
       service(:counting)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.DirectUploadTest.Storage.Attachment)
 
       has_one_attached(:plain)
@@ -124,7 +123,6 @@ defmodule AshStorage.DirectUploadTest do
 
     storage do
       service(:form)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.DirectUploadTest.Storage.Attachment)
 
       has_one_attached(:form)
@@ -204,7 +202,6 @@ defmodule AshStorage.DirectUploadTest do
 
     storage do
       service :test
-      blob_resource AshStorage.DirectUploadTest.FailingStorage.Blob
       attachment_resource AshStorage.DirectUploadTest.FailingStorage.Attachment
       has_one_attached :cover
     end
@@ -282,7 +279,6 @@ defmodule AshStorage.DirectUploadTest do
 
     storage do
       service :test
-      blob_resource AshStorage.DirectUploadTest.RefusingStorage.Blob
       attachment_resource AshStorage.DirectUploadTest.RefusingStorage.Attachment
       has_one_attached :cover
     end
@@ -950,7 +946,6 @@ defmodule AshStorage.DirectUploadTest do
 
           storage do
             service(:test)
-            blob_resource(AshStorage.DirectUploadTest.NoSecret.Blob)
             attachment_resource(AshStorage.DirectUploadTest.NoSecret.Attachment)
             has_one_attached(:cover)
           end

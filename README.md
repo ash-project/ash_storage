@@ -116,7 +116,6 @@ defmodule MyApp.Post do
 
   storage do
     service :local
-    blob_resource MyApp.StorageBlob
     attachment_resource MyApp.StorageAttachment
 
     has_one_attached :cover_image
@@ -272,7 +271,6 @@ end
 ```elixir
 storage do
   service :local
-  blob_resource MyApp.StorageBlob
   attachment_resource MyApp.StorageAttachment
 
   # an attachment can name another service of the blob resource

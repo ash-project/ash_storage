@@ -13,7 +13,6 @@ defmodule MyApp.Post do
     extensions: [AshStorage]
 
   storage do
-    blob_resource MyApp.StorageBlob
     attachment_resource MyApp.StorageAttachment
 
     has_one_attached :cover_image

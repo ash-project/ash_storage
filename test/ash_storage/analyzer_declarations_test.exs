@@ -92,7 +92,6 @@ defmodule AshStorage.AnalyzerDeclarationsTest do
 
       storage do
         service(:test)
-        blob_resource(AshStorage.AnalyzerDeclarationsTest.Shared.Blob)
         attachment_resource(attachment)
 
         has_one_attached :doc do

@@ -23,7 +23,6 @@ defmodule AshStorage.AnalyzerNamesTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AnalyzerNamesTest.Storage.Attachment)
 
       has_one_attached :file do
