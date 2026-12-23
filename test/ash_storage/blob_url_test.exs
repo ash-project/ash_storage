@@ -9,12 +9,6 @@ defmodule AshStorage.BlobUrlTest do
   alias AshStorage.Pipeline.Rows
   alias AshStorage.Token
 
-  defmodule NoUrlService do
-    @moduledoc false
-    # Grants nothing, `:url` included
-    use AshStorage.Test.StubService
-  end
-
   defmodule UrlOnlyService do
     @moduledoc false
     # Grants `:url` and not `:url_disposition`
@@ -35,7 +29,7 @@ defmodule AshStorage.BlobUrlTest do
       attachment: false,
       base_url: "/storage/blobs",
       services: [
-        no_url: {AshStorage.BlobUrlTest.NoUrlService, []},
+        no_url: {AshStorage.Test.NoUrlService, []},
         url_only: {AshStorage.BlobUrlTest.UrlOnlyService, []},
         capturing: {AshStorage.Test.ContextCapturingService, []},
         disk:
@@ -50,7 +44,7 @@ defmodule AshStorage.BlobUrlTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       attachment: false,
-      services: [no_url: {AshStorage.BlobUrlTest.NoUrlService, []}]
+      services: [no_url: {AshStorage.Test.NoUrlService, []}]
   end
 
   defmodule NoSecret do
@@ -59,7 +53,7 @@ defmodule AshStorage.BlobUrlTest do
       attachment: false,
       base_url: "/storage/blobs",
       signing_secret: nil,
-      services: [no_url: {AshStorage.BlobUrlTest.NoUrlService, []}]
+      services: [no_url: {AshStorage.Test.NoUrlService, []}]
   end
 
   defmodule TenMinutes do

@@ -1,7 +1,7 @@
 defmodule AshStorage.ValidateServiceTest do
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
+  import AshStorage.Test.CompileError
 
   alias AshStorage.Verifiers.ValidateService
 
@@ -27,33 +27,7 @@ defmodule AshStorage.ValidateServiceTest do
   # it with what the compile printed
   defp compile(name, storage) do
     module = Module.concat(__MODULE__, name)
-
-    output =
-      capture_io(:stderr, fn ->
-        Code.compile_string("""
-        defmodule #{inspect(module)} do
-          use Ash.Resource,
-            domain: AshStorage.Test.OpenDomain,
-            data_layer: Ash.DataLayer.Ets,
-            extensions: [AshStorage]
-
-          ets do
-            private? true
-          end
-
-          storage do
-            blob_resource AshStorage.ValidateServiceTest.Storage.Blob
-            attachment_resource AshStorage.ValidateServiceTest.Storage.Attachment
-            #{storage}
-          end
-
-          attributes do
-            uuid_primary_key :id
-          end
-        end
-        """)
-      end)
-
+    output = compile(host(module, storage, storage: Storage, service: nil))
     {module, output}
   end
 

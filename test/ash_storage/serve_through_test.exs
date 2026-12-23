@@ -10,15 +10,6 @@ defmodule AshStorage.ServeThroughTest do
   alias AshStorage.Operations
   alias AshStorage.Token
 
-  defmodule NoUrl do
-    @moduledoc false
-    # Stores as `AshStorage.Service.Test` does, and gives no URLs
-    use AshStorage.Test.DelegatingService
-
-    @impl true
-    def capabilities(_ctx), do: [:logical_checksum, :range]
-  end
-
   defmodule Counting do
     @moduledoc false
     # `AshStorage.Service.Test`, telling the test process of each `url/3`
@@ -38,7 +29,7 @@ defmodule AshStorage.ServeThroughTest do
       base_url: "/blobs",
       app_url_lifetime: {10, :minute},
       services: [
-        no_url: {AshStorage.ServeThroughTest.NoUrl, []},
+        no_url: {AshStorage.Test.NoUrlService, []},
         counting: {AshStorage.ServeThroughTest.Counting, []},
         capturing: {AshStorage.Test.ContextCapturingService, []}
       ]
@@ -57,7 +48,7 @@ defmodule AshStorage.ServeThroughTest do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       host: AshStorage.ServeThroughTest.Plain,
-      services: [no_url: {AshStorage.ServeThroughTest.NoUrl, []}]
+      services: [no_url: {AshStorage.Test.NoUrlService, []}]
   end
 
   defmodule NoSecret do

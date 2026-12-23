@@ -1,7 +1,7 @@
 defmodule AshStorage.BlobResource.ValidateServicesTest do
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
+  import AshStorage.Test.CompileError
 
   alias AshStorage.BlobResource.Verifiers.ValidateServices
 
@@ -9,33 +9,11 @@ defmodule AshStorage.BlobResource.ValidateServicesTest do
   # `use_opts`; returns it with what the compile printed
   defp compile(name, use_opts, services) do
     module = Module.concat(__MODULE__, name)
+    {module, compile(source(module, use_opts, services))}
+  end
 
-    output =
-      capture_io(:stderr, fn ->
-        Code.compile_string("""
-        defmodule #{inspect(module)} do
-          use Ash.Resource,
-            #{use_opts}
-            domain: AshStorage.Test.OpenDomain,
-            data_layer: Ash.DataLayer.Ets,
-            extensions: [AshStorage.BlobResource]
-
-          ets do
-            private? true
-          end
-
-          services do
-            #{services}
-          end
-
-          attributes do
-            uuid_primary_key :id
-          end
-        end
-        """)
-      end)
-
-    {module, output}
+  defp source(module, use_opts, services) do
+    resource(module, [AshStorage.BlobResource], "services do\n #{services}\n end", use: use_opts)
   end
 
   test "a name without a definition needs otp_app" do
@@ -75,10 +53,8 @@ defmodule AshStorage.BlobResource.ValidateServicesTest do
           {NotKeyword, ~s({AshStorage.Service.Disk, ["very-secret"]})},
           {Triple, ~s({AshStorage.Service.Disk, [root: "very-secret"], :extra})}
         ] do
-      error =
-        assert_raise Spark.Error.DslError, fn ->
-          compile(name, "", "service :local, #{definition}")
-        end
+      module = Module.concat(__MODULE__, name)
+      error = compile_error(source(module, "", "service :local, #{definition}"))
 
       assert Exception.message(error) =~ "expected"
       refute Exception.message(error) =~ "very-secret"

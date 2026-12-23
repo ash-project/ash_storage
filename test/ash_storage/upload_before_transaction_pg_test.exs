@@ -83,32 +83,13 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
   # write for a record titled "fail"
   defmodule UndeletablePost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:failing_delete)
-      blob_resource(AshStorage.UploadBeforeTransactionPgTest.Undeletable.Blob)
-      attachment_resource(AshStorage.UploadBeforeTransactionPgTest.Undeletable.Attachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.UploadBeforeTransactionPgTest.Undeletable,
+      attachments: [:cover_image],
+      service: :failing_delete,
+      defaults: [:read, :destroy]
 
     actions do
-      defaults [:read, :destroy]
-
       create :create_with_cover do
         accept [:title]
         argument :cover_image, :file, allow_nil?: true
@@ -125,21 +106,11 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
 
   defmodule ProbePost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.UploadBeforeTransactionPgTest.Probe,
+      service: :probe
 
     storage do
-      service(:probe)
-      blob_resource(AshStorage.UploadBeforeTransactionPgTest.Probe.Blob)
-      attachment_resource(AshStorage.UploadBeforeTransactionPgTest.Probe.Attachment)
-
       has_one_attached(:cover_image)
       has_one_attached(:back_image)
 
@@ -154,14 +125,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
       end
     end
 
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
     actions do
-      defaults [:read, :destroy, create: [:title]]
-
       update :attach_both do
         require_atomic? false
         argument :cover_image, :file, allow_nil?: true

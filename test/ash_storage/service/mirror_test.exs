@@ -4,7 +4,7 @@ defmodule AshStorage.Service.MirrorTest do
 
   import AshStorage.Test.Helpers, only: [source: 1, mismatched_source: 1, read: 3]
 
-  import ExUnit.CaptureIO
+  import AshStorage.Test.CompileError
 
   alias AshStorage.Error.{Denied, NotFound, Unavailable}
   alias AshStorage.Service.Context
@@ -446,35 +446,17 @@ defmodule AshStorage.Service.MirrorTest do
     defp compile(name, services) do
       module = Module.concat(__MODULE__, name)
 
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule #{inspect(module)} do
-            use Ash.Resource,
-              otp_app: :ash_storage,
-              domain: AshStorage.Test.OpenDomain,
-              data_layer: Ash.DataLayer.Ets,
-              extensions: [AshStorage.BlobResource]
+      body = """
+      services do
+        service :one, {AshStorage.Service.Test, []}
+        service :inner, {AshStorage.Service.Mirror, primary: :one}
+        service :configured
+        #{services}
+      end
+      """
 
-            ets do
-              private? true
-            end
-
-            services do
-              service :one, {AshStorage.Service.Test, []}
-              service :inner, {AshStorage.Service.Mirror, primary: :one}
-              service :configured
-              #{services}
-            end
-
-            attributes do
-              uuid_primary_key :id
-            end
-          end
-          """)
-        end)
-
-      {module, output}
+      source = resource(module, [AshStorage.BlobResource], body, use: "otp_app: :ash_storage,")
+      {module, compile(source)}
     end
 
     defp verify(module),

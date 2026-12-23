@@ -25,32 +25,12 @@ defmodule AshStorage.DependentPgTest do
 
   defmodule SyncPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.DependentPgTest.Sync,
+      attachments: [:cover_image]
 
     storage do
-      service(:test)
-      blob_resource(AshStorage.DependentPgTest.Sync.Blob)
-      attachment_resource(AshStorage.DependentPgTest.Sync.Attachment)
-
-      has_one_attached(:cover_image)
       has_many_attached(:documents, dependent: :detach)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
     end
   end
 
@@ -65,32 +45,9 @@ defmodule AshStorage.DependentPgTest do
 
   defmodule KeptPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.Test.PgBlob)
-      attachment_resource(AshStorage.DependentPgTest.Kept.Attachment)
-
-      has_one_attached(:cover_image, dependent: false)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage: {AshStorage.Test.PgBlob, AshStorage.DependentPgTest.Kept.Attachment},
+      attachments: [cover_image: [dependent: false]]
   end
 
   # Attachment rows that may be read and created but never destroyed
@@ -129,32 +86,10 @@ defmodule AshStorage.DependentPgTest do
 
   defmodule LockedPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.DependentPgTest.Sync.Blob)
-      attachment_resource(AshStorage.DependentPgTest.LockedAttachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage:
+        {AshStorage.DependentPgTest.Sync.Blob, AshStorage.DependentPgTest.LockedAttachment},
+      attachments: [:cover_image]
   end
 
   @rules ["NO ACTION", "RESTRICT", "CASCADE", "SET NULL"]
@@ -358,32 +293,10 @@ defmodule AshStorage.DependentPgTest do
 
   defmodule SweptPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.DependentPgTest.Swept)
-      attachment_resource(AshStorage.DependentPgTest.SweptStorage.Attachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage:
+        {AshStorage.DependentPgTest.Swept, AshStorage.DependentPgTest.SweptStorage.Attachment},
+      attachments: [:cover_image]
   end
 
   # A blob resource with AshOban whose only trigger on `:purge_blob` has
@@ -435,32 +348,10 @@ defmodule AshStorage.DependentPgTest do
 
   defmodule RenamedPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.DependentPgTest.Renamed)
-      attachment_resource(AshStorage.DependentPgTest.RenamedStorage.Attachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage:
+        {AshStorage.DependentPgTest.Renamed, AshStorage.DependentPgTest.RenamedStorage.Attachment},
+      attachments: [:cover_image]
   end
 
   describe "the asynchronous purge" do
@@ -561,32 +452,9 @@ defmodule AshStorage.DependentPgTest do
 
   defmodule AnalyzersOnlyPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.DependentPgTest.AnalyzersOnly.Blob)
-      attachment_resource(AshStorage.DependentPgTest.AnalyzersOnly.Attachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.DependentPgTest.AnalyzersOnly,
+      attachments: [:cover_image]
   end
 
   test "without a trigger named :purge_blob the destroy purges at once, AshOban or not" do

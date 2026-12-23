@@ -4,6 +4,7 @@ defmodule AshStorage.AttachmentHostsTest do
   # record type a host had before 1.0.
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.CompileError
   import AshStorage.Test.Helpers, only: [source: 1]
 
   require Ash.Query
@@ -200,50 +201,20 @@ defmodule AshStorage.AttachmentHostsTest do
   # Compiles an attachment resource with `entries` in its `attachment`
   # section and returns the error its compile raises
   defp compile_attachment(name, entries) do
-    assert_raise Spark.Error.DslError, fn ->
-      Code.compile_string("""
-      defmodule #{inspect(Module.concat(__MODULE__, Macro.camelize("#{name}_attachment")))} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage.AttachmentResource]
-
-        attachment do
-          blob_resource(AshStorage.Test.Blob)
-          #{entries}
-        end
-
-        attributes do
-          uuid_primary_key :id
-        end
-      end
-      """)
+    Module.concat(__MODULE__, Macro.camelize("#{name}_attachment"))
+    |> resource([AshStorage.AttachmentResource], """
+    attachment do
+      blob_resource AshStorage.Test.Blob
+      #{entries}
     end
+    """)
+    |> compile_error()
   end
 
   # Compiles a host over `attachment` and returns the error its compile raises
   defp compile_host(name, attachment) do
-    assert_raise Spark.Error.DslError, fn ->
-      Code.compile_string("""
-      defmodule #{inspect(Module.concat(__MODULE__, Macro.camelize("#{name}")))} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage]
-
-        storage do
-          service(:test)
-          blob_resource(AshStorage.Test.Blob)
-          attachment_resource(#{inspect(attachment)})
-
-          has_one_attached(:cover)
-        end
-
-        attributes do
-          uuid_primary_key :id
-        end
-      end
-      """)
-    end
+    Module.concat(__MODULE__, Macro.camelize("#{name}"))
+    |> host("has_one_attached :cover", attachment: attachment)
+    |> compile_error()
   end
 end

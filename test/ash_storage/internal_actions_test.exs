@@ -4,6 +4,8 @@ defmodule AshStorage.InternalActionsTest do
   # read action of AshOban triggers on the generated actions.
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.CompileError
+
   alias AshStorage.Operations
 
   @read_shapes [
@@ -184,7 +186,7 @@ defmodule AshStorage.InternalActionsTest do
       test "with #{case_name} compiles and reads through #{inspect(expected)}" do
         name = unquote(case_name) |> String.replace(~r/\W+/, "_")
         module = Module.concat(__MODULE__, Macro.camelize("trigger_#{name}_blob"))
-        compile_string(trigger_blob(module, unquote(read_action)))
+        compile(trigger_blob(module, unquote(read_action)))
 
         assert [%{name: :purge, read_action: unquote(expected)}] =
                  AshOban.Info.oban_triggers(module)
@@ -240,7 +242,7 @@ defmodule AshStorage.InternalActionsTest do
 
     test "a host with an :oban variant over a blob resource without that trigger does not compile" do
       blob = Module.concat(__MODULE__, PurgeOnlyBlob)
-      compile_string(trigger_blob(blob, "read_action :read_blobs"))
+      compile(trigger_blob(blob, "read_action :read_blobs"))
 
       error =
         oban_host_error(
@@ -264,7 +266,7 @@ defmodule AshStorage.InternalActionsTest do
     test "a host with an :oban analyzer whose trigger has another name does not compile" do
       blob = Module.concat(__MODULE__, AnalyzeElsewhereBlob)
 
-      compile_string(
+      compile(
         trigger_blob(blob, "read_action :read_blobs", "", {:analyze, :run_pending_analyzers})
       )
 
@@ -288,7 +290,7 @@ defmodule AshStorage.InternalActionsTest do
 
     test "a trigger on a generated action under another name is not the library's" do
       module = Module.concat(__MODULE__, TriggerElsewhere)
-      compile_string(trigger_blob(module, "read_action :read_blobs"))
+      compile(trigger_blob(module, "read_action :read_blobs"))
 
       assert AshStorage.Pipeline.Triggers.declared?(module, :purge_blob) == false
     end
@@ -302,7 +304,7 @@ defmodule AshStorage.InternalActionsTest do
 
         error =
           assert_raise Spark.Error.DslError, fn ->
-            compile_string(
+            compile(
               trigger_blob(module, "read_action :read_blobs", "update :touch", {name, :touch})
             )
           end
@@ -324,7 +326,7 @@ defmodule AshStorage.InternalActionsTest do
 
       error =
         assert_raise Spark.Error.DslError, fn ->
-          compile_string(
+          compile(
             trigger_blob(module, "read_action :read_blobs", "", {:purge_blob, :purge_blob, ""})
           )
         end
@@ -343,7 +345,7 @@ defmodule AshStorage.InternalActionsTest do
 
       error =
         assert_raise Spark.Error.DslError, fn ->
-          compile_string(
+          compile(
             trigger_blob(module, "read_action :read_blobs", "", {:sweep_blob, :sweep_blob, ""})
           )
         end
@@ -362,7 +364,7 @@ defmodule AshStorage.InternalActionsTest do
 
       error =
         assert_raise Spark.Error.DslError, fn ->
-          compile_string(
+          compile(
             trigger_blob(
               module,
               "read_action :read_blobs",
@@ -391,9 +393,7 @@ defmodule AshStorage.InternalActionsTest do
 
         error =
           assert_raise Spark.Error.DslError, fn ->
-            compile_string(
-              trigger_blob(module, "read_action :read_blobs", "", {name, action, ""})
-            )
+            compile(trigger_blob(module, "read_action :read_blobs", "", {name, action, ""}))
           end
 
         assert error.path == [:oban, :triggers, name]
@@ -411,9 +411,7 @@ defmodule AshStorage.InternalActionsTest do
     test "under another name, on :purge_blob without a where, compiles" do
       module = Module.concat(__MODULE__, UnboundSweepBlob)
 
-      compile_string(
-        trigger_blob(module, "read_action :read_blobs", "", {:sweep, :purge_blob, ""})
-      )
+      compile(trigger_blob(module, "read_action :read_blobs", "", {:sweep, :purge_blob, ""}))
 
       assert %{name: :sweep, where: nil} = AshOban.Info.oban_trigger(module, :sweep)
     end
@@ -421,9 +419,7 @@ defmodule AshStorage.InternalActionsTest do
     test "on the action of its name compiles and is the library's" do
       module = Module.concat(__MODULE__, TriggerNamed)
 
-      compile_string(
-        trigger_blob(module, "read_action :read_blobs", "", {:purge_blob, :purge_blob})
-      )
+      compile(trigger_blob(module, "read_action :read_blobs", "", {:purge_blob, :purge_blob}))
 
       assert AshStorage.Pipeline.Triggers.declared?(module, :purge_blob)
     end
@@ -488,116 +484,63 @@ defmodule AshStorage.InternalActionsTest do
   # Compiles a host over `blob` with `attachment` in its storage section, and
   # returns the error its compile raises
   defp oban_host_error(name, blob, attachment) do
-    module = Module.concat(__MODULE__, Macro.camelize("#{name}"))
-
-    assert_raise Spark.Error.DslError, fn ->
-      compile_string("""
-      defmodule #{inspect(module)} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage]
-
-        storage do
-          service(:test)
-          blob_resource(#{inspect(blob)})
-          attachment_resource(AshStorage.InternalActionsTest.Storage.Attachment)
-
-          #{attachment}
-        end
-
-        attributes do
-          uuid_primary_key :id
-        end
-      end
-      """)
-    end
+    Module.concat(__MODULE__, Macro.camelize("#{name}"))
+    |> host(attachment,
+      blob: blob,
+      attachment: AshStorage.InternalActionsTest.Storage.Attachment
+    )
+    |> compile_error()
   end
 
   # Compiles a blob or attachment resource with `actions` in its actions
   # section, and returns it
   defp compile(kind, name, opts \\ []) do
     module = Module.concat(__MODULE__, Macro.camelize("#{name}_#{kind}"))
-    compile_string(resource(kind, module, opts[:actions] || ""))
+    compile(source(kind, module, opts[:actions] || ""))
     module
   end
 
   defp compile_error(kind, name, opts) do
     module = Module.concat(__MODULE__, Macro.camelize("#{name}_#{kind}"))
-
-    assert_raise Spark.Error.DslError, fn ->
-      compile_string(resource(kind, module, opts[:actions] || ""))
-    end
+    compile_error(source(kind, module, opts[:actions] || ""))
   end
 
-  defp resource(kind, module, actions) do
+  defp source(kind, module, actions) do
     {extension, section} =
       case kind do
         :blob ->
-          {"AshStorage.BlobResource", "blob do\n end"}
+          {AshStorage.BlobResource, "blob do\n end"}
 
         :attachment ->
-          {"AshStorage.AttachmentResource",
+          {AshStorage.AttachmentResource,
            "attachment do\n blob_resource AshStorage.Test.Blob\n end"}
       end
 
-    """
-    defmodule #{inspect(module)} do
-      use Ash.Resource,
-        domain: AshStorage.Test.OpenDomain,
-        data_layer: Ash.DataLayer.Ets,
-        extensions: [#{extension}]
+    resource(module, [extension], """
+    #{section}
 
-      ets do
-        private? true
-      end
-
-      #{section}
-
-      attributes do
-        uuid_primary_key :id
-      end
-
-      actions do
-        #{actions}
-      end
+    actions do
+      #{actions}
     end
-    """
+    """)
   end
 
   defp compile_host_error(name, declaration) do
-    module = Module.concat(__MODULE__, Macro.camelize("#{name}"))
-
-    assert_raise Spark.Error.DslError, fn ->
-      compile_string("""
-      defmodule #{inspect(module)} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage]
-
-        storage do
-          service(:test)
-          blob_resource(AshStorage.Test.Blob)
-          attachment_resource(AshStorage.Test.Attachment)
-
-          has_one_attached :cover do
-            variant :thumb, AshStorage.Test.UppercaseVariant, generate: :eager
-          end
-        end
-
-        #{declaration}
+    Module.concat(__MODULE__, Macro.camelize("#{name}"))
+    |> host(
+      """
+      has_one_attached :cover do
+        variant :thumb, AshStorage.Test.UppercaseVariant, generate: :eager
       end
-      """)
-    end
+      """,
+      body: declaration
+    )
+    |> compile_error()
   end
 
   defp compile_trigger_error(name, read_action, actions \\ "") do
     module = Module.concat(__MODULE__, Macro.camelize("#{name}_blob"))
-
-    assert_raise Spark.Error.DslError, fn ->
-      compile_string(trigger_blob(module, read_action, actions))
-    end
+    compile_error(trigger_blob(module, read_action, actions))
   end
 
   defp trigger_blob(module, read_action, actions \\ "", trigger \\ {:purge, :purge_blob}) do
@@ -607,46 +550,25 @@ defmodule AshStorage.InternalActionsTest do
         {name, action, where} -> {name, action, where}
       end
 
-    """
-    defmodule #{inspect(module)} do
-      use Ash.Resource,
-        domain: AshStorage.Test.OpenDomain,
-        data_layer: Ash.DataLayer.Ets,
-        extensions: [AshStorage.BlobResource, AshOban]
+    resource(module, [AshStorage.BlobResource, AshOban], """
+    blob do
+    end
 
-      ets do
-        private? true
-      end
-
-      blob do
-      end
-
-      oban do
-        triggers do
-          trigger #{inspect(name)} do
-            action #{inspect(action)}
-            #{read_action}
-            #{where}
-            scheduler_module_name #{inspect(module)}.Scheduler
-            worker_module_name #{inspect(module)}.Worker
-          end
+    oban do
+      triggers do
+        trigger #{inspect(name)} do
+          action #{inspect(action)}
+          #{read_action}
+          #{where}
+          scheduler_module_name #{inspect(module)}.Scheduler
+          worker_module_name #{inspect(module)}.Worker
         end
       end
-
-      attributes do
-        uuid_primary_key :id
-      end
-
-      actions do
-        #{actions}
-      end
     end
-    """
-  end
 
-  # Spark prints a verifier's error as a warning; none is expected here, so the
-  # output is captured only to keep a failing compile's noise out of the run
-  defp compile_string(code) do
-    ExUnit.CaptureIO.capture_io(:stderr, fn -> Code.compile_string(code) end)
+    actions do
+      #{actions}
+    end
+    """)
   end
 end

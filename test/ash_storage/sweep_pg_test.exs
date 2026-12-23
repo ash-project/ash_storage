@@ -50,38 +50,10 @@ defmodule AshStorage.SweepPgTest do
 
   defmodule TenantedPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.SweepPgTest.Tenanted.Blob)
-      attachment_resource(AshStorage.SweepPgTest.Tenanted.Attachment)
-
-      has_one_attached(:cover)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.SweepPgTest.Tenanted,
+      attachments: [:cover],
+      multitenancy: :attribute
   end
 
   for {post, storage} <- [
@@ -92,32 +64,9 @@ defmodule AshStorage.SweepPgTest do
       ] do
     defmodule Module.concat(__MODULE__, post) do
       @moduledoc false
-      use Ash.Resource,
-        domain: AshStorage.Test.OpenDomain,
-        data_layer: AshPostgres.DataLayer,
-        extensions: [AshStorage]
-
-      postgres do
-        table "posts"
-        repo(AshStorage.TestRepo)
-      end
-
-      storage do
-        service(:test)
-        blob_resource(Module.concat(storage, Blob))
-        attachment_resource(Module.concat(storage, Attachment))
-
-        has_one_attached(:cover)
-      end
-
-      attributes do
-        uuid_primary_key :id
-        attribute :title, :string, allow_nil?: false, public?: true
-      end
-
-      actions do
-        defaults [:read, :destroy, create: [:title]]
-      end
+      use AshStorage.Test.PgHost,
+        storage: {Module.concat(storage, Blob), Module.concat(storage, Attachment)},
+        attachments: [:cover]
     end
   end
 

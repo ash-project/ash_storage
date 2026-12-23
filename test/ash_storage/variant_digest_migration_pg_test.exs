@@ -87,21 +87,10 @@ defmodule AshStorage.VariantDigestMigrationPgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.VariantDigestMigrationPgTest
 
     storage do
-      service(:test)
-      blob_resource(AshStorage.VariantDigestMigrationPgTest.Blob)
-      attachment_resource(AshStorage.VariantDigestMigrationPgTest.Attachment)
-
       has_one_attached :cover do
         variant(:thumb, {AshStorage.Test.UppercaseVariant, suffix: "!"}, generate: :eager)
         variant(:plain, AshStorage.Test.UppercaseVariant, generate: :eager)
@@ -113,15 +102,6 @@ defmodule AshStorage.VariantDigestMigrationPgTest do
           generate: :eager
         )
       end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
     end
   end
 

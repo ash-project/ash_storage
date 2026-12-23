@@ -74,33 +74,16 @@ defmodule AshStorage.IdentitiesPgTest do
 
     defmodule Module.concat([__MODULE__, name, Post]) do
       @moduledoc false
-      use Ash.Resource,
-        domain: AshStorage.Test.OpenDomain,
-        data_layer: AshPostgres.DataLayer,
-        extensions: [AshStorage]
-
-      postgres do
-        table "posts"
-        repo(AshStorage.TestRepo)
-      end
+      use AshStorage.Test.PgHost,
+        storage:
+          {Module.concat([AshStorage.IdentitiesPgTest, name, Blob]),
+           Module.concat([AshStorage.IdentitiesPgTest, name, Attachment])},
+        service: :elsewhere
 
       storage do
-        service(:elsewhere)
-        blob_resource(Module.concat([AshStorage.IdentitiesPgTest, name, Blob]))
-        attachment_resource(Module.concat([AshStorage.IdentitiesPgTest, name, Attachment]))
-
         has_one_attached :fixed do
           path(fn _ctx, _changeset -> "fixed/pg" end)
         end
-      end
-
-      attributes do
-        uuid_primary_key :id
-        attribute :title, :string, allow_nil?: false, public?: true
-      end
-
-      actions do
-        defaults [:read, :destroy, create: [:title]]
       end
     end
   end
@@ -219,63 +202,21 @@ defmodule AshStorage.IdentitiesPgTest do
 
   defmodule NoReadPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.IdentitiesPgTest.NoReadPost.Storage.Blob)
-      attachment_resource(AshStorage.IdentitiesPgTest.NoReadPost.Storage.Attachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.IdentitiesPgTest.NoReadPost.Storage,
+      attachments: [:cover_image],
+      defaults: [:destroy, create: [:title]]
   end
 
   defmodule ArgReadPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage],
-      primary_read_warning?: false
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.IdentitiesPgTest.ArgReadPost.Storage.Blob)
-      attachment_resource(AshStorage.IdentitiesPgTest.ArgReadPost.Storage.Attachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.IdentitiesPgTest.ArgReadPost.Storage,
+      attachments: [:cover_image],
+      defaults: [:destroy, create: [:title]],
+      resource: [primary_read_warning?: false]
 
     actions do
-      defaults [:destroy, create: [:title]]
-
       read :by_title do
         primary? true
         argument :title, :string, allow_nil?: false
