@@ -331,7 +331,7 @@ defmodule AshStorage.RegistryTest do
 
       error =
         assert_raise ArgumentError, fn ->
-          AshStorage.Pipeline.link(record, %{}, target, %AshStorage.Pipeline.Scope{})
+          AshStorage.Pipeline.link(record, %{}, target, %AshStorage.Pipeline.Scope{}, [])
         end
 
       assert Exception.message(error) ==

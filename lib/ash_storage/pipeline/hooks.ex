@@ -128,8 +128,13 @@ defmodule AshStorage.Pipeline.Hooks do
     with true <- changeset.valid?,
          {:ok, target} <- Pipeline.resolve(changeset.resource, attachment_name) do
       case prepare_input(input, target, scope, changeset) do
-        {:ok, blob, origin} ->
-          put_state(changeset, key, %{blob: blob, target: target, origin: origin})
+        {:ok, blob, origin, generated} ->
+          put_state(changeset, key, %{
+            blob: blob,
+            target: target,
+            origin: origin,
+            generated: generated
+          })
 
         {:error, reason, blob} ->
           changeset
@@ -161,10 +166,11 @@ defmodule AshStorage.Pipeline.Hooks do
 
   defp link(changeset, record, context, key, {blob_key, attachment_key}, nested?) do
     case changeset.context[@state][key] do
-      %{blob: blob, target: target, origin: origin} ->
+      %{blob: blob, target: target, origin: origin} = entry ->
         scope = Scope.from_change(changeset, context)
+        generated = Map.get(entry, :generated, [])
 
-        with {:ok, linked} <- link_blob(record, blob, target, scope, origin, key),
+        with {:ok, linked} <- link_blob(record, blob, target, scope, origin, key, generated),
              {:ok, linked} <- analyze_later(origin, linked, target, scope),
              {:ok, blob} <- start_background(origin, linked, target, scope) do
           {:ok,
@@ -181,8 +187,8 @@ defmodule AshStorage.Pipeline.Hooks do
 
   # A blob adopted from a signed id that was marked for purge after it was
   # confirmed is refused as the id would have been refused a moment earlier
-  defp link_blob(record, blob, target, scope, origin, key) do
-    case Pipeline.link(record, blob, target, scope) do
+  defp link_blob(record, blob, target, scope, origin, key, generated) do
+    case Pipeline.link(record, blob, target, scope, generated) do
       {:error, :blob_not_found} when origin in [:adopted, :linked] ->
         {:error, input_error(:invalid_signed_blob_id, key)}
 
@@ -230,8 +236,8 @@ defmodule AshStorage.Pipeline.Hooks do
            }),
          {:ok, blob, :stored} <- Pipeline.store(source, target, scope, changeset) do
       with {:ok, blob} <- Pipeline.analyze(blob, source, target, scope),
-           :ok <- Pipeline.generate_eager(blob, target, scope) do
-        {:ok, blob, :stored}
+           {:ok, generated} <- Pipeline.generate_eager(blob, target, scope) do
+        {:ok, blob, :stored, generated}
       else
         {:error, reason} -> {:error, reason, blob}
       end
@@ -243,12 +249,12 @@ defmodule AshStorage.Pipeline.Hooks do
 
     case Pipeline.adopt(signed_id, target, scope, record) do
       {:ok, blob, :linked} ->
-        {:ok, blob, :linked}
+        {:ok, blob, :linked, []}
 
       {:ok, blob, :adopted} ->
         with {:ok, blob} <- Pipeline.analyze(blob, :remote, target, scope),
-             :ok <- Pipeline.generate_eager(blob, target, scope) do
-          {:ok, blob, :adopted}
+             {:ok, generated} <- Pipeline.generate_eager(blob, target, scope) do
+          {:ok, blob, :adopted, generated}
         end
 
       {:error, _} = error ->
@@ -308,7 +314,7 @@ defmodule AshStorage.Pipeline.Hooks do
 
   # A blob this record already had started its background work when it
   # came. On a create the record is unknown before the write, as on an
-  # upsert, so only `link/4` can tell that the row was there already.
+  # upsert, so only `link/5` can tell that the row was there already.
   defp start_background(:linked, %{blob: blob}, _target, _scope), do: {:ok, blob}
   defp start_background(_origin, %{kept?: true, blob: blob}, _target, _scope), do: {:ok, blob}
 

@@ -25,7 +25,7 @@ defmodule AshStorage.Pipeline.Sweep do
     scope = Scope.from_opts(opts)
     attachment_resources = Info.attachment_resources(blob_resource)
 
-    with :ok <- check_tenancy(blob_resource, attachment_resources),
+    with :ok <- check_tenancy(blob_resource, attachment_resources, "sweep"),
          {:ok, marked} <- purge_marked(blob_resource, opts, limit, dry_run?, scope),
          {:ok, unattached} <- unattached(blob_resource, attachment_resources, scope, limit) do
       if dry_run? do
@@ -36,9 +36,14 @@ defmodule AshStorage.Pipeline.Sweep do
     end
   end
 
-  # A tenant's sweep reads the attachment rows of that tenant only, so a blob
-  # resource and its attachment resources have to agree on tenancy
-  defp check_tenancy(blob_resource, attachment_resources) do
+  @doc """
+  A call for one tenant reads the attachment rows of that tenant only, so a
+  blob resource and its attachment resources have to agree on tenancy.
+  `verb` names what is refused in the error.
+  """
+  @spec check_tenancy(Ash.Resource.t(), [Ash.Resource.t()], String.t()) ::
+          :ok | {:error, String.t()}
+  def check_tenancy(blob_resource, attachment_resources, verb) do
     strategy = Ash.Resource.Info.multitenancy_strategy(blob_resource)
 
     case Enum.find(
@@ -50,9 +55,9 @@ defmodule AshStorage.Pipeline.Sweep do
 
       other ->
         {:error,
-         "AshStorage does not sweep #{inspect(blob_resource)}: its attachment resource " <>
+         "AshStorage does not #{verb} #{inspect(blob_resource)}: its attachment resource " <>
            "#{inspect(other)} is multitenant by #{inspect(Ash.Resource.Info.multitenancy_strategy(other))} " <>
-           "and the blob resource by #{inspect(strategy)}, so the sweep could not see every " <>
+           "and the blob resource by #{inspect(strategy)}, so the #{verb} could not see every " <>
            "row that references a blob"}
     end
   end
