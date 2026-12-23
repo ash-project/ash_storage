@@ -3,6 +3,12 @@
 This guide lists the changes on the way to 1.0 that need action, newest last.
 [What is stable in 1.x](stability.md) lists what 1.x releases keep.
 
+## Procedures
+
+- **S3 endpoint.** If `AWS_ENDPOINT_URL_S3` is set and the service has no
+  `:endpoint_url`, requests now go to that endpoint, as presigned URLs
+  already did. Set `:endpoint_url` to choose another.
+
 ## Serving plugs now download by default
 
 What changed in `AshStorage.Plug.DiskServe`:
