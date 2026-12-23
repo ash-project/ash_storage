@@ -35,22 +35,25 @@ defmodule AshStorage.VariantGenerator do
   #
   # A call that ends without a result, by an exception, an exit or a throw,
   # marks its row as a failure does. A claimant that dies, such as the
-  # process of a request whose client left, cannot: a watcher does. It is a
-  # process that monitors the claimant from before the claim until the call
-  # returns, linked to neither. When the claimant dies holding the claim, it
-  # puts the row back to `:pending` under the row's lock, if the row still
-  # carries the claim's token, and deletes the object under the claim's key;
-  # a claim taken over meanwhile is left alone. A job's last attempt marks
-  # the row `:failed` instead, as a failure there does, so that the
-  # scheduler does not take it up again. The watcher runs in the claim's
-  # scope, as the claim did. Inside a transaction the caller opened there is
-  # no watcher: the claim rolls back with the claimant. A released row is
-  # `:pending`, open to the next call, and due to the `:generate_variant`
-  # trigger where the blob resource has one, whose job then generates it
-  # whatever the variant's mode. A release that fails is logged, and the
-  # death of the node releases nothing; then the row waits for
-  # `variant_timeout`, as before. A file that cannot be deleted is logged
-  # too; the row is released all the same.
+  # process of a request whose client left, cannot: a watcher does. Without
+  # it one visitor who leaves a page early would keep the variant from
+  # everyone: its row would stay `:processing` until `variant_timeout`, 15
+  # minutes by default, and each request for it would wait and get `503`.
+  # The watcher is a process that monitors the claimant from before the
+  # claim until the call returns, linked to neither. When the claimant dies
+  # holding the claim, it puts the row back to `:pending` under the row's
+  # lock, if the row still carries the claim's token, and deletes the object
+  # under the claim's key; a claim taken over meanwhile is left alone. A
+  # job's last attempt marks the row `:failed` instead, as a failure there
+  # does, so that the scheduler does not take it up again. The watcher runs
+  # in the claim's scope, as the claim did. Inside a transaction the caller
+  # opened there is no watcher: the claim rolls back with the claimant. A
+  # released row is `:pending`, open to the next call, and due to the
+  # `:generate_variant` trigger where the blob resource has one, whose job
+  # then generates it whatever the variant's mode. A release that fails is
+  # logged, and the death of the node releases nothing; then the row waits
+  # for `variant_timeout`, as before. A file that cannot be deleted is
+  # logged too; the row is released all the same.
 
   require Ash.Query
   require Logger
