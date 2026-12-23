@@ -2,7 +2,9 @@
 
 An attachment declares which files it takes: how large they may be, and
 of which content types. A file that breaks a rule is refused before it
-reaches the service, and no blob row is written for it.
+reaches the service, and no blob row is written for it. The options are
+in the [`has_one_attached`](../dsls/DSL-AshStorage.md#storage-has_one_attached)
+DSL reference.
 
 ```elixir
 storage do

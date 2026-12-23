@@ -51,6 +51,8 @@ No new file can be stored under such a key.
 
 ## Choosing keys with `path`
 
+The option is [`path`](../dsls/DSL-AshStorage.md#storage-has_one_attached-path) in the DSL reference.
+
 ```elixir
 has_one_attached :avatar do
   path fn _ctx, _changeset ->

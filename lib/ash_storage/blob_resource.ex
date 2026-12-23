@@ -117,7 +117,7 @@ defmodule AshStorage.BlobResource do
   transaction, and writes the analyzer's entry from that row, so outcomes
   recorded at the same time do not undo each other. It is not atomic. An
   `analyzer` the blob has no entry for is an `Ash.Error.Changes.InvalidArgument`
-  and writes nothing. Each outcome is a write of its own: the
+  and writes nothing. Each outcome is written separately: the
   `:run_pending_analyzers` action has no transaction, so an outcome recorded
   before a later analyzer fails stays.
 
@@ -156,10 +156,12 @@ defmodule AshStorage.BlobResource do
       end
 
   AshStorage enqueues its jobs on the triggers named `:purge_blob`,
-  `:run_pending_analyzers`, `:generate_variant` and `:sweep_blob`, and
-  each must run the action of its name: a trigger with one of these names
-  that runs another action does not compile, and neither does one named
-  `:run_pending_variants` or running it, which `:generate_variant` replaced.
+  `:run_pending_analyzers` and `:generate_variant`. It enqueues none on a
+  trigger named `:sweep_blob`, which runs on the schedule you give it (see
+  below). Each of the four must run the action of its name: a trigger with
+  one of these names that runs another action does not compile, and neither
+  does one named `:run_pending_variants` or running it, which
+  `:generate_variant` replaced.
   A trigger's `where` picks the blobs its job is for: `state == :purging`
   for `:purge_blob`, `pending_analyzers == true` for
   `:run_pending_analyzers`, `variant_due` for `:generate_variant` and
