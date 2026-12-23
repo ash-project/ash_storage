@@ -29,13 +29,13 @@ defmodule AshStorage.Pipeline.BlobUrl do
 
       :service ->
         with {:ok, service} <- AshStorage.Pipeline.Service.for_blob(blob, scope) do
-          service_url(blob, service, disposition)
+          service_url(blob, service, disposition, expires_in)
         end
 
       nil ->
         with {:ok, {module, ctx} = service} <- AshStorage.Pipeline.Service.for_blob(blob, scope) do
           if AshStorage.Pipeline.Service.granted?(module, ctx, :url),
-            do: service_url(blob, service, disposition),
+            do: service_url(blob, service, disposition, expires_in),
             else: app_url(blob, scope, disposition, expires_in)
         end
     end
@@ -54,7 +54,7 @@ defmodule AshStorage.Pipeline.BlobUrl do
   def for_attachment(blob, %Scope{} = scope, %AshStorage.Pipeline.Target{} = target) do
     case destination(blob, scope, target) do
       {:ok, :app} -> app_url(blob, scope, nil, nil)
-      {:ok, {:service, service}} -> service_url(blob, service, nil)
+      {:ok, {:service, service}} -> service_url(blob, service, nil, nil)
       {:error, _} = error -> error
     end
   end
@@ -104,12 +104,14 @@ defmodule AshStorage.Pipeline.BlobUrl do
   end
 
   # A disposition needs the service's `:url_disposition`, as for a
-  # redirect of `AshStorage.Plug.Blobs`; the lifetime is the service's.
-  defp service_url(blob, {module, ctx}, disposition) do
+  # redirect of `AshStorage.Plug.Blobs`; `expires_in` limits the lifetime
+  # the service gives the URL.
+  defp service_url(blob, {module, ctx}, disposition, expires_in) do
     options = %AshStorage.Service.UrlOptions{
       disposition: disposition,
       filename: blob.filename,
-      content_type: blob.content_type
+      content_type: blob.content_type,
+      expires_in: expires_in
     }
 
     with :ok <- disposition_granted(module, ctx, disposition) do

@@ -778,10 +778,15 @@ defmodule AshStorage.Operations do
     `AshStorage.Error.Unsupported`. An application URL carries it to the
     plug, whose `:inline` list still decides whether a file is shown in the
     page.
-  - `:expires_in` - seconds an application URL is valid, a positive integer
-    (default: the blob resource's `app_url_lifetime`). It may be longer or
-    shorter; a mount's `:max_lifetime_seconds` is what refuses a URL. A
-    service URL keeps the service's lifetime.
+  - `:expires_in` - seconds the URL is valid, a positive integer. An
+    application URL lives that long, longer or shorter than the blob
+    resource's `app_url_lifetime`, which is the default; a mount's
+    `:max_lifetime_seconds` is what refuses a URL. For a service URL it is
+    an upper limit: the URL lives the shorter of it and the service's
+    lifetime. A service that cannot limit its URL, such as Azure with a
+    configured SAS token, returns `AshStorage.Error.Unsupported`, and one
+    whose URLs never expire, such as an unsigned Disk URL or the plain URL
+    of an S3 object, ignores it.
   - `:actor` - the current actor
   - `:tenant` - the current tenant; without one, the tenant of the blob's row
   - `:scope` - a value implementing `Ash.Scope.ToOpts` that supplies the
