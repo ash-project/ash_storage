@@ -28,6 +28,11 @@ defmodule AshStorage.BlobState do
   `:state`, is apart from the namespaces. The service gets it in
   `ctx.state`, and `update_service/3` rewrites it, for example to wrap a
   file's key with another key before the old one is retired.
+
+  The state and the namespaces can hold secrets, such as a file's wrapped
+  key: do not log them, or put them in an error. `inspect/1` of a blob
+  leaves its `ash_storage` attribute out, but a value read from it, or a
+  changeset that sets it, shows what it holds.
   """
 
   alias AshStorage.Pipeline.{Scope, State}

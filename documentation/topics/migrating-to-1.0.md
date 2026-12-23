@@ -1,6 +1,7 @@
 # Migrating to 1.0
 
 This guide lists the changes on the way to 1.0 that need action, newest last.
+[What is stable in 1.x](stability.md) lists what 1.x releases keep.
 
 ## Serving plugs now download by default
 
