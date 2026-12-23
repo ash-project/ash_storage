@@ -1,15 +1,6 @@
 defmodule AshStorage.UrlTest do
   use AshStorage.StorageCase, async: false
 
-  defmodule NoUrl do
-    @moduledoc false
-    # Stores as `AshStorage.Service.Test` does, and gives no URLs.
-    use AshStorage.Test.DelegatingService
-
-    @impl true
-    def capabilities(_ctx), do: [:logical_checksum, :range]
-  end
-
   defp create_post!(title \\ "test post") do
     AshStorage.Test.Post
     |> Ash.Changeset.for_create(:create, %{title: title})
@@ -294,7 +285,7 @@ defmodule AshStorage.UrlTest do
     test "a service that does not grant :url fails the calculation" do
       use_service({AshStorage.Service.Test, []})
       {post, _blob, _variant} = variant_post_with_document!()
-      use_service({NoUrl, []})
+      use_service({AshStorage.Test.NoUrlService, []})
 
       for load <- [[document: [:url]], :document_eager_uppercase_url] do
         assert {:error, error} = Ash.load(post, load, reuse_values?: false)

@@ -1,6 +1,8 @@
 defmodule AshStorage.UploadRulesTest do
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.CompileError
+
   import AshStorage.Test.Helpers,
     only: [plug_upload: 2, plug_upload: 3, signed_id: 3, tmp_path: 1]
 
@@ -100,31 +102,7 @@ defmodule AshStorage.UploadRulesTest do
 
     test "refuses anything else when the resource compiles" do
       for value <- ["0", "-1", "{5, :mebibyte}", "{0, :megabyte}", "5.5", ":none", ~s("5MB")] do
-        module = Module.concat(__MODULE__, "Bad#{System.unique_integer([:positive])}")
-
-        error =
-          assert_raise Spark.Error.DslError, fn ->
-            Code.compile_string("""
-            defmodule #{inspect(module)} do
-              use Ash.Resource,
-                domain: AshStorage.Test.OpenDomain,
-                data_layer: Ash.DataLayer.Ets,
-                extensions: [AshStorage]
-
-              storage do
-                service :test
-                blob_resource AshStorage.Test.Blob
-                attachment_resource AshStorage.UploadRulesTest.Storage.Attachment
-                has_one_attached :file, max_size: #{value}
-              end
-
-              attributes do
-                uuid_primary_key :id
-              end
-            end
-            """)
-          end
-
+        error = compile_attachment("max_size: #{value}")
         assert Exception.message(error) =~ "max_size must be a positive integer of bytes"
       end
     end
@@ -277,29 +255,9 @@ defmodule AshStorage.UploadRulesTest do
   end
 
   defp compile_attachment(options) do
-    module = Module.concat(__MODULE__, "Bad#{System.unique_integer([:positive])}")
-
-    assert_raise Spark.Error.DslError, fn ->
-      Code.compile_string("""
-      defmodule #{inspect(module)} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage]
-
-        storage do
-          service :test
-          blob_resource AshStorage.Test.Blob
-          attachment_resource AshStorage.UploadRulesTest.Storage.Attachment
-          has_one_attached :file, #{options}
-        end
-
-        attributes do
-          uuid_primary_key :id
-        end
-      end
-      """)
-    end
+    Module.concat(__MODULE__, "Bad#{System.unique_integer([:positive])}")
+    |> host("has_one_attached :file, #{options}", attachment: Storage.Attachment)
+    |> compile_error()
   end
 
   describe "content_types" do

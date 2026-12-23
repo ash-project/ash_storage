@@ -21,21 +21,11 @@ defmodule AshStorage.RecordLockPgTest do
 
   defmodule Host do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.RecordLockPgTest,
+      defaults: [:read, create: [:title]]
 
     storage do
-      service(:test)
-      blob_resource(AshStorage.RecordLockPgTest.Blob)
-      attachment_resource(AshStorage.RecordLockPgTest.Attachment)
-
       has_many_attached(:files)
 
       # a variant with a different name on each, so that an attach through
@@ -53,14 +43,7 @@ defmodule AshStorage.RecordLockPgTest do
       end
     end
 
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
     actions do
-      defaults [:read, create: [:title]]
-
       # each writes the record's row, with its title, and attaches a blob
       for name <- [:gallery, :album, :cover] do
         update :"retitle_#{name}" do

@@ -56,24 +56,15 @@ defmodule AshStorage.VariantJobPgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
+    # the test service, which reports deletes of keys with no file
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.VariantJobPgTest,
+      service: :refusing,
+      defaults: [:read, create: [:title]]
 
     require Ash.Query
 
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
     storage do
-      # the test service, which reports deletes of keys with no file
-      service(:refusing)
-      blob_resource(AshStorage.VariantJobPgTest.Blob)
-      attachment_resource(AshStorage.VariantJobPgTest.Attachment)
-
       has_one_attached :report do
         variant(:upper, AshStorage.Test.UppercaseVariant, generate: :oban)
         variant(:broken, AshStorage.Test.FailingVariant, generate: :oban)
@@ -95,14 +86,7 @@ defmodule AshStorage.VariantJobPgTest do
       end
     end
 
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
     actions do
-      defaults [:read, create: [:title]]
-
       update :update_copy_blob do
         require_atomic? false
         argument :copy_blob_id, :string, allow_nil?: false

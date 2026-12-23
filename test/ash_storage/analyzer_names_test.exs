@@ -3,6 +3,8 @@ defmodule AshStorage.AnalyzerNamesTest do
   # name, and the names that do not compile.
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.CompileError
+
   alias AshStorage.Test.{ImageAnalyzer, TestAnalyzer}
 
   defmodule Storage do
@@ -101,29 +103,10 @@ defmodule AshStorage.AnalyzerNamesTest do
   end
 
   defp compile_host(name, analyzers) do
-    assert_raise Spark.Error.DslError, fn ->
-      Code.compile_string("""
-      defmodule #{inspect(Module.concat(__MODULE__, Macro.camelize("#{name}")))} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage]
-
-        storage do
-          service(:test)
-          blob_resource(AshStorage.Test.Blob)
-          attachment_resource(AshStorage.AnalyzerNamesTest.Storage.Attachment)
-
-          has_one_attached :file do
-            #{analyzers}
-          end
-        end
-
-        attributes do
-          uuid_primary_key :id
-        end
-      end
-      """)
-    end
+    Module.concat(__MODULE__, Macro.camelize("#{name}"))
+    |> host("has_one_attached :file do\n #{analyzers}\n end",
+      attachment: AshStorage.AnalyzerNamesTest.Storage.Attachment
+    )
+    |> compile_error()
   end
 end

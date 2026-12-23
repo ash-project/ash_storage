@@ -4,7 +4,7 @@ defmodule AshStorage.TenantServicesTest do
   # file. Changes the application's configuration.
   use AshStorage.StorageCase, async: false
 
-  import ExUnit.CaptureIO
+  import AshStorage.Test.CompileError
   import AshStorage.Test.Helpers, only: [prepared_blob!: 3, signed_id: 4]
 
   alias AshStorage.Error.Invalid
@@ -444,32 +444,13 @@ defmodule AshStorage.TenantServicesTest do
   end
 
   describe "refused" do
-    defp compile(source) do
-      capture_io(:stderr, fn -> Code.compile_string(source) end)
-    end
-
     defp blob_source(module, use_opts, services) do
-      """
-      defmodule #{inspect(module)} do
-        use Ash.Resource,
-          #{use_opts}
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage.BlobResource]
-
-        ets do
-          private? true
-        end
-
-        services do
-          #{services}
-        end
-
-        attributes do
-          uuid_primary_key :id
-        end
-      end
-      """
+      resource(
+        module,
+        [AshStorage.BlobResource],
+        "services do\n #{services}\n end",
+        use: use_opts
+      )
     end
 
     test "on a blob resource without multitenancy, when compiling" do

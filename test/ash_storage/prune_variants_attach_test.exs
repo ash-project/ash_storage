@@ -21,21 +21,10 @@ defmodule AshStorage.PruneVariantsAttachTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.PruneVariantsAttachTest.Storage
 
     storage do
-      service(:test)
-      blob_resource(AshStorage.PruneVariantsAttachTest.Storage.Blob)
-      attachment_resource(AshStorage.PruneVariantsAttachTest.Storage.Attachment)
-
       has_one_attached(:plain)
 
       has_one_attached :doc do
@@ -44,14 +33,7 @@ defmodule AshStorage.PruneVariantsAttachTest do
       end
     end
 
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
     actions do
-      defaults [:read, :destroy, create: [:title]]
-
       update :update_doc_blob do
         require_atomic? false
         argument :doc_blob_id, :string, allow_nil?: true

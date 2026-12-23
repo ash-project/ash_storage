@@ -4,6 +4,8 @@ defmodule AshStorage.AttributeVisibilityTest do
   # rest.
   use AshStorage.StorageCase, async: false
 
+  import AshStorage.Test.CompileError
+
   alias AshStorage.Pipeline.Rows
   alias AshStorage.Test.{Attachment, Blob, MultiAttachment, PolymorphicAttachment}
 
@@ -274,38 +276,15 @@ defmodule AshStorage.AttributeVisibilityTest do
     {extension, section} =
       case kind do
         :blob ->
-          {"AshStorage.BlobResource", "blob do\n end"}
+          {AshStorage.BlobResource, "blob do\n end"}
 
         :attachment ->
-          {"AshStorage.AttachmentResource",
+          {AshStorage.AttachmentResource,
            "attachment do\n blob_resource AshStorage.Test.Blob\n end"}
       end
 
     output =
-      ExUnit.CaptureIO.capture_io(:stderr, fn ->
-        Code.compile_string("""
-        defmodule #{inspect(module)} do
-          use Ash.Resource,
-            domain: AshStorage.Test.OpenDomain,
-            data_layer: Ash.DataLayer.Ets,
-            extensions: [#{extension}]
-
-          ets do
-            private? true
-          end
-
-          #{section}
-
-          attributes do
-            uuid_primary_key :id
-          end
-
-          actions do
-            #{actions}
-          end
-        end
-        """)
-      end)
+      compile(resource(module, [extension], "#{section}\n actions do\n #{actions}\n end"))
 
     {module, output}
   end

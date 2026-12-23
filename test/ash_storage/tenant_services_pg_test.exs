@@ -32,40 +32,16 @@ defmodule AshStorage.TenantServicesPgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.TenantServicesPgTest,
+      service: :disk,
+      multitenancy: :attribute
 
     storage do
-      service(:disk)
-      blob_resource(AshStorage.TenantServicesPgTest.Blob)
-      attachment_resource(AshStorage.TenantServicesPgTest.Attachment)
-
       has_one_attached :report do
         analyzer(AshStorage.Test.TestAnalyzer, analyze: :oban)
         variant(:upper, AshStorage.Test.UppercaseVariant, generate: :oban)
       end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
     end
   end
 

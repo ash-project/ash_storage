@@ -24,32 +24,9 @@ defmodule AshStorage.MarkThenPurgePgTest do
 
   defmodule SyncPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.MarkThenPurgePgTest.Sync.Blob)
-      attachment_resource(AshStorage.MarkThenPurgePgTest.Sync.Attachment)
-
-      has_one_attached(:cover_image, dependent: :purge)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.MarkThenPurgePgTest.Sync,
+      attachments: [cover_image: [dependent: :purge]]
   end
 
   defp attached!(host \\ SyncPost) do

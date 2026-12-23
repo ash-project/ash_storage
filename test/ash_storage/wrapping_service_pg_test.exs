@@ -64,21 +64,12 @@ defmodule AshStorage.WrappingServicePgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.WrappingServicePgTest.Storage,
+      service: :wrapped
 
     storage do
-      service(:wrapped)
       serve_through(:app)
-      blob_resource(AshStorage.WrappingServicePgTest.Storage.Blob)
-      attachment_resource(AshStorage.WrappingServicePgTest.Storage.Attachment)
 
       has_one_attached :doc do
         analyzer(:peek, AshStorage.WrappingServicePgTest.Peek, analyze: :eager)
@@ -94,14 +85,7 @@ defmodule AshStorage.WrappingServicePgTest do
       has_one_attached(:over_wrapped, service: :over_wrapped)
     end
 
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, public?: true
-    end
-
     actions do
-      defaults [:read, :destroy, create: [:title]]
-
       update :update_doc_blob do
         require_atomic? false
         argument :doc_blob_id, :string
