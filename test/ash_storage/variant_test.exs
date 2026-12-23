@@ -83,6 +83,57 @@ defmodule AshStorage.VariantTest do
   end
 
   describe "eager variant generation" do
+    defmodule DefaultStorage do
+      @moduledoc false
+      use AshStorage.Test.StorageResources, host: AshStorage.VariantTest.DefaultPost
+    end
+
+    defmodule DefaultPost do
+      @moduledoc false
+      use Ash.Resource,
+        domain: AshStorage.Test.OpenDomain,
+        data_layer: Ash.DataLayer.Ets,
+        extensions: [AshStorage]
+
+      ets do
+        private? true
+      end
+
+      storage do
+        service(:test)
+        blob_resource(AshStorage.VariantTest.DefaultStorage.Blob)
+        attachment_resource(AshStorage.VariantTest.DefaultStorage.Attachment)
+
+        # no `serve_through :app`: nothing would answer a first request
+        has_one_attached :document do
+          variant(:upper, AshStorage.Test.UppercaseVariant)
+        end
+      end
+
+      attributes do
+        uuid_primary_key :id
+      end
+
+      actions do
+        defaults [:read, :destroy, create: []]
+      end
+    end
+
+    test "a variant declared without `generate` is generated during attach" do
+      post = Ash.create!(DefaultPost, %{})
+
+      {:ok, %{blob: blob}} =
+        AshStorage.Operations.attach(post, :document, "hello",
+          filename: "h.txt",
+          content_type: "text/plain"
+        )
+
+      assert [%{variant_name: "upper", variant_status: :ready} = variant] =
+               Ash.load!(blob, :variants).variants
+
+      assert AshStorage.Service.Test.download(variant.key, []) == {:ok, "HELLO"}
+    end
+
     test "generates eager variants during attach" do
       post = create_post_with_document()
       blob = post.document.blob

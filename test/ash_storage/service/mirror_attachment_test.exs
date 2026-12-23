@@ -35,7 +35,7 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
       has_one_attached :doc do
         serve_through(:app)
         analyzer(AshStorage.Test.TestAnalyzer)
-        variant(:upper, AshStorage.Test.UppercaseVariant)
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :on_demand)
         variant(:eager_upper, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
     end

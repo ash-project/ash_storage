@@ -22,10 +22,10 @@ defmodule AshStorage.VariantDefinition do
       required: true
     ],
     generate: [
-      type: {:one_of, [:on_demand, :eager, :oban]},
+      type: {:one_of, [:eager, :oban, :on_demand]},
       doc:
-        "When to generate this variant. `:on_demand` on the first request to its URL, which needs `serve_through :app`; `:eager` during attach; `:oban` in a background job.",
-      default: :on_demand
+        "When to generate this variant. `:eager` during attach; `:oban` in a background job; `:on_demand` on the first request to its URL, which needs `serve_through :app`.",
+      default: :eager
     ],
     version: [
       type: {:or, [:integer, :string]},

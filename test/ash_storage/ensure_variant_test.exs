@@ -164,7 +164,7 @@ defmodule AshStorage.EnsureVariantTest do
       attachment_resource AshStorage.EnsureVariantTest.HiddenTypeAttachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.EnsureVariantTest.TextVariant
+        variant :upper, AshStorage.EnsureVariantTest.TextVariant, generate: :on_demand
       end
     end
 
@@ -195,11 +195,11 @@ defmodule AshStorage.EnsureVariantTest do
       attachment_resource AshStorage.EnsureVariantTest.Storage.Attachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.Test.UppercaseVariant
-        variant :broken, AshStorage.Test.FailingVariant
-        variant :too_large, AshStorage.EnsureVariantTest.TextFailure
-        variant :undecodable, AshStorage.EnsureVariantTest.ExceptionFailure
-        variant :long_error, AshStorage.EnsureVariantTest.LongFailure
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
+        variant :broken, AshStorage.Test.FailingVariant, generate: :on_demand
+        variant :too_large, AshStorage.EnsureVariantTest.TextFailure, generate: :on_demand
+        variant :undecodable, AshStorage.EnsureVariantTest.ExceptionFailure, generate: :on_demand
+        variant :long_error, AshStorage.EnsureVariantTest.LongFailure, generate: :on_demand
       end
 
       has_one_attached :eager_doc do
@@ -211,8 +211,8 @@ defmodule AshStorage.EnsureVariantTest do
       end
 
       has_many_attached :docs do
-        variant :upper, AshStorage.Test.UppercaseVariant
-        variant :broken, AshStorage.Test.FailingVariant
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
+        variant :broken, AshStorage.Test.FailingVariant, generate: :on_demand
       end
     end
 
@@ -244,7 +244,7 @@ defmodule AshStorage.EnsureVariantTest do
         attachment_resource Module.concat(storage, Attachment)
 
         has_one_attached :doc do
-          variant :upper, AshStorage.Test.UppercaseVariant
+          variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
         end
       end
 

@@ -55,7 +55,7 @@ defmodule AshStorage.Plug.BlobsVariantPgTest do
       serve_through(:app)
 
       has_one_attached :doc do
-        variant(:upper, AshStorage.Plug.BlobsVariantPgTest.HeldVariant)
+        variant(:upper, AshStorage.Plug.BlobsVariantPgTest.HeldVariant, generate: :on_demand)
       end
     end
   end

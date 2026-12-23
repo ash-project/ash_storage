@@ -202,7 +202,7 @@ variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`generate`](#storage-has_one_attached-variant-generate){: #storage-has_one_attached-variant-generate } | `:on_demand \| :eager \| :oban` | `:on_demand` | When to generate this variant. `:on_demand` on the first request to its URL, which needs `serve_through :app`; `:eager` during attach; `:oban` in a background job. |
+| [`generate`](#storage-has_one_attached-variant-generate){: #storage-has_one_attached-variant-generate } | `:eager \| :oban \| :on_demand` | `:eager` | When to generate this variant. `:eager` during attach; `:oban` in a background job; `:on_demand` on the first request to its URL, which needs `serve_through :app`. |
 | [`version`](#storage-has_one_attached-variant-version){: #storage-has_one_attached-variant-version } | `integer \| String.t` |  | Part of the variant's digest, with its name and options. Change it to generate the variant again when the module changes what it makes from the same options. Absent by default. |
 
 
@@ -332,7 +332,7 @@ variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`generate`](#storage-has_many_attached-variant-generate){: #storage-has_many_attached-variant-generate } | `:on_demand \| :eager \| :oban` | `:on_demand` | When to generate this variant. `:on_demand` on the first request to its URL, which needs `serve_through :app`; `:eager` during attach; `:oban` in a background job. |
+| [`generate`](#storage-has_many_attached-variant-generate){: #storage-has_many_attached-variant-generate } | `:eager \| :oban \| :on_demand` | `:eager` | When to generate this variant. `:eager` during attach; `:oban` in a background job; `:on_demand` on the first request to its URL, which needs `serve_through :app`. |
 | [`version`](#storage-has_many_attached-variant-version){: #storage-has_many_attached-variant-version } | `integer \| String.t` |  | Part of the variant's digest, with its name and options. Change it to generate the variant again when the module changes what it makes from the same options. Absent by default. |
 
 

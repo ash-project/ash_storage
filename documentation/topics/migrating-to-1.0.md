@@ -15,6 +15,10 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   every file was meant; then give that type when attaching.
 - **`expires_in`.** `blob_url/2` with `:expires_in` now also limits a signed
   service URL. Remove the option where the service's lifetime was meant.
+- **`generate`.** A variant declared without `generate` is now made when the
+  file is attached. To keep it made on the first request, add
+  `generate: :on_demand` to the variant; the attachment needs
+  `serve_through :app`.
 
 ## Serving plugs now download by default
 
@@ -482,7 +486,7 @@ no longer gets that record.
 
 What to do: review each attachment used with direct uploads. For large files
 declare `analyze: :oban` on its analyzers and `generate: :oban` on its
-variants, or leave variants on demand on an attachment served through the
+variants, or `generate: :on_demand` on an attachment served through the
 application (see "A variant's URL no longer generates it" below).
 
 ## Host resources need a single primary key attribute
@@ -2937,20 +2941,18 @@ What changed (#74):
 - Where they point at the service, a variant's URL is the service's URL of
   the variant once it is ready, and `nil` until then. A `generate: :oban`
   variant's URL is `nil` until its job has run.
-- So nothing would generate a variant with `generate: :on_demand`, which
-  is the default, on an attachment whose URLs point at the service. Such a
-  variant does not compile unless its attachment declares
-  `serve_through :app`, itself or through the `storage` section. The
-  error names the variant and the attachment. A service that makes no URLs
-  does not count: which service an attachment uses, and what it grants,
+- So nothing would generate a variant with `generate: :on_demand` on an
+  attachment whose URLs point at the service. Such a variant does not
+  compile unless its attachment declares `serve_through :app`, itself or
+  through the `storage` section. The error names the variant and the
+  attachment. A service that makes no URLs does not count: which service an attachment uses, and what it grants,
   can come from the configuration, so it is known at run time only.
 - `AshStorage.Operations.ensure_variant/4` generates the variants of a
   record's files when you call it.
 
-Who this affects: every application with a variant that declares no
-`generate` mode or `generate: :on_demand`; applications whose variant
-URLs, through the service, relied on the read to generate a variant that
-was missing, such as the variants of files attached before the variant
+Who this affects: every application with a variant that declares
+`generate: :on_demand`; applications whose variant URLs, through the
+service, relied on the read to generate a variant that was missing, such as the variants of files attached before the variant
 was declared, or of an `:oban` variant whose job has not run or failed.
 
 What to do:
@@ -2965,7 +2967,7 @@ What to do:
      serve_through :app
 
      has_one_attached :avatar do
-       variant :thumb, {MyApp.Thumbnail, width: 200}
+       variant :thumb, {MyApp.Thumbnail, width: 200}, generate: :on_demand
      end
    end
    ```

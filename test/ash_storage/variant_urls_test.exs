@@ -54,7 +54,7 @@ defmodule AshStorage.VariantUrlsTest do
 
       has_one_attached :doc do
         serve_through :app
-        variant :upper, AshStorage.Test.UppercaseVariant
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
         variant :eager, AshStorage.Test.UppercaseVariant, generate: :eager
         variant :image, AshStorage.VariantUrlsTest.ImageVariant
       end
