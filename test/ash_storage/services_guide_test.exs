@@ -27,14 +27,20 @@ defmodule AshStorage.ServicesGuideTest do
 
   defmodule Cipher do
     @moduledoc false
-    # Stands in for the encryption the guide leaves to the reader: a header,
-    # then the bytes reversed
-    def encrypt(plaintext), do: "enc:" <> reverse(plaintext)
-    def decrypt("enc:" <> ciphertext), do: reverse(ciphertext)
+    # Stands in for the encryption the guide leaves to the reader, and hides
+    # nothing: a header, then the bytes XORed with the file's key repeated.
+    # A file's key is wrapped by XORing it with its key id, repeated
+    def generate_key, do: :crypto.strong_rand_bytes(8)
+    def encrypt(plaintext, key), do: "enc:" <> mask(plaintext, key)
+    def decrypt("enc:" <> ciphertext, key), do: mask(ciphertext, key)
     def plaintext_size(size), do: size - 4
+    def wrap_key(key, key_id), do: mask(key, key_id)
+    def unwrap_key(wrapped, key_id), do: mask(wrapped, key_id)
 
-    defp reverse(binary),
-      do: binary |> :binary.bin_to_list() |> Enum.reverse() |> :binary.list_to_bin()
+    defp mask(data, key) do
+      pads = :binary.copy(key, div(byte_size(data), byte_size(key)) + 1)
+      :crypto.exor(data, binary_part(pads, 0, byte_size(data)))
+    end
   end
 
   # Compiled while this file loads, so that the guide's conformance modules
@@ -150,12 +156,19 @@ defmodule AshStorage.ServicesGuideTest do
     ctx =
       AshStorage.Service.Context.new(opts, service: :encrypted, blob_resource: EncryptedBlob)
 
-    assert {:ok, %{}} =
+    assert {:ok, %{state: %{"key_id" => "2026-12", "file_key" => wrapped} = state}} =
              EncryptedService.upload("a.txt", AshStorage.Service.Source.new("secret"), ctx)
 
-    assert File.read!(Path.join(root, "a.txt")) == "enc:terces"
+    file_key = Cipher.unwrap_key(Base.decode64!(wrapped), "2026-12")
+    assert File.read!(Path.join(root, "a.txt")) == Cipher.encrypt("secret", file_key)
+    refute File.read!(Path.join(root, "a.txt")) =~ "secret"
+
+    ctx = %{ctx | state: state}
     assert {:ok, %{byte_size: 6, checksum: nil}} = EncryptedService.head("a.txt", ctx)
     assert {:ok, ["secret"]} = EncryptedService.stream("a.txt", ctx, [])
+
+    assert {:error, %AshStorage.Error.Invalid{reason: :no_key}} =
+             EncryptedService.stream("a.txt", %{ctx | state: nil}, [])
   end
 
   test "the wrapping service keeps the inner state under \"inner\" and hands it back" do
@@ -164,17 +177,20 @@ defmodule AshStorage.ServicesGuideTest do
     )
 
     ctx =
-      AshStorage.Service.Context.new([inner: :files],
+      AshStorage.Service.Context.new([inner: :files, key_id: "2026-12"],
         service: :encrypted,
         blob_resource: EncryptedBlob
       )
 
     key = "guide/#{System.unique_integer([:positive])}.txt"
 
-    assert {:ok, %{state: %{"inner" => %{"stored_as" => ^key}} = state}} =
+    assert {:ok, %{state: %{"inner" => %{"stored_as" => ^key}, "file_key" => _} = state}} =
              EncryptedService.upload(key, AshStorage.Service.Source.new("data"), ctx)
 
     assert {:ok, _} = EncryptedService.head(key, %{ctx | state: state})
     assert AshStorage.Test.StatefulService.seen(:head, key) == %{"stored_as" => key}
+
+    assert {:ok, ["data"]} = EncryptedService.stream(key, %{ctx | state: state}, [])
+    assert AshStorage.Test.StatefulService.seen(:download, key) == %{"stored_as" => key}
   end
 end

@@ -34,6 +34,8 @@ defmodule AshStorage.Service.ConformanceChecksTest do
     {:capabilities, Broken.UrlWithoutCallback, "grants :url without url/3", []},
     {:round_trip, Broken.ChangedBytes, "gave other bytes than were uploaded", []},
     {:round_trip, Broken.ListChunks, "yielded something other than binaries", []},
+    {:round_trip, Broken.NeedsStateByKey,
+     "it grants :serve_by_key, so it must read a file without its state", []},
     {:state, Broken.AtomKeyedState, "does not survive JSON", []},
     {:state, Broken.ExtraResultKey, "keys besides :state: [:etag]", []},
     {:head, Broken.WrongSize, "head/2 of", []},
@@ -195,6 +197,12 @@ defmodule AshStorage.Service.ConformanceChecksTest do
     test "without :send nothing is sent" do
       assert :ok = run(:direct_upload, AshStorage.Service.Test, binds: [:byte_size])
       assert Store.list_keys(name: :conformance_checks) == []
+    end
+  end
+
+  test "a service that needs its state to read passes every check" do
+    for {check, _description} <- Conformance.checks() do
+      assert :ok == run(check, Broken.NeedsState, @fetch), "#{check} failed"
     end
   end
 
