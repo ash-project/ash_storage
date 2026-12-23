@@ -13,6 +13,8 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   `application/octet-stream` when none was given, and the option applies only
   to an upload with no type at all. Nothing to change unless one type for
   every file was meant; then give that type when attaching.
+- **`expires_in`.** `blob_url/2` with `:expires_in` now also limits a signed
+  service URL. Remove the option where the service's lifetime was meant.
 
 ## Serving plugs now download by default
 
