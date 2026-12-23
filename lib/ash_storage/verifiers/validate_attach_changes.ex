@@ -8,6 +8,8 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
   # `attach_blob/2` takes a signed blob id, a string, which the blob resource's
   # `signing_secret` verifies: an argument of another type would refuse every
   # id in its cast, and a blob resource without a secret raises at the attach.
+  # `attach_file/2` takes one file: an argument that holds a list would only
+  # fail once the action is called with one.
   use Spark.Dsl.Verifier
 
   @changes [AshStorage.Changes.AttachFileArgument, AshStorage.Changes.AttachBlob]
@@ -63,12 +65,26 @@ defmodule AshStorage.Verifiers.ValidateAttachChanges do
   end
 
   defp check(action, {module, opts}, {attachments, _blob_resource}) when module in @changes,
-    do: problem(action, opts, attachments)
+    do: problem(action, opts, attachments) || several_files_problem(action, opts)
 
   defp check(_action, _change, _attachments), do: nil
 
+  defp several_files_problem(action, opts) do
+    argument = argument(action, opts)
+
+    if match?({:array, _}, argument.type) do
+      "action #{inspect(action.name)} attaches #{inspect(opts[:attachment])} from the " <>
+        "argument #{inspect(argument.name)}, of type #{inspect(argument.type)}. " <>
+        "attach_file/2 takes one file: declare it as " <>
+        "`argument #{inspect(argument.name)}, :file`. To attach several files, call " <>
+        "AshStorage.Operations.attach/4 for each of them"
+    end
+  end
+
+  defp argument(action, opts), do: Enum.find(action.arguments, &(&1.name == opts[:argument]))
+
   defp signed_id_problem(action, opts, blob_resource) do
-    argument = Enum.find(action.arguments, &(&1.name == opts[:argument]))
+    argument = argument(action, opts)
 
     cond do
       not string_type?(argument.type) ->

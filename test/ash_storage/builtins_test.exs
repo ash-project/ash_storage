@@ -23,7 +23,8 @@ defmodule AshStorage.BuiltinsTest do
         {"uuid_argument_post", AshStorage.BuiltinsTest.UuidArgumentPost},
         {"atom_argument_post", AshStorage.BuiltinsTest.AtomArgumentPost},
         {"array_argument_post", AshStorage.BuiltinsTest.ArrayArgumentPost},
-        {"string_argument_post", AshStorage.BuiltinsTest.StringArgumentPost}
+        {"string_argument_post", AshStorage.BuiltinsTest.StringArgumentPost},
+        {"files_argument_post", AshStorage.BuiltinsTest.FilesArgumentPost}
       ]
   end
 
@@ -216,6 +217,23 @@ defmodule AshStorage.BuiltinsTest do
 
       assert error.path == [:actions, :create]
       assert error.message =~ "argument :cover"
+    end
+
+    test "rejects an attach_file/2 argument that holds several files" do
+      error =
+        verify_error(
+          :files_argument,
+          "change attach_file(:cover, argument: :files)",
+          "argument :files, {:array, :file}"
+        )
+
+      assert error.path == [:actions, :create]
+
+      assert error.message ==
+               "action :create attaches :cover from the argument :files, of type " <>
+                 "{:array, Ash.Type.File}. attach_file/2 takes one file: declare it as " <>
+                 "`argument :files, :file`. To attach several files, call " <>
+                 "AshStorage.Operations.attach/4 for each of them"
     end
 
     test "rejects an attach_blob/2 argument that is not a string" do
