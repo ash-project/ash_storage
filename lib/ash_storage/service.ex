@@ -58,23 +58,20 @@ defmodule AshStorage.Service do
     option is never passed, and `AshStorage.Operations.stream_download/2`
     with `:range` returns
     `{:error, %AshStorage.Error.Unsupported{capability: :range}}`.
-  - `:serve_by_key` - a file can be served from its key alone, with no
-    blob row and no state: `AshStorage.Plug.Proxy` and
-    `AshStorage.Plug.Redirect` serve from the service. Without it they
-    raise `ArgumentError` on each request: such a mount cannot work. A
-    service that needs a blob's state to read its files does not grant it.
-  - `:url` - `c:url/3` may be called: the URL calculations and
-    `AshStorage.Plug.Redirect` hand out the service's URLs. Without it an
-    attachment's URL calculations return URLs served through the
-    application when the blob resource has a `base_url`, and fail with
+  - `:url` - `c:url/3` may be called: the URL calculations,
+    `AshStorage.Operations.blob_url/2` and `AshStorage.Plug.Blobs` with
+    `:redirect` hand out the service's URLs. Without it an attachment's URL
+    calculations return URLs served through the application when the blob
+    resource has a `base_url`, and fail with
     `%AshStorage.Error.Unsupported{capability: :url}` when it has none; a
-    variant's URL calculations fail with it either way, and the plug
-    raises `ArgumentError`.
+    variant's URL calculations fail with it either way, and a redirect of
+    `Plug.Blobs` is `502`.
   - `:url_disposition` - the response to the service's URL carries the
     disposition, filename and content type of the
     `AshStorage.Service.UrlOptions` it was made with. Without it
-    `AshStorage.Plug.Redirect` answers `403` when it has to force a
-    download, since the file could render in the browser.
+    `AshStorage.Plug.Blobs` answers `502` when a redirect has to force a
+    download, since the file could render in the browser, and
+    `AshStorage.Operations.blob_url/2` refuses a `:disposition`.
 
   A name outside this list raises `ArgumentError` where the library reads
   the capabilities, and `AshStorage.Services.validate!/1` reports it. The
@@ -118,7 +115,7 @@ defmodule AshStorage.Service do
   - `AshStorage.Error.Unsupported` - the service cannot do what was asked.
 
   The library acts on `AshStorage.Error.NotFound` (a missing file is answered
-  with `404` by `AshStorage.Plug.Proxy`, and `AshStorage.Service.Mirror`
+  with `404` by `AshStorage.Plug.Blobs`, and `AshStorage.Service.Mirror`
   reads the next service) and treats every other error as a failure. Put no
   option values, credentials, request headers or response bodies into an
   error.
@@ -139,7 +136,6 @@ defmodule AshStorage.Service do
           :direct_upload
           | :logical_checksum
           | :range
-          | :serve_by_key
           | :url
           | :url_disposition
 
@@ -153,7 +149,6 @@ defmodule AshStorage.Service do
     :direct_upload,
     :logical_checksum,
     :range,
-    :serve_by_key,
     :url,
     :url_disposition
   ]

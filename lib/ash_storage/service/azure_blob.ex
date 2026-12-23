@@ -41,7 +41,14 @@ if Code.ensure_loaded?(Req) do
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
     - `:presigned` - when `true`, `url/3` returns a read SAS URL. Otherwise it
       returns the unsigned/public blob URL
-    - `:expires_in` - default SAS expiration for `url/3`, in seconds (default: `3600`)
+    - `:expires_in` - default SAS expiration for `url/3`, in seconds (default: `3600`).
+      The `expires_in` of the `AshStorage.Service.UrlOptions` shortens it,
+      and never lengthens it. A URL signed with a configured SAS token lives
+      as the token does, so with `presigned: true`, a configured SAS token
+      and an `expires_in` in the URL options, `url/3` returns
+      `AshStorage.Error.Unsupported` with the reason
+      `:expires_in_with_sas_token` and no URL. Without an `expires_in` it
+      returns the blob's URL with the configured token.
     - `:content_type` - the content type of the blobs `upload/3` stores; a
       direct upload's target names the type the upload declares instead
     - `:service_version` - Azure Storage service version for SAS generation
@@ -97,8 +104,8 @@ if Code.ensure_loaded?(Req) do
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum`, `:range`, `:serve_by_key` and
-    `:url`. `stream/3` reads the blob as the stream is consumed, a chunk at
+    `:direct_upload`, `:logical_checksum`, `:range` and `:url`. `stream/3`
+    reads the blob as the stream is consumed, a chunk at
     a time, and a range with Azure's `x-ms-range` header. Not
     `:direct_upload` when a SAS token is configured, by `:sas_token` or the
     environment variable `:sas_token_env` names.
@@ -144,13 +151,13 @@ if Code.ensure_loaded?(Req) do
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       cond do
         resolve_sas_token(opts) != :error ->
-          [:logical_checksum, :range, :serve_by_key, :url]
+          [:logical_checksum, :range, :url]
 
         Keyword.get(opts, :presigned, false) ->
-          [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition]
+          [:direct_upload, :logical_checksum, :range, :url, :url_disposition]
 
         true ->
-          [:direct_upload, :logical_checksum, :range, :serve_by_key, :url]
+          [:direct_upload, :logical_checksum, :range, :url]
       end
     end
 
@@ -282,16 +289,39 @@ if Code.ensure_loaded?(Req) do
           %AshStorage.Service.UrlOptions{} = options
         ) do
       full_key = prefixed_key(key, ctx)
+      presigned? = Keyword.get(ctx.service_opts, :presigned, false)
 
-      if Keyword.get(ctx.service_opts, :presigned, false) do
-        signed_url(full_key, ctx, :url, key,
-          permissions: "r",
-          expires_in: Keyword.get(ctx.service_opts, :expires_in, 3600),
-          response_headers: response_headers(url_opts(ctx.service_opts, options))
-        )
-      else
-        {:ok, blob_url(full_key, ctx)}
+      cond do
+        # A configured SAS token lives as it was made: a URL with it would
+        # outlive a limit, so none is given
+        presigned? and options.expires_in != nil and
+            resolve_sas_token(ctx.service_opts) != :error ->
+          {:error,
+           %Error.Unsupported{
+             service: ctx.service,
+             operation: :url,
+             key: key,
+             reason: :expires_in_with_sas_token
+           }}
+
+        presigned? ->
+          presigned_url(full_key, ctx, key, options)
+
+        true ->
+          {:ok, blob_url(full_key, ctx)}
       end
+    end
+
+    defp presigned_url(full_key, ctx, key, options) do
+      signed_url(full_key, ctx, :url, key,
+        permissions: "r",
+        expires_in:
+          AshStorage.Service.UrlOptions.lifetime(
+            options,
+            Keyword.get(ctx.service_opts, :expires_in, 3600)
+          ),
+        response_headers: response_headers(url_opts(ctx.service_opts, options))
+      )
     end
 
     # A value of the URL options wins over the option of the same name; with

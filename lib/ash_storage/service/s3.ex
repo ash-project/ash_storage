@@ -46,8 +46,8 @@ if Code.ensure_loaded?(ReqS3) do
 
     ## Capabilities
 
-    `:direct_upload`, `:logical_checksum`, `:range`, `:serve_by_key` and
-    `:url`. `stream/3` reads the object as the stream is consumed, a chunk
+    `:direct_upload`, `:logical_checksum`, `:range` and `:url`. `stream/3`
+    reads the object as the stream is consumed, a chunk
     at a time, and a range with S3's `Range` header.
 
     ## Reads
@@ -72,7 +72,9 @@ if Code.ensure_loaded?(ReqS3) do
     over plain HTTP.
 
     With `presigned: true`, `url/3` returns a presigned `GET` URL, valid
-    for `:expires_in` seconds, and the service grants `:url_disposition`:
+    for `:expires_in` seconds (default: `86400`), or for the `expires_in` of
+    the `AshStorage.Service.UrlOptions` when that is shorter, and the
+    service grants `:url_disposition`:
     the disposition, the filename and the content type of the
     `AshStorage.Service.UrlOptions` go into the signed query as
     `response-content-disposition` and `response-content-type`, which S3
@@ -94,14 +96,17 @@ if Code.ensure_loaded?(ReqS3) do
     # The lifetime of an upload target when the request names none
     @default_upload_expires_in 900
 
+    # The lifetime of a presigned URL without `:expires_in`
+    @default_url_expires_in 86_400
+
     @default_access_key_id_env "AWS_ACCESS_KEY_ID"
     @default_secret_access_key_env "AWS_SECRET_ACCESS_KEY"
 
     @impl true
     def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
       if Keyword.get(opts, :presigned, false),
-        do: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition],
-        else: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url]
+        do: [:direct_upload, :logical_checksum, :range, :url, :url_disposition],
+        else: [:direct_upload, :logical_checksum, :range, :url]
     end
 
     @impl true
@@ -243,7 +248,13 @@ if Code.ensure_loaded?(ReqS3) do
               secret_access_key: secret_access_key
             ]
             |> maybe_put(:endpoint_url, Keyword.get(opts, :endpoint_url))
-            |> maybe_put(:expires, Keyword.get(opts, :expires_in))
+            |> Keyword.put(
+              :expires,
+              AshStorage.Service.UrlOptions.lifetime(
+                options,
+                Keyword.get(opts, :expires_in, @default_url_expires_in)
+              )
+            )
             |> put_response_query(options)
 
           {:ok, ReqS3.presign_url(presign_opts)}
