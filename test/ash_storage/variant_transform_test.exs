@@ -48,6 +48,26 @@ defmodule AshStorage.VariantTransformTest do
     end
   end
 
+  # Sends its two paths, and the mode of each one's directory, to the
+  # process that runs it, and leaves a third file beside them
+  defmodule Placed do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def transform(source_path, dest_path, _opts) do
+      for path <- [source_path, dest_path],
+          do: send(self(), {:placed, path, File.stat!(Path.dirname(path)).mode})
+
+      File.write!(dest_path <> ".log", "left behind")
+      File.cp!(source_path, dest_path)
+      {:ok, %{}}
+    end
+  end
+
   # Returns what the calling process's `:returns` holds
   defmodule Returning do
     @moduledoc false
@@ -124,6 +144,21 @@ defmodule AshStorage.VariantTransformTest do
     assert {:ok, _} = generate(source!(), Both)
     assert_received {:transform, 4}
     refute_received {:transform, 3}
+  end
+
+  # POSIX modes; Windows has none
+  if match?({:unix, _}, :os.type()) do
+    test "a transform gets paths that only the application's user can reach, removed afterwards" do
+      assert {:ok, _} = generate(source!(), Placed)
+
+      assert_received {:placed, source_path, source_mode}
+      assert_received {:placed, dest_path, dest_mode}
+
+      for {path, mode} <- [{source_path, source_mode}, {dest_path, dest_mode}] do
+        assert Bitwise.band(mode, 0o777) == 0o700
+        refute File.exists?(Path.dirname(path))
+      end
+    end
   end
 
   describe "what a transform returns" do
