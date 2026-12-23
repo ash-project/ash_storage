@@ -11,11 +11,18 @@ defmodule AshStorage.Pipeline.Service do
 
   @doc """
   The service the target's attachment names, resolved on its blob resource,
-  and a context for it. `{:error, :no_service_configured}` when the host
-  names none.
+  and a context for it. `AshStorage.Error.UnknownService` with the reason
+  `:not_configured` when the host names none.
   """
   @spec for_target(Target.t(), Scope.t()) :: {:ok, {module(), Context.t()}} | {:error, term()}
-  def for_target(%Target{service: nil}, _scope), do: {:error, :no_service_configured}
+  def for_target(%Target{service: nil} = target, _scope) do
+    {:error,
+     %AshStorage.Error.UnknownService{
+       blob_resource: target.blob_resource,
+       name: nil,
+       reason: :not_configured
+     }}
+  end
 
   def for_target(%Target{blob_resource: blob_resource, service: name} = target, %Scope{} = scope) do
     with {:ok, {module, opts}} <- definition(blob_resource, name, fn -> scope.tenant end) do

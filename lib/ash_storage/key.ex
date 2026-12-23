@@ -44,12 +44,12 @@ defmodule AshStorage.Key do
           | :taken
 
   @typedoc """
-  The error term. The last element is the rejected value. When the tenant
-  that would prefix a key is rejected, the reason is `{:tenant, reason}` and
-  the value is the tenant.
+  The error: `AshStorage.Error.Invalid` with the reason and, when the
+  rejected key is a string, the key. When the tenant that would prefix a
+  key is rejected, the reason is `{:tenant, reason}` and the error holds no
+  key.
   """
-  @type error ::
-          {:invalid_storage_key, reason() | {:tenant, reason() | :separator}, term()}
+  @type error :: AshStorage.Error.Invalid.t()
 
   @doc """
   Checks a key that is about to be stored.
@@ -58,13 +58,13 @@ defmodule AshStorage.Key do
       :ok
 
       iex> AshStorage.Key.validate("../etc/passwd")
-      {:error, {:invalid_storage_key, :parent_segment, "../etc/passwd"}}
+      {:error, %AshStorage.Error.Invalid{reason: :parent_segment, key: "../etc/passwd"}}
 
       iex> AshStorage.Key.validate("/covers/3f9a")
-      {:error, {:invalid_storage_key, :absolute, "/covers/3f9a"}}
+      {:error, %AshStorage.Error.Invalid{reason: :absolute, key: "/covers/3f9a"}}
 
       iex> AshStorage.Key.validate("covers/my photo.png")
-      {:error, {:invalid_storage_key, :invalid_character, "covers/my photo.png"}}
+      {:error, %AshStorage.Error.Invalid{reason: :invalid_character, key: "covers/my photo.png"}}
   """
   @spec validate(term()) :: :ok | {:error, error()}
   def validate(key), do: result(check(key), key)
@@ -90,12 +90,15 @@ defmodule AshStorage.Key do
 
     case reason do
       :ok -> :ok
-      reason -> {:error, {:invalid_storage_key, {:tenant, reason}, tenant}}
+      reason -> {:error, %AshStorage.Error.Invalid{reason: {:tenant, reason}}}
     end
   end
 
   defp result(:ok, _key), do: :ok
-  defp result(reason, key), do: {:error, {:invalid_storage_key, reason, key}}
+
+  defp result(reason, key) do
+    {:error, %AshStorage.Error.Invalid{key: if(is_binary(key), do: key), reason: reason}}
+  end
 
   defp check(key) when not is_binary(key), do: :not_a_binary
   defp check(""), do: :empty
