@@ -20,7 +20,7 @@ defmodule AshStorage.VariantUrlsPgTest do
     storage do
       has_one_attached :cover do
         serve_through(:app)
-        variant(:upper, AshStorage.Test.UppercaseVariant)
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :on_demand)
       end
 
       has_many_attached :photos do

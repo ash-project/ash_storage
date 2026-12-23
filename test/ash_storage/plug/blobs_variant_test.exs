@@ -71,8 +71,8 @@ defmodule AshStorage.Plug.BlobsVariantTest do
       attachment_resource AshStorage.Plug.BlobsVariantTest.Storage.Attachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.Plug.BlobsVariantTest.CountingVariant
-        variant :broken, AshStorage.Test.FailingVariant
+        variant :upper, AshStorage.Plug.BlobsVariantTest.CountingVariant, generate: :on_demand
+        variant :broken, AshStorage.Test.FailingVariant, generate: :on_demand
         variant :eager, AshStorage.Test.UppercaseVariant, generate: :eager
       end
     end
@@ -108,7 +108,7 @@ defmodule AshStorage.Plug.BlobsVariantTest do
       attachment_resource AshStorage.Plug.BlobsVariantTest.TenantStorage.Attachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.Test.UppercaseVariant
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
       end
     end
 

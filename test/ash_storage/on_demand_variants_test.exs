@@ -59,12 +59,11 @@ defmodule AshStorage.OnDemandVariantsTest do
 
   describe "a variant generated on demand, where the URLs point at the service" do
     for {name, label, variant} <- [
-          {Default, "by default", "variant :thumb, AshStorage.Test.UppercaseVariant"},
           {Options, "with options",
-           "variant :thumb, {AshStorage.Test.UppercaseVariant, size: 1}"},
-          {Declared, "declared",
+           "variant :thumb, {AshStorage.Test.UppercaseVariant, size: 1}, generate: :on_demand"},
+          {Declared, "without options",
            "variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand"},
-          {Block, "declared in a block",
+          {Block, "in a block",
            "variant :thumb, AshStorage.Test.UppercaseVariant do\n generate :on_demand\n end"}
         ] do
       test "does not compile, #{label}" do
@@ -84,7 +83,7 @@ defmodule AshStorage.OnDemandVariantsTest do
       error =
         refused(Many, """
         has_many_attached :avatar do
-          variant :thumb, AshStorage.Test.UppercaseVariant
+          variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
         end
         """)
 
@@ -99,7 +98,7 @@ defmodule AshStorage.OnDemandVariantsTest do
 
         has_one_attached :avatar do
           serve_through :service
-          variant :thumb, AshStorage.Test.UppercaseVariant
+          variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
         end
         """)
 
@@ -112,7 +111,7 @@ defmodule AshStorage.OnDemandVariantsTest do
         serve_through :service
 
         has_many_attached :avatar do
-          variant :thumb, AshStorage.Test.UppercaseVariant
+          variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
         end
         """)
 
@@ -126,7 +125,7 @@ defmodule AshStorage.OnDemandVariantsTest do
         refused(NoUrlService, """
         has_one_attached :avatar do
           service :no_url
-          variant :thumb, AshStorage.Test.UppercaseVariant
+          variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
         end
         """)
 
@@ -137,7 +136,7 @@ defmodule AshStorage.OnDemandVariantsTest do
       error =
         refused(BothFaults, """
         has_one_attached :avatar do
-          variant :thumb, AshStorage.Test.UppercaseVariant
+          variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
           variant :later, AshStorage.Test.UppercaseVariant, generate: :oban
         end
         """)
@@ -153,7 +152,7 @@ defmodule AshStorage.OnDemandVariantsTest do
            """
            has_one_attached :avatar do
              serve_through :app
-             variant :thumb, AshStorage.Test.UppercaseVariant
+             variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
            end
            """},
           {InSection, "`serve_through :app` in the section",
@@ -161,11 +160,11 @@ defmodule AshStorage.OnDemandVariantsTest do
            serve_through :app
 
            has_one_attached :avatar do
-             variant :thumb, AshStorage.Test.UppercaseVariant
+             variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
            end
 
            has_many_attached :photos do
-             variant :thumb, AshStorage.Test.UppercaseVariant
+             variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
            end
            """},
           {OverSection, "`:app` on the attachment over the section's `:service`",
@@ -174,6 +173,12 @@ defmodule AshStorage.OnDemandVariantsTest do
 
            has_many_attached :avatar do
              serve_through :app
+             variant :thumb, AshStorage.Test.UppercaseVariant, generate: :on_demand
+           end
+           """},
+          {Default, "no `generate`, which is `:eager`",
+           """
+           has_one_attached :avatar do
              variant :thumb, AshStorage.Test.UppercaseVariant
            end
            """},

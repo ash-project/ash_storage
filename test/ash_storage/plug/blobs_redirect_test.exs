@@ -153,7 +153,7 @@ defmodule AshStorage.Plug.BlobsRedirectTest do
       attachment_resource AshStorage.Plug.BlobsRedirectTest.Storage.Attachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.Test.UppercaseVariant
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
       end
     end
 
