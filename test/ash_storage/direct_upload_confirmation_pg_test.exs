@@ -19,32 +19,11 @@ defmodule AshStorage.DirectUploadConfirmationPgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.DirectUploadConfirmationPgTest.Storage.Blob)
-      attachment_resource(AshStorage.DirectUploadConfirmationPgTest.Storage.Attachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.DirectUploadConfirmationPgTest.Storage,
+      attachments: [:cover_image]
 
     actions do
-      defaults [:read, :destroy, create: [:title]]
-
       update :attach_cover_image_blob do
         require_atomic? false
         argument :cover_image_blob_id, :string, allow_nil?: true

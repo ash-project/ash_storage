@@ -1,6 +1,8 @@
 defmodule AshStorage.BlobResourceTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.CompileError
+
   alias AshStorage.Test.Blob
   alias AshStorage.Token
 
@@ -122,34 +124,23 @@ defmodule AshStorage.BlobResourceTest do
             ":REAL_SECRET_VALUE",
             "fn REAL_SECRET_VALUE -> REAL_SECRET_VALUE end"
           ] do
-        error = assert_raise Spark.Error.DslError, fn -> compile_blob(source) end
+        error = compile_error(blob_source(blob_module(), source))
         assert Exception.message(error) =~ "signing_secret", source
         refute Exception.message(error) =~ ~r/REAL.SECRET.VALUE/, source
       end
     end
   end
 
-  defp compile_blob(secret_source) do
-    module = Module.concat(__MODULE__, "Blob#{System.unique_integer([:positive])}")
+  defp blob_source(module, secret_source) do
     option = if secret_source, do: "signing_secret #{secret_source}", else: ""
+    resource(module, [AshStorage.BlobResource], "blob do\n #{option}\n end")
+  end
 
-    Code.compile_string("""
-    defmodule #{inspect(module)} do
-      use Ash.Resource,
-        domain: AshStorage.Test.OpenDomain,
-        data_layer: Ash.DataLayer.Ets,
-        extensions: [AshStorage.BlobResource]
-
-      blob do
-        #{option}
-      end
-
-      attributes do
-        uuid_primary_key :id
-      end
-    end
-    """)
-
+  defp compile_blob(secret_source) do
+    module = blob_module()
+    compile(blob_source(module, secret_source))
     module
   end
+
+  defp blob_module, do: Module.concat(__MODULE__, "Blob#{System.unique_integer([:positive])}")
 end

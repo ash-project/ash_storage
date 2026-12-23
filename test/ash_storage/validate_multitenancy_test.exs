@@ -3,7 +3,7 @@ defmodule AshStorage.ValidateMultitenancyTest do
   # that require a tenant.
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
+  import AshStorage.Test.CompileError
 
   alias AshStorage.Verifiers.ValidateMultitenancy
 
@@ -83,35 +83,23 @@ defmodule AshStorage.ValidateMultitenancyTest do
     module = Module.concat(__MODULE__, Macro.camelize("#{name}_host"))
 
     output =
-      capture_io(:stderr, fn ->
-        Code.compile_string("""
-        defmodule #{inspect(module)} do
-          use Ash.Resource,
-            domain: AshStorage.Test.OpenDomain,
-            data_layer: Ash.DataLayer.Ets,
-            extensions: [AshStorage]
+      module
+      |> host("has_one_attached :cover",
+        blob: Module.concat(__MODULE__, blob),
+        attachment: Module.concat([__MODULE__, blob, attachment]),
+        body: """
+        #{tenancy}
 
-          #{tenancy}
-
-          storage do
-            service(:test)
-            blob_resource(#{inspect(Module.concat(__MODULE__, blob))})
-            attachment_resource(#{inspect(Module.concat([__MODULE__, blob, attachment]))})
-
-            has_one_attached(:cover)
-          end
-
-          attributes do
-            uuid_primary_key :id
-            attribute :org_id, :string, public?: true
-          end
-
-          actions do
-            defaults [:read, :destroy, create: []]
-          end
+        attributes do
+          attribute :org_id, :string, public?: true
         end
-        """)
-      end)
+
+        actions do
+          defaults [:read, :destroy, create: []]
+        end
+        """
+      )
+      |> compile()
 
     {module, output}
   end

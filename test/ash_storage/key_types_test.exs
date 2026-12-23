@@ -6,6 +6,7 @@ defmodule AshStorage.KeyTypesTest do
 
   require Ash.Query
 
+  import AshStorage.Test.CompileError, only: [compile_error: 1]
   import AshStorage.Test.Helpers, only: [direct_upload!: 3, signed_id: 3]
 
   alias AshStorage.Operations
@@ -581,12 +582,6 @@ defmodule AshStorage.KeyTypesTest do
       assert error.message =~
                "which points at an attribute named :id, but " <>
                  "AshStorage.KeyTypesTest.SlugKeyed.Post's primary key is :slug"
-    end
-  end
-
-  defp compile_error(code) do
-    assert_raise Spark.Error.DslError, fn ->
-      ExUnit.CaptureIO.capture_io(:stderr, fn -> Code.compile_string(code) end)
     end
   end
 

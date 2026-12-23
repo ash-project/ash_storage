@@ -4,6 +4,8 @@ defmodule AshStorage.DatabaseGuideTest do
   # AshStorage refuses; and the deletions the default foreign keys refuse
   use AshStorage.RepoCase, async: false
 
+  import AshStorage.Test.CompileError, only: [compile_error: 1]
+
   alias AshStorage.Operations
 
   @guide Path.expand("../../documentation/topics/database.md", __DIR__)
@@ -37,32 +39,11 @@ defmodule AshStorage.DatabaseGuideTest do
   # The host the guide's attachment resource names, compiled after it
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.DatabaseGuideTest.Domain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:test)
-      blob_resource(AshStorage.DatabaseGuideTest.StorageBlob)
-      attachment_resource(AshStorage.DatabaseGuideTest.StorageAttachment)
-
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage:
+        {AshStorage.DatabaseGuideTest.StorageBlob, AshStorage.DatabaseGuideTest.StorageAttachment},
+      attachments: [:cover_image],
+      domain: AshStorage.DatabaseGuideTest.Domain
   end
 
   alias __MODULE__.{StorageAttachment, StorageBlob}
@@ -225,12 +206,6 @@ defmodule AshStorage.DatabaseGuideTest do
       assert {:error, error} = Ash.destroy(source, action: :destroy_blob)
       assert Exception.message(error) =~ "would leave records behind"
       assert {:ok, _} = Ash.get(AshStorage.Test.PgBlob, source.id)
-    end
-  end
-
-  defp compile_error(code) do
-    assert_raise Spark.Error.DslError, fn ->
-      ExUnit.CaptureIO.capture_io(:stderr, fn -> Code.compile_string(code) end)
     end
   end
 end

@@ -26,42 +26,17 @@ defmodule AshStorage.JobScopePgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    multitenancy do
-      strategy :attribute
-      attribute :org_id
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.JobScopePgTest,
+      multitenancy: :attribute
 
     storage do
-      service(:test)
-      blob_resource(AshStorage.JobScopePgTest.Blob)
-      attachment_resource(AshStorage.JobScopePgTest.Attachment)
-
       has_one_attached :report do
         analyzer(AshStorage.Test.TestAnalyzer, analyze: :oban)
         variant(:upper, AshStorage.Test.UppercaseVariant, generate: :oban)
       end
 
       has_one_attached(:cover)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-      attribute :org_id, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
     end
   end
 
