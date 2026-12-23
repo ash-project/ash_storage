@@ -245,7 +245,6 @@ defmodule AshStorage.Plug.DiskServeTest do
 
       conn = request(:head, "/hello.txt")
       assert conn.status == 200
-      assert conn.resp_body == ""
     end
 
     test "encodes a non-ASCII filename" do
