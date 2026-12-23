@@ -343,6 +343,26 @@ defmodule AshStorage.Service.DiskTest do
 
       assert sha256 == Base.encode64(:crypto.hash(:sha256, "hello"))
     end
+
+    test "reports a file of several chunks, and an empty one", %{ctx: ctx, root: root} do
+      # three chunks of 64 KiB and a part of one
+      for data <- [:binary.copy("0123456789abcdef", 12_288) <> "tail", ""] do
+        File.write!(Path.join(root, "test.bin"), data)
+
+        assert Disk.head("test.bin", ctx) ==
+                 {:ok,
+                  %{
+                    byte_size: byte_size(data),
+                    checksum: {:sha256, Base.encode64(:crypto.hash(:sha256, data))},
+                    content_type: nil
+                  }}
+      end
+    end
+
+    test "of a directory is NotFound", %{ctx: ctx, root: root} do
+      File.mkdir_p!(Path.join(root, "dir"))
+      assert {:error, %Error.NotFound{operation: :head, key: "dir"}} = Disk.head("dir", ctx)
+    end
   end
 
   describe "download/2" do
