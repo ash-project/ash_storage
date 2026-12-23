@@ -56,8 +56,11 @@ defmodule AshStorage.PurgeMarkedTest do
     test "refuses a blob an attachment row references" do
       %{blob: blob} = attached!("used")
 
-      assert {:error, error} = Ash.destroy(blob, action: :purge_blob)
-      assert Exception.message(error) =~ "an attachment row still references it"
+      assert {:error, %Ash.Error.Invalid{errors: [%AshStorage.Error.PurgeRefused{} = refused]}} =
+               Ash.destroy(blob, action: :purge_blob)
+
+      assert refused.reason == :in_use
+      assert Exception.message(refused) =~ "an attachment row still references it"
 
       assert {:ok, _} = Ash.get(Blob, blob.id)
       assert Store.exists?(blob.key)
@@ -128,10 +131,16 @@ defmodule AshStorage.PurgeMarkedTest do
 
       log =
         capture_log(fn ->
-          assert {:ok, %{purged: 0, restored: 0, errors: [{id, _reason}]}} =
+          assert {:ok, %{purged: 0, restored: 0, errors: [{id, reason}]}} =
                    Operations.purge_marked(Blob)
 
           assert id == blob.id
+
+          assert %Ash.Error.Invalid{errors: [%AshStorage.Error.PurgeRefused{} = refused]} =
+                   reason
+
+          assert refused.reason == :file_not_deleted
+          assert refused.blob_id == blob.id
         end)
 
       assert log =~

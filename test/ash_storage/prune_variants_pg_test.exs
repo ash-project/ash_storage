@@ -97,7 +97,8 @@ defmodule AshStorage.PruneVariantsPgTest do
     assert {:error, error} =
              Ash.destroy(marked["eager_upper"], action: :purge_blob, authorize?: false)
 
-    assert Exception.message(error) =~ "it is no longer marked for purge"
+    assert %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{} = stale]} = error
+    assert stale.filter == %{id: marked["eager_upper"].id, state: :purging}
 
     assert %{purged: 0, restored: 1, errors: []} =
              Purge.execute([marked["oban_upper"]], %Scope{})

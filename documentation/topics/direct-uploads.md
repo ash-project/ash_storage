@@ -120,7 +120,7 @@ Use at least 32 random bytes, for example from
 `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`. A list of secrets
 signs with the first and verifies with all of them, for rotating the secret.
 
-Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns, with `x-ms-blob-content-type`, the declared type, which the blob is stored with when the client sends it as given, and `content-md5` for a declared MD5, against which Azure checks the body. The SAS binds neither the size nor the type: Azure stores the bytes and the `x-ms-blob-content-type` the client sends, and the attach compares them with what was declared (see [What the attach compares](#what-the-attach-compares)). A declared SHA-256 is refused with `{:error, :checksum_unverifiable}`.
+Azure browser uploads require CORS on the storage account and the `x-ms-blob-type: BlockBlob` request header. `AshStorage.Service.AzureBlob.direct_upload/3` includes that header in the headers of the target it returns, with `x-ms-blob-content-type`, the declared type, which the blob is stored with when the client sends it as given, and `content-md5` for a declared MD5, against which Azure checks the body. The SAS binds neither the size nor the type: Azure stores the bytes and the `x-ms-blob-content-type` the client sends, and the attach compares them with what was declared (see [What the attach compares](#what-the-attach-compares)). A declared SHA-256 is refused with an `Ash.Error.Changes.InvalidArgument` on `:checksum`.
 
 The target's SAS is signed for one blob with create permission only: it takes one `Put Blob` of the whole file, while it is valid. A second upload to the same blob, uploads in blocks (`Put Block` and `Put Block List`) and setting the blob's properties are refused, so a client that uploads in blocks is not served by this target; uploads in blocks and multipart uploads are not part of direct uploads. A client that retries an upload whose response it did not get, after the blob arrived, gets 403 for the retry, while the blob is stored and the attach passes: on a 403 for a retry, attach the signed blob id before preparing the upload again. This was run against Azurite, the Azure Storage emulator, and not against Azure.
 
@@ -231,7 +231,7 @@ the signed blob id lives. The service answers with an
 
 A declared checksum is accepted only when the target says, in its
 `:checksum_algorithm`, that the upload will be verified against it in that
-algorithm; otherwise the result is `{:error, :checksum_unverifiable}`. At
+algorithm; otherwise the result is an `Ash.Error.Changes.InvalidArgument` on `:checksum`. At
 the bundled services:
 
 - a declared MD5 is accepted, and compared with the MD5 the service
@@ -286,7 +286,7 @@ The form's policy holds the key, the declared type as `Content-Type`, and
 the declared size as both ends of its `content-length-range`. A form
 cannot carry a checksum that S3 verifies: a declared MD5 is compared with
 the stored object when the upload is attached, and a declared SHA-256 is
-refused with `{:error, :checksum_unverifiable}`. Build a `FormData` with
+refused with an `Ash.Error.Changes.InvalidArgument` on `:checksum`. Build a `FormData` with
 the returned `:fields`, each as a form field, append the file last, and
 `POST` it as `multipart/form-data`: do not set `Content-Type` on the
 request or send the raw file as the body.
@@ -340,7 +340,7 @@ names the key, the declared size, and a declared SHA-256. The plug takes
 a body of exactly that size, and of that SHA-256 when one was declared;
 it stops reading as soon as more arrives, and removes what it wrote when
 the body is refused. A declared MD5 is refused with
-`{:error, :checksum_unverifiable}`: the attach compares the SHA-256 that
+an `Ash.Error.Changes.InvalidArgument` on `:checksum`: the attach compares the SHA-256 that
 `head/2` reports. The plug's moduledoc lists its answers. The `:secret`
 also signs the service's URLs, so `AshStorage.Plug.DiskServe` at the
 `:base_url` is mounted with the same `:secret` (see
@@ -529,8 +529,9 @@ headers before the call.
 
 ## Signed blob ids
 
-A signed blob id is an `AshStorage.Token` of the purpose `attach_blob`, signed
-with the blob resource's `signing_secret`. It names:
+A signed blob id is a token for attaching, signed with the blob resource's
+`signing_secret`, which takes the forms of the `:secret` of a mount (see
+[Secrets](serving.md#secrets)); a list rotates it. It names:
 
 - the blob;
 - the host resource, by its module name, and the attachment;
@@ -539,7 +540,8 @@ with the blob resource's `signing_secret`. It names:
 
 An actor can be bound when it is a record of an Ash resource whose primary key
 has no `nil` or empty part, a non-empty string, or an integer; for any other,
-`bind_actor?: true` is refused with `{:error, :actor_not_bindable}`.
+`bind_actor?: true` is refused with an `Ash.Error.Changes.InvalidArgument` on
+`:bind_actor?`.
 
 An action with `attach_blob/2` takes an id signed for its resource and the
 attachment the change names, in the same tenant, and for an id bound to an actor,
@@ -716,7 +718,7 @@ has_one_attached :cover_image do
 end
 ```
 
-Without a `path`, the key is prefixed with the tenant, if there is one. The key must follow the rules in [Storage keys](storage-keys.md); otherwise `prepare_direct_upload/3` returns `{:error, {:invalid_storage_key, reason, key}}` and creates no blob.
+Without a `path`, the key is prefixed with the tenant, if there is one. The key must follow the rules in [Storage keys](storage-keys.md); otherwise `prepare_direct_upload/3` returns `AshStorage.Error.Invalid` with the key and the reason, and creates no blob.
 
 ## AshJsonApi
 

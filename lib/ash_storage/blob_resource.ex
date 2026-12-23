@@ -266,7 +266,7 @@ defmodule AshStorage.BlobResource do
 
         When rotating, a secret that no longer signs can be dropped from the
         list one `grace_period` later: no id lives longer than that. Use at
-        least 32 random bytes, as for `AshStorage.Token`.
+        least 32 random bytes, as for the `:secret` of a mount.
 
         It also signs the URLs of blobs served through the application, which
         `AshStorage.Plug.Blobs` verifies with it.

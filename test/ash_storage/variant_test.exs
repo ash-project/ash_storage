@@ -192,7 +192,7 @@ defmodule AshStorage.VariantTest do
       keys = Enum.sort(AshStorage.Service.Test.list_keys())
       variants = Enum.map(blob.variants, & &1.id)
 
-      assert {:error, :transform_failed} =
+      assert {:error, {:transform_failed, ":transform_failed"}} =
                AshStorage.VariantGenerator.generate(
                  blob,
                  variant_def,

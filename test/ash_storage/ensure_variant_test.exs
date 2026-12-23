@@ -13,6 +13,43 @@ defmodule AshStorage.EnsureVariantTest do
     use AshStorage.Test.StorageResources, host: AshStorage.EnsureVariantTest.Post
   end
 
+  # A transform that fails with a text
+  defmodule TextFailure do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def transform(_source_path, _dest_path, _opts), do: {:error, "the image is too large"}
+  end
+
+  # A transform that fails with an exception it returns, as image libraries do
+  defmodule ExceptionFailure do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def transform(_source_path, _dest_path, _opts),
+      do: {:error, %RuntimeError{message: "the decoder gave up"}}
+  end
+
+  # A transform that fails with a text longer than a row keeps
+  defmodule LongFailure do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def transform(_source_path, _dest_path, _opts), do: {:error, String.duplicate("e", 2000)}
+  end
+
   # Blob rows that no call that authorizes may write, the library's
   # included; reads through the host
   defmodule HostOnlyStorage do
@@ -160,6 +197,17 @@ defmodule AshStorage.EnsureVariantTest do
       has_one_attached :doc do
         variant :upper, AshStorage.Test.UppercaseVariant
         variant :broken, AshStorage.Test.FailingVariant
+        variant :too_large, AshStorage.EnsureVariantTest.TextFailure
+        variant :undecodable, AshStorage.EnsureVariantTest.ExceptionFailure
+        variant :long_error, AshStorage.EnsureVariantTest.LongFailure
+      end
+
+      has_one_attached :eager_doc do
+        variant :too_large, AshStorage.EnsureVariantTest.TextFailure, generate: :eager
+      end
+
+      has_one_attached :eager_undecodable do
+        variant :undecodable, AshStorage.EnsureVariantTest.ExceptionFailure, generate: :eager
       end
 
       has_many_attached :docs do
@@ -313,8 +361,90 @@ defmodule AshStorage.EnsureVariantTest do
       post = post!()
       attach!(post, :doc, "hello")
 
-      assert {:error, :transform_failed} = Operations.ensure_variant(post, :doc, :broken)
+      assert {:error, %AshStorage.Error.VariantUnavailable{reason: :transform_failed} = error} =
+               Operations.ensure_variant(post, :doc, :broken)
+
+      assert error.variant == :broken
       assert [%{variant_status: :failed}] = variant_rows()
+    end
+
+    test "a transform's text is the error's detail, and the row keeps it" do
+      post = post!()
+      source = attach!(post, :doc, "hello")
+
+      assert {:error, %AshStorage.Error.VariantUnavailable{} = error} =
+               Operations.ensure_variant(post, :doc, :too_large)
+
+      assert error.blob_id == source.id
+      assert error.variant == :too_large
+      assert error.reason == :transform_failed
+      assert error.detail == "the image is too large"
+
+      assert Exception.message(error) ==
+               "the variant :too_large of the blob #{inspect(source.id)} is not available: " <>
+                 ":transform_failed, the image is too large"
+
+      # nothing of the source's row or the service is in it
+      refute inspect(error) =~ source.key
+      refute inspect(error) =~ "hello"
+
+      assert [%{variant_status: :failed} = row] = variant_rows()
+      assert row.ash_storage["variant"]["error"] == "the image is too large"
+    end
+
+    test "an eager variant whose transform fails fails the attach with the same error" do
+      post = post!()
+
+      assert {:error,
+              %Ash.Error.Invalid{errors: [%AshStorage.Error.VariantUnavailable{} = error]}} =
+               Operations.attach(post, :eager_doc, "hello", filename: "f.txt", authorize?: false)
+
+      assert error.variant == :too_large
+      assert error.reason == :transform_failed
+      assert error.detail == "the image is too large"
+    end
+
+    test "an exception a transform returns is the transform's failure, with its message" do
+      post = post!()
+      source = attach!(post, :doc, "hello")
+
+      assert {:error, %AshStorage.Error.VariantUnavailable{} = error} =
+               Operations.ensure_variant(post, :doc, :undecodable)
+
+      assert error.blob_id == source.id
+      assert error.reason == :transform_failed
+      assert error.detail == "the decoder gave up"
+
+      assert [%{variant_status: :failed} = row] = variant_rows()
+      assert row.ash_storage["variant"]["error"] == "the decoder gave up"
+    end
+
+    test "an eager variant whose transform returns an exception fails the attach as invalid" do
+      post = post!()
+
+      assert {:error,
+              %Ash.Error.Invalid{errors: [%AshStorage.Error.VariantUnavailable{} = error]}} =
+               Operations.attach(post, :eager_undecodable, "hello",
+                 filename: "f.txt",
+                 authorize?: false
+               )
+
+      assert error.variant == :undecodable
+      assert error.reason == :transform_failed
+      assert error.detail == "the decoder gave up"
+    end
+
+    test "a long error is cut in the detail as the row keeps it" do
+      post = post!()
+      attach!(post, :doc, "hello")
+
+      assert {:error, %AshStorage.Error.VariantUnavailable{} = error} =
+               Operations.ensure_variant(post, :doc, :long_error)
+
+      assert error.detail == String.duplicate("e", 500)
+
+      assert [%{variant_status: :failed} = row] = variant_rows()
+      assert row.ash_storage["variant"]["error"] == error.detail
     end
   end
 
@@ -350,7 +480,10 @@ defmodule AshStorage.EnsureVariantTest do
       attach!(post, :docs, "one")
       attach!(post, :docs, "two")
 
-      assert {:error, :transform_failed} = Operations.ensure_variant(post, :docs, :broken)
+      assert {:error, %AshStorage.Error.VariantUnavailable{reason: :transform_failed} = error} =
+               Operations.ensure_variant(post, :docs, :broken)
+
+      assert error.variant == :broken
       assert [%{variant_status: :failed}] = variant_rows()
     end
   end
@@ -359,11 +492,13 @@ defmodule AshStorage.EnsureVariantTest do
     test "an attachment or a variant the resource does not declare is an error" do
       post = post!()
 
-      assert Operations.ensure_variant(post, :nothing, :upper) ==
-               {:error, {:unknown_attachment, :nothing}}
+      assert {:error, %AshStorage.Error.NotDeclared{kind: :attachment, name: :nothing}} =
+               Operations.ensure_variant(post, :nothing, :upper)
 
-      assert Operations.ensure_variant(post, :doc, :nothing) ==
-               {:error, {:unknown_variant, :nothing}}
+      assert {:error, %AshStorage.Error.NotDeclared{kind: :variant, name: :nothing} = error} =
+               Operations.ensure_variant(post, :doc, :nothing)
+
+      assert error.resource == post.__struct__
     end
 
     test "`:wait_seconds` must be a non-negative integer" do

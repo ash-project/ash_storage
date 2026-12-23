@@ -39,7 +39,7 @@ defmodule AshStorage.Pipeline.ServiceTest do
     end
 
     actions do
-      defaults [:read]
+      defaults [:read, create: []]
     end
   end
 
@@ -55,14 +55,35 @@ defmodule AshStorage.Pipeline.ServiceTest do
     end
 
     test "an unknown attachment" do
-      assert {:error, {:unknown_attachment, :nope}} =
-               Pipeline.resolve(AshStorage.Test.Post, :nope)
+      assert {:error,
+              %AshStorage.Error.NotDeclared{
+                resource: AshStorage.Test.Post,
+                kind: :attachment,
+                name: :nope
+              }} = Pipeline.resolve(AshStorage.Test.Post, :nope)
     end
 
     test "a resource with no service" do
       assert {:ok, %Target{service: nil} = target} = Pipeline.resolve(NoServicePost, :avatar)
 
-      assert {:error, :no_service_configured} = Service.for_target(target, %Scope{})
+      assert {:error, %AshStorage.Error.UnknownService{reason: :not_configured}} =
+               Service.for_target(target, %Scope{})
+    end
+
+    test "a host with no service is `UnknownService` from Operations" do
+      assert {:error, %UnknownService{reason: :not_configured, name: nil} = error} =
+               AshStorage.Operations.prepare_direct_upload(NoServicePost, :avatar,
+                 filename: "a.txt",
+                 byte_size: 1
+               )
+
+      assert Exception.message(error) ==
+               "no storage service is configured for AshStorage.Test.Blob"
+
+      post = Ash.create!(NoServicePost, %{})
+
+      assert {:error, %Ash.Error.Framework{errors: [%UnknownService{reason: :not_configured}]}} =
+               AshStorage.Operations.attach(post, :avatar, "data", filename: "a.txt")
     end
   end
 

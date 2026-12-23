@@ -42,7 +42,7 @@ defmodule AshStorage.Pipeline.Sweep do
   `verb` names what is refused in the error.
   """
   @spec check_tenancy(Ash.Resource.t(), [Ash.Resource.t()], String.t()) ::
-          :ok | {:error, String.t()}
+          :ok | {:error, AshStorage.Error.Invalid.t()}
   def check_tenancy(blob_resource, attachment_resources, verb) do
     strategy = Ash.Resource.Info.multitenancy_strategy(blob_resource)
 
@@ -55,10 +55,15 @@ defmodule AshStorage.Pipeline.Sweep do
 
       other ->
         {:error,
-         "AshStorage does not #{verb} #{inspect(blob_resource)}: its attachment resource " <>
-           "#{inspect(other)} is multitenant by #{inspect(Ash.Resource.Info.multitenancy_strategy(other))} " <>
-           "and the blob resource by #{inspect(strategy)}, so the #{verb} could not see every " <>
-           "row that references a blob"}
+         %AshStorage.Error.Invalid{
+           operation: if(verb == "sweep", do: :sweep, else: :prune_variants),
+           reason:
+             {:tenancy_mismatch,
+              "the attachment resource #{inspect(other)} of #{inspect(blob_resource)} is " <>
+                "multitenant by #{inspect(Ash.Resource.Info.multitenancy_strategy(other))} " <>
+                "and the blob resource by #{inspect(strategy)}, so the #{verb} could not " <>
+                "see every row that references a blob"}
+         }}
     end
   end
 

@@ -20,11 +20,11 @@ defmodule AshStorage.Plug.Blobs do
         base_url "/storage/blobs"
       end
 
-  A URL is `<mount>/<token>/<name>`. The token is an `AshStorage.Token` of
-  the purpose `serve_blob`, signed with the blob resource's
-  `signing_secret`, with the claims of the table there: the blob's primary
-  key, the blob resource, the tenant, and the disposition when the URL asks
-  for one. The name is for people and logs, and the plug does not read it.
+  A URL is `<mount>/<token>/<name>`. The token is signed with the blob
+  resource's `signing_secret`, for serving blobs only, and names the blob's
+  primary key, the blob resource, the tenant, and the disposition when the
+  URL asks for one. It is not encrypted: whoever holds the URL can read
+  them. The name is for people and logs, and the plug does not read it.
   Whoever holds the URL can fetch the file until the token expires. The
   URL calculations of an attachment that serves through the application
   make one (see `serve_through` in the serving guide), and so does
@@ -51,11 +51,15 @@ defmodule AshStorage.Plug.Blobs do
     however much time it has left. It must be at least the blob resource's
     `app_url_lifetime`, the lifetime of a URL from the URL calculations,
     and from `blob_url/2` without `:expires_in`.
+  - `:redirect` - names of services the blob resource declares, `[]` by
+    default. A `GET` for a blob of one of them is redirected to the
+    service's URL. See "Redirects" below.
 
   `init/1` raises `ArgumentError` on an option it does not know, on a module
   that is not a blob resource, on a blob resource without a
-  `signing_secret`, and on a `:max_lifetime_seconds` below the blob
-  resource's `app_url_lifetime`. Under `Plug.Router` and `Plug.Builder`
+  `signing_secret`, on a `:max_lifetime_seconds` below the blob
+  resource's `app_url_lifetime`, and on a `:redirect` name the blob
+  resource does not declare. Under `Plug.Router` and `Plug.Builder`
   that is when they compile; under a Phoenix router it is on each request
   to the mount.
 
@@ -138,6 +142,30 @@ defmodule AshStorage.Plug.Blobs do
   A `HEAD` runs the same steps. The generation runs as the library's calls
   run, in the token's tenant and without an actor.
 
+  ## Redirects
+
+  A `GET` for a blob whose row names a service in `:redirect` is answered,
+  after the token, the row and `If-None-Match` are checked, with `302` to
+  the service's URL, from `c:AshStorage.Service.url/3` with an
+  `AshStorage.Service.UrlOptions` of the disposition, the filename and the
+  content type the plug would have sent, the filename cleaned as for the
+  header. Its `expires_in` is what is left of the token, but at least 60
+  seconds, so a URL that expires does not outlive the token by more than
+  a minute; whoever gets it can use it until it expires, without the
+  application. A service whose URLs never expire, such as one that gives
+  an object's plain URL, gives that lasting URL to whoever is redirected.
+
+  A download that the service cannot force, without
+  `:url_disposition`, a service without `:url`, and a service that gives
+  no URL within the limit, as Azure with a configured SAS token, get
+  `502`, logged with the blob's id and the capability or the error, never
+  with the URL or the token; the file is not sent instead. A type in `:inline` is redirected over a
+  service without `:url_disposition`. A service that has no file for the
+  blob gets `404`, logged. The `302` carries `Cache-Control: no-store` and
+  `Referrer-Policy: no-referrer`, and no `ETag`. A `Range` is left to the
+  service, and a `HEAD` is answered from the row with `200`. A variant is
+  found, waited for or generated as above, then redirected by its row.
+
   ## Sending
 
   The body is sent as the service reads it, a chunk at a time, with the
@@ -157,8 +185,7 @@ defmodule AshStorage.Plug.Blobs do
   HTTP/2, and not behind Cowboy.
 
   A download holds one connection of the service's read pool, for S3 and
-  Azure, as it does through `AshStorage.Plug.Proxy`: whoever holds valid
-  URLs can hold the pool this way.
+  Azure: whoever holds valid URLs can hold the pool this way.
   """
 
   @behaviour Plug
@@ -169,7 +196,11 @@ defmodule AshStorage.Plug.Blobs do
   alias AshStorage.Pipeline.{BlobKey, Scope}
   alias AshStorage.Plug.{ResponseMetadata, SignedRequest, StreamedBody}
 
-  @options [:blob_resource, :inline, :max_lifetime_seconds, :variant_wait_seconds]
+  @options [:blob_resource, :inline, :max_lifetime_seconds, :redirect, :variant_wait_seconds]
+
+  # The shortest life of the service's URL a redirect sends a client to,
+  # however little the token has left
+  @min_redirect_seconds 60
 
   # What a request that waits for a variant another call is generating is
   # told when the wait ends
@@ -177,7 +208,19 @@ defmodule AshStorage.Plug.Blobs do
 
   @impl true
   def init(opts) do
-    case Keyword.keys(opts) -- @options do
+    keys = Keyword.keys(opts)
+
+    case keys -- Enum.uniq(keys) do
+      [] ->
+        :ok
+
+      repeated ->
+        raise ArgumentError,
+              "#{inspect(__MODULE__)}: options given more than once: " <>
+                inspect(Enum.uniq(repeated))
+    end
+
+    case Enum.uniq(keys) -- @options do
       [] ->
         :ok
 
@@ -202,8 +245,35 @@ defmodule AshStorage.Plug.Blobs do
       blob_resource: blob_resource,
       inline: ResponseMetadata.inline_types!(Keyword.get(opts, :inline, :none)),
       max_lifetime_seconds: max_lifetime,
+      redirect: redirect!(blob_resource, Keyword.get(opts, :redirect, [])),
       variant_wait_ms: variant_wait!(Keyword.get(opts, :variant_wait_seconds, 15)) * 1000
     }
+  end
+
+  # Names the blob resource declares. What the services grant is not
+  # checked here: `config/runtime.exs` may change a definition after the
+  # router compiles.
+  defp redirect!(blob_resource, names) when is_list(names) do
+    if not Enum.all?(names, &is_atom/1), do: invalid_redirect!(names)
+
+    case names -- AshStorage.Services.names(blob_resource) do
+      [] ->
+        Enum.uniq(names)
+
+      unknown ->
+        raise ArgumentError,
+              "#{inspect(__MODULE__)}: `:redirect` names #{inspect(unknown)}, which " <>
+                "#{inspect(blob_resource)} does not declare. Declared: " <>
+                inspect(AshStorage.Services.names(blob_resource))
+    end
+  end
+
+  defp redirect!(_blob_resource, other), do: invalid_redirect!(other)
+
+  defp invalid_redirect!(other) do
+    raise ArgumentError,
+          "#{inspect(__MODULE__)}: invalid `:redirect` #{inspect(other)}. " <>
+            "Expected a list of service names"
   end
 
   defp variant_wait!(seconds) when is_integer(seconds) and seconds >= 0, do: seconds
@@ -384,25 +454,89 @@ defmodule AshStorage.Plug.Blobs do
 
     validators = &(&1 |> put_etag(etag) |> put_accept_ranges(ranges?))
 
-    if none_match?(conn, etag) do
-      conn
-      |> validators.()
-      |> Plug.Conn.put_resp_header("cache-control", "private, no-cache")
-      |> Plug.Conn.send_resp(304, "")
-      |> Plug.Conn.halt()
-    else
-      case part(conn, blob.byte_size, etag, ranges?) do
-        :unsatisfiable ->
-          conn
-          |> validators.()
-          |> Plug.Conn.put_resp_header("content-range", "bytes */#{blob.byte_size}")
-          |> send_status(416)
+    cond do
+      none_match?(conn, etag) ->
+        conn
+        |> validators.()
+        |> Plug.Conn.put_resp_header("cache-control", "private, no-cache")
+        |> Plug.Conn.send_resp(304, "")
+        |> Plug.Conn.halt()
 
-        part ->
-          headers = &(&1 |> validators.() |> put_headers(blob, claims, part, opts))
-          send_part(conn, blob, service, part, headers)
-      end
+      conn.method == "GET" and ctx.service in opts.redirect ->
+        redirect(conn, blob, service, claims, opts)
+
+      true ->
+        case part(conn, blob.byte_size, etag, ranges?) do
+          :unsatisfiable ->
+            conn
+            |> validators.()
+            |> Plug.Conn.put_resp_header("content-range", "bytes */#{blob.byte_size}")
+            |> send_status(416)
+
+          part ->
+            headers = &(&1 |> validators.() |> put_headers(blob, claims, part, opts))
+            send_part(conn, blob, service, part, headers)
+        end
     end
+  end
+
+  # The service's URL, for the disposition, name and type the plug would
+  # have sent, living no longer than the token, but at least a minute. A
+  # `Range` is the service's to answer. Neither the URL nor the token is
+  # logged.
+  defp redirect(conn, blob, {_module, ctx} = service, claims, opts) do
+    {content_type, request} = metadata(blob, claims)
+
+    options = %AshStorage.Service.UrlOptions{
+      disposition: ResponseMetadata.disposition(content_type, opts.inline, request.disposition),
+      filename: ResponseMetadata.sanitize_filename(blob.filename),
+      content_type: content_type,
+      expires_in: max(claims["e"] - System.system_time(:second), @min_redirect_seconds)
+    }
+
+    case AshStorage.Pipeline.BlobUrl.redirect_url(blob, service, options) do
+      {:ok, url} ->
+        conn
+        |> Plug.Conn.put_resp_header("location", url)
+        |> Plug.Conn.put_resp_header("cache-control", "no-store")
+        |> Plug.Conn.put_resp_header("referrer-policy", "no-referrer")
+        |> Plug.Conn.send_resp(302, "")
+        |> Plug.Conn.halt()
+
+      {:error, %AshStorage.Error.NotFound{}} ->
+        log_error(blob, "its service has no file for it", nil)
+        send_status(conn, 404)
+
+      {:error, %AshStorage.Error.Unsupported{capability: capability}} when capability != nil ->
+        log_error(
+          blob,
+          "it is redirected to its service #{inspect(ctx.service)}, which does not grant " <>
+            "#{inspect(capability)}" <> forced(capability),
+          nil
+        )
+
+        send_status(conn, 502)
+
+      {:error, error} ->
+        log_error(blob, "its service gave no URL to redirect to", error)
+        send_status(conn, 502)
+    end
+  end
+
+  defp forced(:url_disposition), do: ", which the download needs"
+  defp forced(_capability), do: ""
+
+  # The content type of the response, and what of it the token decides
+  defp metadata(blob, claims) do
+    content_type =
+      ResponseMetadata.content_type(declared: blob.content_type, filename: blob.filename)
+
+    {content_type,
+     %{
+       disposition: if(claims["d"] == "attachment", do: :attachment),
+       filename: blob.filename,
+       content_type: nil
+     }}
   end
 
   # The row's checksum, when it can be an entity tag
@@ -488,14 +622,7 @@ defmodule AshStorage.Plug.Blobs do
 
   # sobelow_skip ["XSS.ContentType"]
   defp put_headers(conn, blob, claims, part, opts) do
-    content_type =
-      ResponseMetadata.content_type(declared: blob.content_type, filename: blob.filename)
-
-    request = %{
-      disposition: if(claims["d"] == "attachment", do: :attachment),
-      filename: blob.filename,
-      content_type: nil
-    }
+    {content_type, request} = metadata(blob, claims)
 
     conn
     |> ResponseMetadata.put_file_headers(content_type, opts.inline, request)
@@ -611,6 +738,7 @@ defmodule AshStorage.Plug.Blobs do
 
   defp describe(nil), do: ""
   defp describe(error) when is_exception(error), do: ": " <> Exception.message(error)
+  defp describe({:transform_failed, text}) when is_binary(text), do: ": " <> text
   defp describe(error), do: ": " <> inspect(error)
 
   # An answer that is not the file is not kept by any cache, and carries

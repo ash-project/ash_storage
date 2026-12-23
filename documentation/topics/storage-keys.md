@@ -32,12 +32,12 @@ spaces, `~`, `%`, `?`, `#`, `:`, `@`, `+`, backslashes, control characters and
 every non-ASCII character. A key that breaks a rule is rejected. It is never
 rewritten into a valid one.
 
-A rejected key fails the operation with the term
-`{:invalid_storage_key, reason, key}`, for example
-`{:invalid_storage_key, :parent_segment, "../etc/passwd"}`.
+A rejected key fails the operation with `AshStorage.Error.Invalid`, whose
+`:reason` says why and whose `:key` is the key, for example
+`%AshStorage.Error.Invalid{reason: :parent_segment, key: "../etc/passwd"}`.
 `AshStorage.Operations.prepare_direct_upload/3` returns it in an `:error`
-tuple. An attach action returns an Ash error whose message contains it. Nothing
-has been stored at that point.
+tuple. An attach action returns it inside `Ash.Error.Invalid`. Nothing has
+been stored at that point.
 
 The 1024 bytes are the limit of S3 and of Azure Blob Storage. A service's own
 `:prefix` option is added in front of the key and counts towards the service's
@@ -64,7 +64,7 @@ The function receives the service context (with `ctx.actor`, `ctx.tenant` and
 
 - **Make it unique.** A key names one file on a service. A key another blob
   of the tenant already uses is refused with
-  `{:invalid_storage_key, :taken, key}` before anything is uploaded, so a fixed
+  `AshStorage.Error.Invalid`, reason `:taken`, before anything is uploaded, so a fixed
   key such as `"avatars/#{user_id}"` works for the first file only: replacing
   it would need the same key twice. End the key with
   `AshStorage.generate_key/0` unless the rest is already unique for each file.
@@ -135,9 +135,9 @@ is converted with `Ash.ToTenant` and `to_string/1`, and the result has to be one
 valid segment. UUIDs, integers and names such as `org_42` are.
 
 A tenant with any other character is rejected with
-`{:invalid_storage_key, {:tenant, reason}, tenant}`: `"acme/eu"` (the reason is
-`:separator`), `"org:123"`, an email address or a name with a space (the reason
-is `:invalid_character`). It is not split, encoded or cleaned. For such tenants,
+`AshStorage.Error.Invalid` with the reason `{:tenant, reason}` and no key:
+`"acme/eu"` (the reason is `{:tenant, :separator}`), `"org:123"`, an email
+address or a name with a space (`{:tenant, :invalid_character}`). It is not split, encoded or cleaned. For such tenants,
 give the attachment a `path` function that maps the tenant to a valid segment.
 An id or a slug that the tenant already has is best. Otherwise encode it, so
 that two tenants never share a prefix:
@@ -169,15 +169,14 @@ and in error terms. With the default layout the tenant is part of it.
 
 ## Keys in requests
 
-The serving plugs take the key from the request path. They answer `404`, without
-calling the service, for a key that is empty, contains a control character,
-starts with `/` or `\`, or has a `..` segment. They do not apply the other
-rules, so files stored before the rules existed can still be served.
-`AshStorage.Plug.Proxy` and `AshStorage.Plug.Redirect` then hand the key to the
-service, which keeps its own checks; the Disk service refuses any key that would
-resolve outside its root. `AshStorage.Plug.DiskServe` takes the whole request
-path below the mount as the key and resolves it with the same code as the Disk
-service, under its own `:root`, so it serves only what the service would read.
+`AshStorage.Plug.DiskServe` takes the key from the request path. It answers
+`404`, without reading a file, for a key that is empty, contains a control
+character, starts with `/` or `\`, or has a `..` segment. It does not apply the
+other rules, so files stored before the rules existed can still be served. It
+takes the whole request path below the mount as the key and resolves it with
+the same code as the Disk service, under its own `:root`, so it serves only
+what the service would read. `AshStorage.Plug.Blobs` takes no key from the
+request: it reads the key from the blob's row.
 
 While a key is resolved, a symbolic link in any segment, the last one included,
 is followed only when its target is a relative path that stays inside the root.

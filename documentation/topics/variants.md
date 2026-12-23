@@ -98,7 +98,7 @@ variant :thumbnail, MyApp.Thumbnail, generate: :eager
 
 The variant is generated synchronously during the attach operation. The source file data is downloaded from storage, transformed, and the result is uploaded — all before the attach response is returned.
 
-Eager variants are generated before the action's transaction, after the eager analyzers, so their rows and files exist before the record is written. A variant that fails fails the attach: a file the attach uploaded is removed again with the variants made so far, and a blob from a direct upload keeps them and the failed variant's row, to be attached again; that attach tries the failed variant again. A variant another call is generating at the same moment is left to that call, and the attach goes on without it. A blob the record already has under the attachment is not generated for again. Inside a transaction you opened, the attach locks the record's row first, the variants are generated in the transaction, and the source blob's row stays locked until it ends. What can still deadlock (Postgres reports `40P01`) is `ensure_variant/4` in your transaction, followed in that transaction by a write to a record that another call is attaching the same blob to. Lock the record's row, or write it, before the call, or make the call outside the transaction; the error can also be retried.
+Eager variants are generated before the action's transaction, after the eager analyzers, so their rows and files exist before the record is written. A variant that fails fails the attach, with `AshStorage.Error.VariantUnavailable` inside `Ash.Error.Invalid` for a transform that fails: a file the attach uploaded is removed again with the variants made so far, and a blob from a direct upload keeps them and the failed variant's row, to be attached again; that attach tries the failed variant again. A variant another call is generating at the same moment is left to that call, and the attach goes on without it. A blob the record already has under the attachment is not generated for again. Inside a transaction you opened, the attach locks the record's row first, the variants are generated in the transaction, and the source blob's row stays locked until it ends. What can still deadlock (Postgres reports `40P01`) is `ensure_variant/4` in your transaction, followed in that transaction by a write to a record that another call is attaching the same blob to. Lock the record's row, or write it, before the call, or make the call outside the transaction; the error can also be retried.
 
 ### Oban (background)
 
@@ -144,8 +144,19 @@ It generates as an attach does: a variant that failed before is tried
 again at once. A variant another call is generating is waited for: the
 call reads its row again every 250 ms, without holding a lock or a
 transaction open, for up to `:wait_seconds` (15 by default) for each file,
-and then returns `{:error, :variant_in_progress}`. The first failure stops
-the call and is returned.
+and then returns `AshStorage.Error.VariantUnavailable` with the reason
+`:in_progress`. The first failure stops the call and is returned: a
+transform that returns an error, an exception included, or returns what
+the library refuses, is `VariantUnavailable` with the reason
+`:transform_failed` and the text in `:detail`, as the variant's row keeps
+it: the message of an exception, a string as it is, the `inspect` of any
+other term, cut to 500 characters. A transform that raises raises to the
+caller.
+
+What a transform returns as its error is kept on the variant's row and
+shown in that error, in the record of a `:generate_variant` job and in
+logs. A transform should not return the file's contents or a secret in
+it.
 
 The attachment and its blobs are read as the caller, with `:actor`,
 `:tenant`, `:authorize?` or `:scope`, so a caller who may not read the
