@@ -82,6 +82,40 @@ defmodule AshStorage.ServicesTest do
     defp inner(ctx), do: Services.child(ctx, Keyword.fetch!(ctx.service_opts, :inner))
   end
 
+  # Sends what `validate_options/2` was given to the test, and does what its
+  # `:answer` option says
+  defmodule Checking do
+    @moduledoc false
+    use AshStorage.Service
+
+    @impl true
+    def capabilities(_ctx), do: []
+
+    @impl true
+    def upload(_key, _source, _ctx), do: {:ok, %{}}
+
+    @impl true
+    def stream(_key, _ctx, _opts), do: {:ok, []}
+
+    @impl true
+    def head(_key, _ctx), do: {:ok, %{byte_size: 0, checksum: nil, content_type: nil}}
+
+    @impl true
+    def delete(_key, _ctx), do: :ok
+
+    @impl true
+    def validate_options(ctx, definitions) do
+      send(self(), {:validated, ctx, definitions})
+
+      case ctx.service_opts[:answer] do
+        {:raise, message} -> raise ArgumentError, message
+        {:exit, reason} -> exit(reason)
+        {:throw, value} -> throw(value)
+        answer -> answer
+      end
+    end
+  end
+
   # Services that name each other: :a and :b each other, :itself itself, and
   # the Mirror :mirror the service :back, which names the Mirror
   defmodule CycleBlob do
@@ -283,6 +317,67 @@ defmodule AshStorage.ServicesTest do
     end
   end
 
+  describe "a service's validate_options/2" do
+    test "gets its options and the definitions of every service" do
+      primary = {Checking, answer: :ok, tenant_opts: {__MODULE__, :none, []}}
+      configure(Blob, primary: primary, archive: :malformed)
+
+      assert raises(Blob) =~ ":archive is not defined as"
+      assert_received {:validated, ctx, definitions}
+
+      assert ctx ==
+               AshStorage.Service.Context.new([answer: :ok],
+                 service: :primary,
+                 blob_resource: Blob
+               )
+
+      assert definitions == %{
+               local: {AshStorage.Service.Disk, root: "priv/storage", base_url: "/storage"},
+               primary: primary,
+               archive: nil
+             }
+    end
+
+    test "passes with :ok" do
+      configure(Blob, primary: {Checking, answer: :ok})
+      assert Services.validate!(Blob) == :ok
+    end
+
+    test "is reported after the blob resource and the name, one message or several" do
+      configure(Blob, primary: {Checking, answer: {:error, "needs a `:bucket`"}})
+      assert problems(Blob) == ["#{inspect(Blob)}: :primary needs a `:bucket`"]
+
+      configure(Blob, primary: {Checking, answer: {:error, ["is wrong", "is odd"]}})
+
+      assert problems(Blob) == [
+               "#{inspect(Blob)}: :primary is wrong",
+               "#{inspect(Blob)}: :primary is odd"
+             ]
+    end
+
+    test "that fails or answers something else is a problem, without the value" do
+      other =
+        "returned neither :ok nor {:error, message} with a string or a list of strings"
+
+      for {answer, how} <- [
+            {{:raise, "very-secret"}, "raised ArgumentError"},
+            {{:exit, "very-secret"}, "exited"},
+            {{:throw, "very-secret"}, "threw a value"},
+            {"very-secret", other},
+            {{:error, :very_secret}, other},
+            {{:error, ["very-secret", :very_secret]}, other},
+            {{:error, []}, other}
+          ] do
+        configure(Blob, primary: {Checking, answer: answer})
+
+        assert problems(Blob) == [
+                 "#{inspect(Blob)}: :primary names #{inspect(Checking)}, whose " <>
+                   "validate_options/2 #{how}"
+               ]
+      end
+    end
+  end
+
   describe "services that name each other" do
     # Without the refusal these calls would not end
     @describetag timeout: 5_000
@@ -340,6 +435,11 @@ defmodule AshStorage.ServicesTest do
   defp context(name) do
     {:ok, {_module, opts}} = Services.fetch(CycleBlob, name)
     AshStorage.Service.Context.new(opts, service: name, blob_resource: CycleBlob)
+  end
+
+  # The problems `validate!/1` lists, one a line
+  defp problems(resource) do
+    for "  * " <> problem <- resource |> raises() |> String.split("\n"), do: problem
   end
 
   defp raises(resources) do
