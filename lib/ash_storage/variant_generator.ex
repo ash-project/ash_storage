@@ -11,7 +11,12 @@ defmodule AshStorage.VariantGenerator do
   #    one object. Once the takeover is committed, the file a `:processing`
   #    claimant may have written is deleted; inside a transaction the caller
   #    opened it is left in the service, with no row naming it;
-  # 2. the download, the transform and the upload run with no lock held;
+  # 2. the download, the transform and the upload run with no lock held. The
+  #    key ends in the extension of the source's type, which is the
+  #    variant's in most cases; when the transform returns a type with
+  #    another extension, the row's key is written again, under the lock on
+  #    the row and only if it still carries the token, before the upload
+  #    starts, so that the row names the file whenever there is one;
   # 3. under the lock on the variant's row, the call writes the file's
   #    attributes and `:ready` if the row still carries its token. A row that
   #    was taken over or purged meanwhile is not the call's any more: its
@@ -352,7 +357,7 @@ defmodule AshStorage.VariantGenerator do
 
     case existing(source, variant_def.name, digest, scope) do
       {:ok, nil} ->
-        with {:ok, key} <- AshStorage.resolve_variant_key(source.key) do
+        with {:ok, key} <- AshStorage.resolve_variant_key(source.key, source.content_type) do
           attrs = %{
             key: key,
             filename: "#{variant_def.name}_#{source.filename}",
@@ -457,7 +462,7 @@ defmodule AshStorage.VariantGenerator do
   end
 
   defp insert_claim(source, variant_def, digest, token, {_service_mod, ctx}, _target, scope) do
-    with {:ok, key} <- AshStorage.resolve_variant_key(source.key) do
+    with {:ok, key} <- AshStorage.resolve_variant_key(source.key, source.content_type) do
       attrs = %{
         key: key,
         filename: "#{variant_def.name}_#{source.filename}",
@@ -486,7 +491,7 @@ defmodule AshStorage.VariantGenerator do
   end
 
   defp take_over(row, source, token, {_service_mod, ctx}, _target, scope, mode) do
-    with {:ok, key} <- AshStorage.resolve_variant_key(source.key) do
+    with {:ok, key} <- AshStorage.resolve_variant_key(source.key, source.content_type) do
       result =
         State.update(row, scope, fn fresh ->
           cond do
@@ -693,12 +698,16 @@ defmodule AshStorage.VariantGenerator do
       with {:ok, source_data} <-
              AshStorage.Operations.download(source_blob, Scope.to_opts(scope)),
            {:ok, transform_result, variant_data} <-
-             run_transform(module, opts, source_blob, source_data) do
-        upload(source_blob, claimed, transform_result, variant_data, service_mod, ctx)
+             run_transform(module, opts, source_blob, source_data),
+           content_type = Map.get(transform_result, :content_type, source_blob.content_type),
+           {:ok, claimed} <- retype_key(claimed, token, content_type, scope),
+           {:ok, stored, upload_ctx} <-
+             upload(source_blob, claimed, transform_result, variant_data, service_mod, ctx) do
+        {:ok, claimed, stored, upload_ctx}
       end
 
     case result do
-      {:ok, stored, upload_ctx} ->
+      {:ok, claimed, stored, upload_ctx} ->
         # a row that could not be written ready is marked as any failure is;
         # the upload is gone already
         case finish_or_discard(claimed, token, stored, {service_mod, upload_ctx}, scope) do
@@ -723,6 +732,30 @@ defmodule AshStorage.VariantGenerator do
 
       fail(claimed, token, failure, {service_mod, ctx}, scope, mode)
       :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  # The row with the key the file is uploaded under. Nothing is stored under
+  # the old key, and no other claim has written the new one, which keeps the
+  # name generated for this claim.
+  defp retype_key(claimed, token, content_type, scope) do
+    case AshStorage.retype_variant_key(claimed.key, content_type) do
+      {:ok, key} when key == claimed.key -> {:ok, claimed}
+      {:ok, key} -> write_key(claimed, token, key, scope)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp write_key(claimed, token, key, scope) do
+    claimed
+    |> State.update(scope, fn fresh ->
+      if fresh.variant_status == :processing and holds?(fresh, token),
+        do: {:ok, %{key: key}},
+        else: {:error, :claim_lost}
+    end)
+    |> case do
+      {:error, :blob_not_found} -> {:error, :claim_lost}
+      result -> result
+    end
   end
 
   # sobelow_skip ["Traversal.FileModule"]

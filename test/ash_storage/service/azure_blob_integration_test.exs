@@ -293,6 +293,15 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
                "#{@endpoint_url}/#{@container}/folder/my%20file.txt"
     end
 
+    test "public_base_url set to the container's URL gives the plain URL, prefixed key included" do
+      key = "folder/my file.txt"
+
+      for opts <- [[], [prefix: "tenant one/"]] do
+        public = ctx([public_base_url: "#{@endpoint_url}/#{@container}/"] ++ opts)
+        assert url!(AzureBlob, key, public) == url!(AzureBlob, key, ctx(opts))
+      end
+    end
+
     test "generates a SAS URL that works" do
       key = unique_key()
       AzureBlob.upload(key, source("presigned content"), ctx())
@@ -584,6 +593,34 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
 
       assert status in 200..299
       assert {:ok, %{content_type: "image/png"}} = AzureBlob.head(key, ctx())
+    end
+
+    test "the service's :cache_control is stored, as by upload/3, and Azure sends it" do
+      value = "public, max-age=31536000, immutable"
+      with_option = ctx(cache_control: value)
+
+      uploaded = unique_key()
+      assert {:ok, %{}} = AzureBlob.upload(uploaded, source("hello"), with_option)
+
+      direct = unique_key()
+      request = %AshStorage.DirectUpload.Request{content_type: "text/plain", byte_size: 5}
+      {:ok, target} = AzureBlob.direct_upload(direct, with_option, request)
+      assert put_direct(target, "hello") in 200..299
+
+      # the URL's service has no option, so what is sent is what was stored
+      for key <- [uploaded, direct] do
+        assert {:ok, %{status: 200, headers: headers, body: "hello"}} =
+                 fetch(url!(AzureBlob, key, ctx(presigned: true)))
+
+        assert {"cache-control", value} in headers
+      end
+
+      # a blob stored without one gets the option's by the SAS
+      without = unique_key()
+      assert {:ok, %{}} = AzureBlob.upload(without, source("hello"), ctx())
+      url = url!(AzureBlob, without, ctx(presigned: true, cache_control: value))
+      assert {:ok, %{status: 200, headers: headers}} = fetch(url)
+      assert {"cache-control", value} in headers
     end
 
     test "a body that does not match the declared MD5 is refused, and nothing is stored" do

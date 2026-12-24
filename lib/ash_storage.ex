@@ -167,7 +167,9 @@ defmodule AshStorage do
   @doc """
   Generate a unique key for storing a file.
 
-  Returns a 56-character lowercase hex string.
+  Returns a 56-character lowercase hex string. A key that the library makes
+  from it for a file ends in the extension of the file's type as well; see
+  `AshStorage.Key.extension/1`.
   """
   def generate_key do
     Base.encode16(:crypto.strong_rand_bytes(28), case: :lower)
@@ -188,6 +190,10 @@ defmodule AshStorage do
   # 2. Tenant i.e. "#{tenant_id}/#{key}"
   # 3. Just the randomly generated key
   #
+  # The key ends in the extension of `content_type`
+  # (`AshStorage.Key.extension/1`), unless the `path` function returned one
+  # that has an extension.
+  #
   # `changeset` is `nil` when there is no parent action, as in
   # `AshStorage.Operations.prepare_direct_upload/3`. The tenant then comes from the context.
   #
@@ -197,10 +203,11 @@ defmodule AshStorage do
   @spec resolve_key(
           AttachmentDefinition.t(),
           AshStorage.Service.Context.t(),
-          Ash.Changeset.t() | nil
+          Ash.Changeset.t() | nil,
+          String.t() | nil
         ) ::
           {:ok, String.t()} | {:error, AshStorage.Key.error()}
-  def resolve_key(attachment_def, context, changeset) do
+  def resolve_key(attachment_def, context, changeset, content_type) do
     resolved =
       case attachment_def.path do
         nil ->
@@ -213,22 +220,37 @@ defmodule AshStorage do
           {:ok, path_fn.(context, changeset)}
       end
 
-    validated(resolved)
+    # The key is checked before the extension too, which would hide what is
+    # wrong with a key such as `covers/`
+    with {:ok, key} <- validated(resolved) do
+      validated({:ok, AshStorage.Key.put_extension(key, content_type)})
+    end
   end
 
   @doc false
   # Resolve the storage key for a variant from the source blob's key.
   #
   # The variant is stored next to its source: the key is the source key with its
-  # last segment replaced by a new generated key. Returns `{:ok, key}`, or
-  # `{:error, error}` when the result breaks the rules in `AshStorage.Key`.
-  @spec resolve_variant_key(String.t()) :: {:ok, String.t()} | {:error, AshStorage.Key.error()}
-  def resolve_variant_key(source_blob_key) do
-    case source_blob_key |> String.split("/") |> Enum.drop(-1) do
-      [] -> {:ok, generate_key()}
-      segments -> validated({:ok, Enum.join(segments ++ [generate_key()], "/")})
-    end
+  # last segment replaced by a new generated key, which ends in the extension
+  # of `content_type`, the type the variant is expected to have. Returns
+  # `{:ok, key}`, or `{:error, error}` when the result breaks the rules in
+  # `AshStorage.Key`.
+  @spec resolve_variant_key(String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, AshStorage.Key.error()}
+  def resolve_variant_key(source_blob_key, content_type) do
+    generated = AshStorage.Key.put_extension(generate_key(), content_type)
+    segments = source_blob_key |> String.split("/") |> Enum.drop(-1)
+
+    validated({:ok, Enum.join(segments ++ [generated], "/")})
   end
+
+  @doc false
+  # The key `resolve_variant_key/2` gave, with the extension of the type the
+  # variant turned out to have
+  @spec retype_variant_key(String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, AshStorage.Key.error()}
+  def retype_variant_key(key, content_type),
+    do: validated({:ok, Path.rootname(key) <> AshStorage.Key.extension(content_type)})
 
   defp validated({:ok, key}) do
     with :ok <- AshStorage.Key.validate(key), do: {:ok, key}

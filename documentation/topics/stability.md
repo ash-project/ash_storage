@@ -58,7 +58,7 @@ errors their documentation describes:
 - `AshStorage.Checks.AshStorageInteraction`
 - `AshStorage.Plug.Blobs`, `AshStorage.Plug.DiskServe` and
   `AshStorage.Plug.DiskUpload`
-- `AshStorage.Key.validate/1`
+- `AshStorage.Key`: `extension/1` and `validate/1`
 - the tasks `mix ash_storage.sweep` and `mix ash_storage.variants.prune`,
   with the options they document
 
@@ -144,7 +144,8 @@ one 1.x release are read by every later one:
   upload; and `"variant"` on a variant's row. A later 1.x release reads a
   map of an earlier version
 - storage keys as `AshStorage.Key.validate/1` accepts them and
-  `AshStorage.generate_key/0` makes them
+  `AshStorage.generate_key/0` makes them. A stored key is never changed;
+  which extension a new key gets can change with the `MIME` library
 - the tokens that start with `v1.`: of the URLs `AshStorage.Plug.Blobs`,
   `AshStorage.Plug.DiskServe` and `AshStorage.Plug.DiskUpload` accept,
   and of signed blob ids. A token issued by one 1.x release is accepted
@@ -229,7 +230,7 @@ part of this list.
 | Plug | Options |
 |---|---|
 | `AshStorage.Plug.Blobs` | `:blob_resource`, `:inline`, `:max_lifetime_seconds`, `:redirect`, `:variant_wait_seconds` |
-| `AshStorage.Plug.DiskServe` | `:root`, `:secret`, `:max_lifetime_seconds`, `:inline`, `:content_type_fallback` |
+| `AshStorage.Plug.DiskServe` | `:root`, `:secret`, `:max_lifetime_seconds`, `:inline`, `:content_type_fallback`, `:cache_control` |
 | `AshStorage.Plug.DiskUpload` | `:service`, `:blob_resource`, `:max_lifetime_seconds` |
 
 with the status codes and headers their documentation gives for each

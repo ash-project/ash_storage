@@ -113,6 +113,12 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert header(conn, "content-disposition") == ~s(attachment; filename="image.svg")
     end
 
+    test "takes the content type from the key before ?filename=, which names the download" do
+      conn = call("/hello.txt?filename=page.html", inline: ["text/html"])
+      assert header(conn, "content-type") =~ "text/plain"
+      assert header(conn, "content-disposition") == ~s(attachment; filename="page.html")
+    end
+
     test "a URL of the old /<key>/<filename> shape is a 404" do
       conn = call("/#{@hex_key}/image.svg")
       assert conn.status == 404
@@ -159,7 +165,7 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
 
     test "serves a URL from Disk.url/3 with a filename" do
-      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", secret: @secret)
+      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", url_secret: @secret)
 
       conn =
         call(url!(AshStorage.Service.Disk, @hex_key, ctx, filename: "image.svg"), secret: @secret)
@@ -185,7 +191,7 @@ defmodule AshStorage.Plug.DiskServeTest do
 
     test "a requester cannot choose the content type (#68)" do
       File.write!(Path.join(@root, "flatkey"), "<script>alert(1)</script>")
-      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", secret: @secret)
+      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", url_secret: @secret)
       opts = [secret: @secret, inline: ["text/html", "image/png"]]
       "/flatkey?" <> query = url!(AshStorage.Service.Disk, "flatkey", ctx)
 
@@ -227,8 +233,11 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert header(conn, "content-disposition") == ~s(attachment; filename="photo.png")
     end
 
-    test "a filename without a known extension falls back to the key" do
-      assert header(call("/hello.txt?filename=noext"), "content-type") =~ "text/plain"
+    test "on a signed mount the token's filename comes before the key" do
+      signed = &signed_path("hello.txt", @secret, filename: &1)
+
+      assert header(call(signed.("page.html"), secret: @secret), "content-type") =~ "text/html"
+      assert header(call(signed.("noext"), secret: @secret), "content-type") =~ "text/plain"
     end
 
     test "uses :content_type_fallback when the path gives no type" do
@@ -262,6 +271,227 @@ defmodule AshStorage.Plug.DiskServeTest do
           ] do
         assert conn.status == status
         assert header(conn, "x-content-type-options") == "nosniff"
+      end
+    end
+  end
+
+  describe "conditional and range requests" do
+    @secret "test-secret-32bytes!!!!!!!!!!!!!!"
+    # 2023-11-14 22:13:20 UTC
+    @written 1_700_000_000
+    @last_modified "Tue, 14 Nov 2023 22:13:20 GMT"
+    @body "0123456789"
+
+    setup do
+      path = Path.join(@root, "dated.txt")
+      File.write!(path, @body)
+      File.touch!(path, @written)
+      File.touch!(Path.join(@root, "hello.txt"), @written)
+      :ok
+    end
+
+    # The same request to an unsigned and to a signed mount
+    defp on_both_mounts(method \\ :get, key \\ "dated.txt", headers) do
+      for {path, opts} <- [
+            {"/" <> key, []},
+            {signed_path(key, @secret), [secret: @secret]}
+          ] do
+        conn = conn(method, path)
+
+        headers
+        |> Enum.reduce(conn, fn {name, value}, conn ->
+          %{conn | req_headers: [{name, value} | conn.req_headers]}
+        end)
+        |> DiskServe.call(DiskServe.init([root: @root] ++ opts))
+      end
+    end
+
+    defp etag, do: ~s("#{Integer.to_string(@written, 16) |> String.downcase()}-a")
+
+    test "a file has an ETag from its time and size, Last-Modified and Accept-Ranges" do
+      for method <- [:get, :head], conn <- on_both_mounts(method, []) do
+        assert conn.status == 200
+        assert header(conn, "etag") == etag()
+        assert header(conn, "last-modified") == @last_modified
+        assert header(conn, "accept-ranges") == "bytes"
+      end
+
+      [conn | _] = on_both_mounts(:get, "hello.txt", [])
+      refute header(conn, "etag") == etag()
+
+      File.touch!(Path.join(@root, "dated.txt"), @written + 1)
+      for conn <- on_both_mounts([]), do: refute(header(conn, "etag") == etag())
+    end
+
+    test "an If-None-Match that matches gets 304 without the file" do
+      for value <- [etag(), "W/" <> etag(), ~s("other", ) <> etag(), "*"],
+          method <- [:get, :head],
+          conn <- on_both_mounts(method, [{"if-none-match", value}]) do
+        assert {conn.status, conn.resp_body} == {304, ""}
+        assert header(conn, "etag") == etag()
+        assert header(conn, "last-modified") == @last_modified
+        assert header(conn, "x-content-type-options") == "nosniff"
+        assert conn.halted
+      end
+
+      for conn <- on_both_mounts([{"if-none-match", ~s("other")}]) do
+        assert {conn.status, conn.resp_body} == {200, @body}
+      end
+    end
+
+    test "an If-Modified-Since that is not before the file's time gets 304" do
+      for {since, status} <- [
+            {@last_modified, 304},
+            {"Wed, 15 Nov 2023 00:00:00 GMT", 304},
+            {"Tue, 14 Nov 2023 22:13:19 GMT", 200},
+            # an obsolete form, and none
+            {"Tuesday, 14-Nov-23 22:13:20 GMT", 200},
+            {"Tue, 31 Feb 2023 22:13:20 GMT", 200},
+            {"Tue, 14 Foo 2023 22:13:20 GMT", 200},
+            {"yesterday", 200}
+          ],
+          conn <- on_both_mounts([{"if-modified-since", since}]) do
+        assert conn.status == status, since
+      end
+    end
+
+    test "If-None-Match wins over If-Modified-Since, and both over Range" do
+      headers = [{"if-none-match", ~s("other")}, {"if-modified-since", @last_modified}]
+      for conn <- on_both_mounts(headers), do: assert(conn.status == 200)
+
+      headers = [{"if-none-match", etag()}, {"range", "bytes=0-1"}]
+      for conn <- on_both_mounts(headers), do: assert(conn.status == 304)
+    end
+
+    test "one range gets that part" do
+      for {range, first, last} <- [
+            {"bytes=2-5", 2, 5},
+            {"bytes=7-", 7, 9},
+            {"bytes=-3", 7, 9},
+            {"bytes=-99", 0, 9},
+            {"bytes=8-99", 8, 9}
+          ],
+          conn <- on_both_mounts([{"range", range}]) do
+        assert {conn.status, conn.resp_body} == {206, binary_slice(@body, first..last)}, range
+        assert header(conn, "content-range") == "bytes #{first}-#{last}/10"
+        assert header(conn, "etag") == etag()
+        assert header(conn, "content-type") =~ "text/plain"
+        assert header(conn, "content-disposition") == "attachment"
+      end
+    end
+
+    test "a range past the end gets 416, with the size" do
+      for conn <- on_both_mounts([{"range", "bytes=10-"}]) do
+        assert {conn.status, conn.resp_body} == {416, "Range Not Satisfiable"}
+        assert header(conn, "content-range") == "bytes */10"
+        assert header(conn, "x-content-type-options") == "nosniff"
+      end
+    end
+
+    test "several ranges, another form, a HEAD and an empty file get all of it" do
+      for range <- ["bytes=0-1,4-5", "lines=0-1", "bytes=5-2", "bytes=-"],
+          conn <- on_both_mounts([{"range", range}]) do
+        assert {conn.status, conn.resp_body} == {200, @body}, range
+        refute header(conn, "content-range")
+      end
+
+      for conn <- on_both_mounts(:head, [{"range", "bytes=0-1"}]), do: assert(conn.status == 200)
+
+      File.write!(Path.join(@root, "empty.txt"), "")
+
+      for conn <- on_both_mounts(:get, "empty.txt", [{"range", "bytes=0-1"}]) do
+        assert {conn.status, conn.resp_body} == {200, ""}
+      end
+    end
+
+    test "an If-Range that is the ETag gets the part, else the whole file" do
+      range = {"range", "bytes=2-5"}
+
+      for conn <- on_both_mounts([range, {"if-range", etag()}]), do: assert(conn.status == 206)
+
+      for value <- [~s("other"), "W/" <> etag(), @last_modified],
+          conn <- on_both_mounts([range, {"if-range", value}]) do
+        assert {conn.status, conn.resp_body} == {200, @body}
+      end
+    end
+
+    test "a signed mount answers no validator without a token" do
+      conn = %{conn(:get, "/dated.txt") | req_headers: [{"if-none-match", "*"}]}
+      conn = DiskServe.call(conn, DiskServe.init(root: @root, secret: @secret))
+      assert conn.status == 403
+      refute header(conn, "etag")
+    end
+
+    test "only a text has a charset" do
+      assert header(call("/dated.txt"), "content-type") == "text/plain; charset=utf-8"
+
+      for {name, type} <- [{"photo.png", "image/png"}, {"doc.pdf", "application/pdf"}] do
+        assert header(call("/#{@hex_key}?filename=" <> name), "content-type") == type
+      end
+    end
+  end
+
+  describe "Cache-Control" do
+    @secret "test-secret-32bytes!!!!!!!!!!!!!!"
+
+    # An answer of each status that carries the file or names it
+    defp cached(path, opts) do
+      %{status: 200} = whole = call(path, opts)
+
+      ranged = fn range ->
+        conn = %{conn(:get, path) | req_headers: [{"range", range}]}
+        DiskServe.call(conn, DiskServe.init([root: @root] ++ opts))
+      end
+
+      %{status: 206} = part = ranged.("bytes=0-1")
+      %{status: 416} = none = ranged.("bytes=99-")
+
+      conn = %{conn(:get, path) | req_headers: [{"if-none-match", "*"}]}
+      %{status: 304} = same = DiskServe.call(conn, DiskServe.init([root: @root] ++ opts))
+
+      {for(conn <- [whole, part, same], do: header(conn, "cache-control")), none}
+    end
+
+    test "is public on an unsigned mount and private on a signed one" do
+      assert {["public", "public", "public"], _} = cached("/hello.txt", [])
+
+      private = "private, no-cache"
+      signed = signed_path("hello.txt", @secret)
+      assert {[^private, ^private, ^private], _} = cached(signed, secret: @secret)
+    end
+
+    test "is the option's value where there is one" do
+      value = "public, max-age=31536000, immutable"
+
+      for {path, opts} <- [
+            {"/hello.txt", []},
+            {signed_path("hello.txt", @secret), [secret: @secret]}
+          ] do
+        assert {[^value, ^value, ^value], _} = cached(path, [cache_control: value] ++ opts)
+      end
+    end
+
+    test "is not sent with an answer that is not the file" do
+      # what a connection has before any plug
+      default = header(conn(:get, "/"), "cache-control")
+      opts = [cache_control: "public, max-age=60"]
+      {_, range_not_satisfiable} = cached("/hello.txt", opts)
+
+      for {conn, status} <- [
+            {call("/hello.txt", [secret: @secret] ++ opts), 403},
+            {call("/nonexistent.txt", opts), 404},
+            {request(:post, "/hello.txt", opts), 405},
+            {range_not_satisfiable, 416}
+          ] do
+        assert {conn.status, header(conn, "cache-control")} == {status, default}
+      end
+    end
+
+    test "init/1 refuses a value that is not a header value" do
+      for value <- [nil, "", :public, "public\r\nx: y", " public"] do
+        assert_raise ArgumentError, ~r/invalid :cache_control option/, fn ->
+          DiskServe.init(root: @root, cache_control: value)
+        end
       end
     end
   end
@@ -329,7 +559,7 @@ defmodule AshStorage.Plug.DiskServeTest do
 
     test "a signed URL from Disk.url/3 is served" do
       root = tenant_root()
-      ctx = AshStorage.Service.Context.new(root: root, base_url: "", secret: @secret)
+      ctx = AshStorage.Service.Context.new(root: root, base_url: "", url_secret: @secret)
 
       conn =
         call(url!(AshStorage.Service.Disk, "tenant1/abc123", ctx), root: root, secret: @secret)

@@ -395,6 +395,16 @@ defmodule AshStorage.IdentitiesTest do
                )
     end
 
+    test "from a fixed path is compared with the extension it was given" do
+      post = Ash.create!(KeyedPost, %{})
+      png = [filename: "a.png", content_type: "image/png"]
+      assert {:ok, %{blob: blob}} = Operations.attach(post, :fixed, "one", png)
+      assert blob.key == "fixed/one.png"
+
+      assert {:error, error} = Operations.attach(Ash.create!(KeyedPost, %{}), :fixed, "two", png)
+      assert Exception.message(error) =~ ~s[:taken (for key "fixed/one.png")]
+    end
+
     test "from a fixed path is refused for a second file before anything is uploaded" do
       %{blob: first} = attach!(Ash.create!(KeyedPost, %{}), :fixed, "first")
       assert first.key == "fixed/one"

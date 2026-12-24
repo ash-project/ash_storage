@@ -347,7 +347,7 @@ AshStorage ships with:
 `AshStorage.Service.Conformance`; see
 [Writing a service](documentation/topics/services.md#writing-a-service).
 
-### Public S3 URLs
+### Public S3 and Azure URLs
 
 Set `public_base_url` to serve files from a CDN or a custom domain, such as
 CloudFront or an R2 custom domain:
@@ -365,6 +365,8 @@ end
 A file with the key `photo.jpg` then gets the URL
 `https://cdn.example.com/uploads/photo.jpg`. The bucket name is not added.
 Presigned URLs, uploads, and downloads still use the S3 endpoint.
+`AshStorage.Service.AzureBlob` takes the same option, and does not add the
+container name.
 
 ### Streaming downloads
 
@@ -446,7 +448,7 @@ its content type is allowed by the mount's `:inline` option. `AshStorage.Plug.Bl
 `:redirect` passes that decision to the storage service, and answers `502` when it must force a
 download that the service's URL cannot carry.
 With a `:secret`, a mount serves only signed URLs, such as those the Disk service builds with the
-same secret. The token in the URL covers the key, the expiry and the response parameters, so a URL
+same value as its `:url_secret`. The token in the URL covers the key, the expiry and the response parameters, so a URL
 holder cannot change them. Secrets can be rotated and read at runtime, and a mount can cap the
 lifetime of the URLs it accepts with `max_lifetime_seconds`.
 See [Serving files](documentation/topics/serving.md) for the options and for serving user content

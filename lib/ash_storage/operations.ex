@@ -195,7 +195,7 @@ defmodule AshStorage.Operations do
          {:ok, plan} <- SignedId.check(target, scope, sign_opts),
          {:ok, declared} <- declared_upload(opts, plan),
          :ok <- AshStorage.Pipeline.Rules.check(target.attachment, declared),
-         {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, nil),
+         {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, nil, declared.content_type),
          request = upload_request(declared, target),
          {:ok, upload_target} <-
            AshStorage.Pipeline.Service.direct_upload(service_mod, key, ctx, request),

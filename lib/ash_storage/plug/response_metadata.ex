@@ -4,10 +4,10 @@ defmodule AshStorage.Plug.ResponseMetadata do
   # resolution, the `Content-Disposition` value (RFC 6266), `nosniff` and the
   # allowed request methods.
 
-  # plug and mime are optional. The functions that need them are called by the
-  # plugs alone, which are defined only where plug, and mime with it, is
-  # present; `content_disposition/2` is called without them.
-  @compile {:no_warn_undefined, [Plug.Conn, MIME]}
+  # plug is optional. The functions that need it are called by the plugs
+  # alone, which are defined only where it is present;
+  # `content_disposition/2` is called without it.
+  @compile {:no_warn_undefined, Plug.Conn}
 
   @type inline_policy :: :none | :images | :documents | [String.t()]
   @type inline_types :: [String.t()]
@@ -78,9 +78,13 @@ defmodule AshStorage.Plug.ResponseMetadata do
   @spec content_type(keyword()) :: String.t()
   def content_type(sources) do
     # The source order is fixed: callers only say which sources they have.
+    # `:filename` is one the issuer of the URL or the row vouches for;
+    # `:requested_filename` is the requester's, which only gives a type to a
+    # key that has none.
     declared_type(sources[:declared]) ||
       path_type(sources[:filename]) ||
       path_type(sources[:key]) ||
+      path_type(sources[:requested_filename]) ||
       declared_type(sources[:stored]) ||
       Keyword.get(sources, :fallback, @default_fallback)
   end
@@ -93,14 +97,16 @@ defmodule AshStorage.Plug.ResponseMetadata do
 
   defp declared_type(_value), do: nil
 
-  defp path_type(path) when is_binary(path) and path != "" do
+  @doc "The type that the extension of `path` gives, `nil` for none or a generic one."
+  @spec path_type(term()) :: String.t() | nil
+  def path_type(path) when is_binary(path) and path != "" do
     case MIME.from_path(path) do
       type when type in @generic_types -> nil
       type -> type
     end
   end
 
-  defp path_type(_path), do: nil
+  def path_type(_path), do: nil
 
   defp base_type(content_type) do
     content_type |> String.split(";", parts: 2) |> hd() |> String.trim() |> String.downcase()
@@ -150,6 +156,16 @@ defmodule AshStorage.Plug.ResponseMetadata do
 
   def sanitize_filename(_filename), do: nil
 
+  @doc """
+  Whether `value` can be the value of a response header: printable ASCII that
+  neither starts nor ends with a space.
+  """
+  @spec header_value?(term()) :: boolean()
+  def header_value?(value) when is_binary(value),
+    do: Regex.match?(~r/\A[\x21-\x7E]([\x20-\x7E]*[\x21-\x7E])?\z/, value)
+
+  def header_value?(_value), do: false
+
   @type request_params :: %{
           disposition: :attachment | nil,
           filename: String.t() | nil,
@@ -187,14 +203,19 @@ defmodule AshStorage.Plug.ResponseMetadata do
   end
 
   # sobelow_skip ["XSS.ContentType"]
-  @spec put_file_headers(Plug.Conn.t(), String.t(), inline_types(), request_params()) ::
-          Plug.Conn.t()
-  def put_file_headers(conn, content_type, inline_types, request) do
+  @spec put_file_headers(
+          Plug.Conn.t(),
+          String.t(),
+          inline_types(),
+          request_params(),
+          String.t() | nil
+        ) :: Plug.Conn.t()
+  def put_file_headers(conn, content_type, inline_types, request, charset \\ "utf-8") do
     disposition = disposition(content_type, inline_types, request.disposition)
 
     conn
     |> put_nosniff()
-    |> Plug.Conn.put_resp_content_type(content_type)
+    |> Plug.Conn.put_resp_content_type(content_type, charset)
     |> Plug.Conn.put_resp_header(
       "content-disposition",
       content_disposition(disposition, request.filename)

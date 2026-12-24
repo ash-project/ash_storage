@@ -59,6 +59,49 @@ defmodule AshStorage.Service.AzureBlobTest do
                "http://127.0.0.1:10000/devstoreaccount1/uploads/folder/blob.txt"
     end
 
+    test "public_base_url is joined with the prefix and the key, without the container" do
+      for {base_url, prefix, key, url} <- [
+            {"https://cdn.example.com", nil, "k.txt", "https://cdn.example.com/k.txt"},
+            {"https://cdn.example.com/", nil, "k.txt", "https://cdn.example.com/k.txt"},
+            {"https://cdn.example.com/files/", "uploads/", "a/b.txt",
+             "https://cdn.example.com/files/uploads/a/b.txt"},
+            {"https://cdn.example.com", "tenant one/", "é ?#%.txt",
+             "https://cdn.example.com/tenant%20one/%C3%A9%20%3F%23%25.txt"},
+            {"", nil, "k.txt", "https://myaccount.blob.core.windows.net/uploads/k.txt"},
+            {nil, nil, "k.txt", "https://myaccount.blob.core.windows.net/uploads/k.txt"}
+          ] do
+        ctx =
+          Context.new(
+            account: @account,
+            container: @container,
+            prefix: prefix,
+            public_base_url: base_url
+          )
+
+        assert url!(AzureBlob, key, ctx) == url
+      end
+    end
+
+    test "public_base_url is not used for a SAS URL nor for a direct upload" do
+      opts = [
+        account: @account,
+        container: @container,
+        account_key: @account_key,
+        public_base_url: "https://cdn.example.com"
+      ]
+
+      blob_url = "https://myaccount.blob.core.windows.net/uploads/k.txt?"
+      ctx = Context.new(opts)
+
+      assert AzureBlob |> url!("k.txt", %{ctx | service_opts: [presigned: true] ++ opts}) =~
+               blob_url
+
+      assert {:ok, %{url: url}} =
+               AzureBlob.direct_upload("k.txt", ctx, %AshStorage.DirectUpload.Request{})
+
+      assert String.starts_with?(url, blob_url)
+    end
+
     test "generates a SAS URL from an account key" do
       ctx =
         Context.new(
@@ -118,6 +161,20 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert lifetime.([], expires_in: 7200) in 3600..3601
       assert lifetime.([expires_in: 600], expires_in: 90) in 90..91
       assert lifetime.([expires_in: 600], expires_in: 3600) in 600..601
+    end
+
+    test "a SAS URL carries the service's :cache_control as rscc" do
+      ctx =
+        Context.new(
+          account: @account,
+          container: @container,
+          account_key: @account_key,
+          presigned: true,
+          cache_control: "public, max-age=60"
+        )
+
+      params = AzureBlob |> url!("k", ctx) |> URI.parse() |> Map.fetch!(:query)
+      assert URI.decode_query(params)["rscc"] == "public, max-age=60"
     end
 
     test "a configured SAS token gives no URL with an `expires_in`, and one without" do
@@ -495,6 +552,21 @@ defmodule AshStorage.Service.AzureBlobTest do
              }
     end
 
+    test "the target names the service's :cache_control" do
+      opts = [account: @account, container: @container, account_key: @account_key]
+      value = "public, max-age=60"
+      request = %AshStorage.DirectUpload.Request{content_type: "image/png"}
+
+      assert {:ok, %{headers: headers}} =
+               AzureBlob.direct_upload("k", Context.new([cache_control: value] ++ opts), request)
+
+      assert headers == %{
+               "x-ms-blob-type" => "BlockBlob",
+               "x-ms-blob-content-type" => "image/png",
+               "x-ms-blob-cache-control" => value
+             }
+    end
+
     test "the target expires when its SAS does, and names and verifies a declared MD5" do
       ctx = Context.new(account: @account, container: @container, account_key: @account_key)
       md5 = Base.encode64(:erlang.md5("hello"))
@@ -826,6 +898,18 @@ defmodule AshStorage.Service.AzureBlobTest do
                ["image/png", "image/png", "text/csv", "text/csv", nil]
     end
 
+    test "sends the service's :cache_control, and none without it",
+         %{endpoint_url: endpoint_url, server_state: server_state} do
+      value = "public, max-age=60"
+      with_option = http_context(endpoint_url, cache_control: value)
+
+      for ctx <- [with_option, http_context(endpoint_url)],
+          do: assert({:ok, _} = AzureBlob.upload("cached.bin", source("x"), ctx))
+
+      assert Enum.map(recorded_requests(server_state), & &1.headers["x-ms-blob-cache-control"]) ==
+               [value, nil]
+    end
+
     test "surfaces unexpected download statuses as errors", %{endpoint_url: endpoint_url} do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
@@ -998,6 +1082,42 @@ defmodule AshStorage.Service.AzureBlobTest do
   end
 
   describe "options that are refused" do
+    test "`:cache_control` that is not a header value, by validate!/1" do
+      module = Module.concat(__MODULE__, "BootCacheControl")
+      compile_services(module, "service :configured")
+      validate = &validate_services(module, configured: {AzureBlob, [cache_control: &1]})
+
+      for value <- ["", "public\r\nx: y", :public, nil] do
+        assert validate.(value) =~
+                 ":configured is defined with `:cache_control` that is not a header value"
+      end
+
+      assert validate.("public, max-age=31536000, immutable") == :ok
+    end
+
+    test "`:public_base_url` that is not a URL, by validate!/1" do
+      module = Module.concat(__MODULE__, "BootPublicBaseUrl")
+      compile_services(module, "service :configured")
+      validate = &validate_services(module, configured: {AzureBlob, [public_base_url: &1]})
+
+      for value <- [
+            "cdn.example.com",
+            "/files",
+            "ftp://cdn.example.com",
+            "https://",
+            "https://cdn.example.com/?a=b",
+            "https://cdn.example.com/#a",
+            "https://cdn example.com",
+            :cdn
+          ] do
+        assert validate.(value) =~
+                 ":configured is defined with `:public_base_url` that is not an http or https URL"
+      end
+
+      for value <- ["https://cdn.example.com", "http://localhost:4000/files/", "", nil],
+          do: assert(validate.(value) == :ok)
+    end
+
     for {option, value, message} <- [
           {:read_pool_size, -1,
            ":m is defined with `:read_pool_size` that is not a positive integer"}

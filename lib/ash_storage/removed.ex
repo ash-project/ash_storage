@@ -66,6 +66,18 @@ defmodule AshStorage.Removed do
     """
   end
 
+  @doc """
+  What is wrong with a Disk service that is still defined with `:secret`,
+  after the service's name.
+  """
+  @spec disk_secret() :: String.t()
+  def disk_secret do
+    "sets `:secret`, which AshStorage.Service.Disk no longer reads. Replace it with " <>
+      "`:url_secret` to sign its URLs, where its AshStorage.Plug.DiskServe mount has a " <>
+      "`:secret`, and with `:upload_secret` to take direct uploads, where it has an " <>
+      "`:upload_url`; use the same value to keep URLs and upload targets that are out valid"
+  end
+
   defmodule Storage do
     @moduledoc false
     # Imported inside a host's `storage` section only
