@@ -33,6 +33,10 @@ defmodule AshStorage.Analyzer do
   The file is available at the given path for analysis. Returns a map that
   is stored, with string keys, under the analyzer's name in the blob's
   `analysis`.
+
+  An analyzer that returns `{:error, reason}`, raises, or returns anything
+  else has failed: its entry on the blob is `"error"` with the reason, and
+  the attach or the background job goes on.
   """
   @callback analyze(path :: String.t(), opts :: keyword()) ::
               {:ok, map()} | {:error, term()}
