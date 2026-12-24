@@ -38,9 +38,13 @@ if Code.ensure_loaded?(Req) do
       (default: `"AZURE_STORAGE_SAS_TOKEN"`)
     - `:endpoint_url` - custom endpoint URL. Useful for Azurite, e.g.
       `"http://127.0.0.1:10000/devstoreaccount1"`
+    - `:public_base_url` - base URL for file URLs, `http` or `https`, such as
+      a CDN or custom domain. The container name is not added. Not used
+      with `presigned: true`, nor for requests and direct uploads
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
     - `:presigned` - when `true`, `url/3` returns a read SAS URL. Otherwise it
-      returns the unsigned/public blob URL
+      returns the unsigned/public blob URL, under `:public_base_url` when
+      that is set
     - `:expires_in` - default SAS expiration for `url/3`, in seconds (default: `3600`).
       The `expires_in` of the `AshStorage.Service.UrlOptions` shortens it,
       and never lengthens it. A URL signed with a configured SAS token lives
@@ -184,11 +188,32 @@ if Code.ensure_loaded?(Req) do
             "no longer reads: #{reason}. Remove the option."
         end
 
-      case removed ++ HttpStream.read_pool_problems(opts) do
+      case removed ++ public_base_url_problems(opts) ++ HttpStream.read_pool_problems(opts) do
         [] -> :ok
         problems -> {:error, problems}
       end
     end
+
+    defp public_base_url_problems(opts) do
+      if base_url?(Keyword.get(opts, :public_base_url)),
+        do: [],
+        else: ["is defined with `:public_base_url` that is not an http or https URL"]
+    end
+
+    # A key is added to the end, so a query or a fragment has no place in it
+    defp base_url?(value) when value in [nil, ""], do: true
+
+    defp base_url?(value) when is_binary(value) do
+      case URI.new(value) do
+        {:ok, %URI{scheme: scheme, host: host, query: nil, fragment: nil}} ->
+          scheme in ["http", "https"] and host not in [nil, ""]
+
+        _ ->
+          false
+      end
+    end
+
+    defp base_url?(_value), do: false
 
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -342,7 +367,17 @@ if Code.ensure_loaded?(Req) do
           presigned_url(full_key, ctx, key, options)
 
         true ->
-          {:ok, blob_url(full_key, ctx)}
+          {:ok, public_url(full_key, ctx)}
+      end
+    end
+
+    defp public_url(full_key, ctx) do
+      case Keyword.get(ctx.service_opts, :public_base_url) do
+        base_url when base_url in [nil, ""] ->
+          blob_url(full_key, ctx)
+
+        base_url ->
+          "#{String.trim_trailing(base_url, "/")}/#{encode_blob_path(full_key)}"
       end
     end
 

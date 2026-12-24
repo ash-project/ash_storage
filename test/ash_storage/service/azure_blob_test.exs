@@ -59,6 +59,49 @@ defmodule AshStorage.Service.AzureBlobTest do
                "http://127.0.0.1:10000/devstoreaccount1/uploads/folder/blob.txt"
     end
 
+    test "public_base_url is joined with the prefix and the key, without the container" do
+      for {base_url, prefix, key, url} <- [
+            {"https://cdn.example.com", nil, "k.txt", "https://cdn.example.com/k.txt"},
+            {"https://cdn.example.com/", nil, "k.txt", "https://cdn.example.com/k.txt"},
+            {"https://cdn.example.com/files/", "uploads/", "a/b.txt",
+             "https://cdn.example.com/files/uploads/a/b.txt"},
+            {"https://cdn.example.com", "tenant one/", "é ?#%.txt",
+             "https://cdn.example.com/tenant%20one/%C3%A9%20%3F%23%25.txt"},
+            {"", nil, "k.txt", "https://myaccount.blob.core.windows.net/uploads/k.txt"},
+            {nil, nil, "k.txt", "https://myaccount.blob.core.windows.net/uploads/k.txt"}
+          ] do
+        ctx =
+          Context.new(
+            account: @account,
+            container: @container,
+            prefix: prefix,
+            public_base_url: base_url
+          )
+
+        assert url!(AzureBlob, key, ctx) == url
+      end
+    end
+
+    test "public_base_url is not used for a SAS URL nor for a direct upload" do
+      opts = [
+        account: @account,
+        container: @container,
+        account_key: @account_key,
+        public_base_url: "https://cdn.example.com"
+      ]
+
+      blob_url = "https://myaccount.blob.core.windows.net/uploads/k.txt?"
+      ctx = Context.new(opts)
+
+      assert AzureBlob |> url!("k.txt", %{ctx | service_opts: [presigned: true] ++ opts}) =~
+               blob_url
+
+      assert {:ok, %{url: url}} =
+               AzureBlob.direct_upload("k.txt", ctx, %AshStorage.DirectUpload.Request{})
+
+      assert String.starts_with?(url, blob_url)
+    end
+
     test "generates a SAS URL from an account key" do
       ctx =
         Context.new(
@@ -998,6 +1041,29 @@ defmodule AshStorage.Service.AzureBlobTest do
   end
 
   describe "options that are refused" do
+    test "`:public_base_url` that is not a URL, by validate!/1" do
+      module = Module.concat(__MODULE__, "BootPublicBaseUrl")
+      compile_services(module, "service :configured")
+      validate = &validate_services(module, configured: {AzureBlob, [public_base_url: &1]})
+
+      for value <- [
+            "cdn.example.com",
+            "/files",
+            "ftp://cdn.example.com",
+            "https://",
+            "https://cdn.example.com/?a=b",
+            "https://cdn.example.com/#a",
+            "https://cdn example.com",
+            :cdn
+          ] do
+        assert validate.(value) =~
+                 ":configured is defined with `:public_base_url` that is not an http or https URL"
+      end
+
+      for value <- ["https://cdn.example.com", "http://localhost:4000/files/", "", nil],
+          do: assert(validate.(value) == :ok)
+    end
+
     for {option, value, message} <- [
           {:read_pool_size, -1,
            ":m is defined with `:read_pool_size` that is not a positive integer"}
