@@ -42,6 +42,15 @@ if Code.ensure_loaded?(ReqS3) do
     - `:public_base_url` - base URL for file URLs, such as a CDN or custom
       domain. The bucket name is not added. Not used for presigned URLs
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
+    - `:cache_control` - a header value, such as
+      `"public, max-age=31536000, immutable"`, stored with each object as
+      its `Cache-Control`, which S3 sends with the object. `upload/3` sends
+      it, and a direct upload's target names it: a presigned `PUT` signs
+      the `cache-control` header, and a form has a `Cache-Control` field
+      that its policy asks for. A browser that uploads by `PUT` needs the
+      header allowed in the bucket's CORS rules. An object stored before the
+      option was set keeps what it has. It goes for every file of the
+      service, so give public and private files a service each
     - `:read_pool_size` - the most reads of the endpoint open at once, a
       positive integer (default: `50`). See "Reads" below
     - `:read_pool_timeout` - how long a read waits for a connection of the
@@ -129,7 +138,10 @@ if Code.ensure_loaded?(ReqS3) do
             "no longer reads: #{reason}. Remove the option."
         end
 
-      case removed ++ HttpStream.read_pool_problems(opts) do
+      problems =
+        HttpStream.cache_control_problems(opts) ++ HttpStream.read_pool_problems(opts)
+
+      case removed ++ problems do
         [] -> :ok
         problems -> {:error, problems}
       end
@@ -148,7 +160,7 @@ if Code.ensure_loaded?(ReqS3) do
         [
           url: "/#{encode_key(full_key)}",
           body: data,
-          headers: [{"x-amz-checksum-sha256", sha256}]
+          headers: [{"x-amz-checksum-sha256", sha256}] ++ cache_control_header(ctx.service_opts)
         ]
         |> maybe_put_content_type(source)
 
@@ -325,13 +337,15 @@ if Code.ensure_loaded?(ReqS3) do
     declared type, `content-length` with the declared size, and for a
     declared checksum `content-md5` (MD5) or `x-amz-checksum-sha256`
     (SHA-256). S3 refuses a request whose signed headers differ, and a body
-    that does not match a declared checksum. A browser sets
+    that does not match a declared checksum. With the service's
+    `:cache_control` it signs `cache-control` too. A browser sets
     `content-length` itself, from the body.
 
     Set `direct_upload_method: :post` in the service options for a
     presigned `POST` form instead. Its policy holds the key, the declared
     type as `Content-Type`, and a `content-length-range` from the declared
-    size to the declared size. A declared MD5 is not in the form; it is
+    size to the declared size, and the service's `:cache_control` as
+    `Cache-Control`. A declared MD5 is not in the form; it is
     compared with the object's ETag when the upload is attached. A form
     verifies no SHA-256, so a declared SHA-256 is not accepted by `POST`.
 
@@ -372,9 +386,9 @@ if Code.ensure_loaded?(ReqS3) do
         [
           {"content-type", request.content_type},
           {"content-length", request.byte_size && Integer.to_string(request.byte_size)}
-        ] ++ checksum_header(request.checksum)
+        ] ++ checksum_header(request.checksum) ++ cache_control_header(opts)
 
-      headers = Enum.reject(headers, &is_nil(elem(&1, 1)))
+      headers = present(headers)
 
       url =
         [
@@ -401,6 +415,12 @@ if Code.ensure_loaded?(ReqS3) do
        }}
     end
 
+    defp cache_control_header(opts), do: present([{"cache-control", cache_control(opts)}])
+
+    defp cache_control(opts), do: Keyword.get(opts, :cache_control)
+
+    defp present(pairs), do: Enum.reject(pairs, &is_nil(elem(&1, 1)))
+
     defp checksum_header({:md5, md5}), do: [{"content-md5", md5}]
     defp checksum_header({:sha256, sha256}), do: [{"x-amz-checksum-sha256", sha256}]
     defp checksum_header(nil), do: []
@@ -426,7 +446,8 @@ if Code.ensure_loaded?(ReqS3) do
 
       conditions =
         [%{"bucket" => bucket}, ["eq", "$key", full_key]] ++
-          type_condition(request.content_type) ++
+          field_condition("Content-Type", request.content_type) ++
+          field_condition("Cache-Control", cache_control(opts)) ++
           size_condition(request.byte_size, request.max_size) ++
           Enum.map(amz_fields, fn {name, value} -> %{name => value} end)
 
@@ -441,13 +462,12 @@ if Code.ensure_loaded?(ReqS3) do
             {"key", full_key},
             {"policy", policy},
             {"x-amz-signature", sign_policy(policy, date, signer)}
-          ] ++ amz_fields
+          ] ++
+            present([
+              {"Content-Type", request.content_type},
+              {"Cache-Control", cache_control(opts)}
+            ]) ++ amz_fields
         )
-
-      fields =
-        if request.content_type,
-          do: Map.put(fields, "Content-Type", request.content_type),
-          else: fields
 
       {:ok,
        %AshStorage.DirectUpload.Target{
@@ -459,8 +479,8 @@ if Code.ensure_loaded?(ReqS3) do
        }}
     end
 
-    defp type_condition(nil), do: []
-    defp type_condition(type), do: [["eq", "$Content-Type", type]]
+    defp field_condition(_field, nil), do: []
+    defp field_condition(field, value), do: [["eq", "$" <> field, value]]
 
     defp size_condition(nil, nil), do: []
     defp size_condition(nil, max_size), do: [["content-length-range", 0, max_size]]

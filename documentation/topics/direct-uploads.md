@@ -292,7 +292,9 @@ request or send the raw file as the body.
 
 Both were run against RustFS, an S3-compatible server, and not against
 AWS. A browser that sends these headers needs the bucket's CORS rules to
-allow them.
+allow them. A service with a `:cache_control` adds it to the target: a signed
+`cache-control` header of the `PUT`, which those rules must then allow too, or
+a `Cache-Control` field of the form.
 
 The target is valid for 900 seconds by default, or for
 `:upload_expires_in`; a client that prepares the upload when the file is
