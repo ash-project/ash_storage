@@ -12,7 +12,7 @@ defmodule AshStorage.VariantClaimsPgTest do
   alias AshStorage.Operations
   alias AshStorage.Pipeline.{Lock, Scope}
   alias AshStorage.Service.Test, as: Store
-  alias AshStorage.Test.{PgBlob, PgPost, RefusingUploadService}
+  alias AshStorage.Test.{Locks, PgBlob, PgPost, RefusingUploadService}
   alias AshStorage.VariantGenerator
   alias Ecto.Adapters.SQL.Sandbox
 
@@ -928,6 +928,7 @@ defmodule AshStorage.VariantClaimsPgTest do
             if hold?, do: Process.put(:hold_for, test)
 
             Ash.transact(PgBlob, fn ->
+              if hold?, do: send(test, {:holding, Locks.backend_pid()})
               {:ok, _} = generate(source, name, :attach)
               {:ok, _} = Lock.blob(source, %Scope{})
               :done
@@ -938,11 +939,12 @@ defmodule AshStorage.VariantClaimsPgTest do
 
       try do
         first = in_transaction.(:first, true)
+        assert_receive {:holding, backend}, 5_000
         assert_receive {:transforming, :first, pid}, 5_000
 
         second = in_transaction.(:second, false)
         # the second claim waits for the first transaction's lock on the blob
-        assert Task.yield(second, 300) == nil
+        Locks.await_blocked_by(backend)
 
         send(pid, :go)
         assert {:ok, :done} = Task.await(first, 10_000)
@@ -979,7 +981,7 @@ defmodule AshStorage.VariantClaimsPgTest do
                   report_blob_id: AshStorage.Test.Helpers.signed_id(source, PgPost, :report)
                 })
                 |> Ash.Changeset.before_action(fn changeset ->
-                  send(test, {:holding, self()})
+                  send(test, {:holding, self(), Locks.backend_pid()})
 
                   receive do
                     :go -> changeset
@@ -989,7 +991,7 @@ defmodule AshStorage.VariantClaimsPgTest do
               end)
             end)
 
-          assert_receive {:holding, pid}, 5_000
+          assert_receive {:holding, pid, backend}, 5_000
 
           build = fn ->
             Ash.Changeset.for_update(post, :update_fragile_blob, %{
@@ -1009,7 +1011,7 @@ defmodule AshStorage.VariantClaimsPgTest do
             end)
 
           # it waits for the post, before it claims anything
-          assert Task.yield(nested, 300) == nil
+          Locks.await_blocked_by(backend)
           assert eager_rows(source) == [{"eager_upper", :ready}]
 
           send(pid, :go)

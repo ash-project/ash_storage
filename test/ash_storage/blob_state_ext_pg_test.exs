@@ -5,7 +5,7 @@ defmodule AshStorage.BlobStateExtPgTest do
   use AshStorage.RepoCase, async: false
 
   alias AshStorage.BlobState
-  alias AshStorage.Test.PgBlob
+  alias AshStorage.Test.{Locks, PgBlob}
   alias Ecto.Adapters.SQL.Sandbox
 
   defp unboxed(fun), do: Sandbox.unboxed_run(TestRepo, fun)
@@ -38,7 +38,7 @@ defmodule AshStorage.BlobStateExtPgTest do
       Task.async(fn ->
         unboxed(fn ->
           BlobState.update_ext(blob, "counter", fn state ->
-            send(test, {:holding, self()})
+            send(test, {:holding, self(), Locks.backend_pid()})
 
             receive do
               :go -> increment.(state)
@@ -47,7 +47,7 @@ defmodule AshStorage.BlobStateExtPgTest do
         end)
       end)
 
-    assert_receive {:holding, holder}, 5_000
+    assert_receive {:holding, holder, backend}, 5_000
 
     second =
       Task.async(fn ->
@@ -60,7 +60,8 @@ defmodule AshStorage.BlobStateExtPgTest do
       end)
 
     # the second waits for the lock the first holds
-    refute_receive {:second, _}, 300
+    Locks.await_blocked_by(backend)
+    refute_received {:second, _}
 
     send(holder, :go)
     assert {:ok, _} = Task.await(first, 5_000)

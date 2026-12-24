@@ -11,6 +11,7 @@ defmodule AshStorage.RecordLockPgTest do
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
+  alias AshStorage.Test.Locks
   alias Ecto.Adapters.SQL.Sandbox
 
   use AshStorage.Test.StorageResources,
@@ -114,7 +115,7 @@ defmodule AshStorage.RecordLockPgTest do
               |> retitle(plain, "lock plain", source)
               |> Ash.Changeset.after_action(
                 fn _changeset, record ->
-                  send(test, {:holding, self()})
+                  send(test, {:holding, self(), Locks.backend_pid()})
 
                   receive do
                     :go -> {:ok, record}
@@ -126,7 +127,7 @@ defmodule AshStorage.RecordLockPgTest do
             end)
           end)
 
-        assert_receive {:holding, pid}, 5_000
+        assert_receive {:holding, pid, backend}, 5_000
 
         nested =
           Task.async(fn ->
@@ -138,7 +139,7 @@ defmodule AshStorage.RecordLockPgTest do
           end)
 
         # it waits for the record, before it claims its variant
-        assert Task.yield(nested, 300) == nil
+        Locks.await_blocked_by(backend)
         refute {"gallery_upper", :processing} in variant_rows(source)
 
         send(pid, :go)

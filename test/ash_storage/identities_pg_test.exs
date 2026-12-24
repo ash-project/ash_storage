@@ -11,7 +11,7 @@ defmodule AshStorage.IdentitiesPgTest do
   alias AshStorage.Operations
   alias AshStorage.Pipeline.{Rows, Scope}
   alias AshStorage.Service.Test, as: Store
-  alias AshStorage.Test.{PgAttachment, PgBlob, PgPolymorphicPost, PgPost}
+  alias AshStorage.Test.{Locks, PgAttachment, PgBlob, PgPolymorphicPost, PgPost}
   alias Ecto.Adapters.SQL.Sandbox
 
   defp post!(resource), do: Ash.create!(resource, %{title: "unique"})
@@ -251,7 +251,7 @@ defmodule AshStorage.IdentitiesPgTest do
             unwrap(
               TestRepo.transaction(fn ->
                 result = Operations.attach(post, :cover_image, "one", filename: "1.bin")
-                send(test, {:attached, backend_pid()})
+                send(test, {:attached, Locks.backend_pid()})
 
                 receive do
                   :commit -> result
@@ -266,13 +266,13 @@ defmodule AshStorage.IdentitiesPgTest do
       second =
         Task.async(fn ->
           Sandbox.unboxed_run(TestRepo, fn ->
-            send(test, {:attaching, backend_pid()})
+            send(test, {:attaching, Locks.backend_pid()})
             Operations.attach(post, :cover_image, "two", filename: "2.bin")
           end)
         end)
 
       assert_receive {:attaching, waiter}, 30_000
-      await_blocked(waiter, holder)
+      assert Locks.await_blocked_by(holder) == waiter
 
       send(first.pid, :commit)
       results = Task.await_many([first, second], 30_000)
@@ -307,22 +307,6 @@ defmodule AshStorage.IdentitiesPgTest do
     after
       cleanup(post, Process.get(:race_blobs, []))
     end
-  end
-
-  defp backend_pid do
-    %{rows: [[pid]]} = TestRepo.query!("SELECT pg_backend_pid()")
-    pid
-  end
-
-  # Returns once the backend `waiter` waits for a lock that `holder` holds
-  defp await_blocked(waiter, holder) do
-    blocked? =
-      Sandbox.unboxed_run(TestRepo, fn ->
-        %{rows: [[blockers]]} = TestRepo.query!("SELECT pg_blocking_pids($1)", [waiter])
-        holder in blockers
-      end)
-
-    unless blocked?, do: await_blocked(waiter, holder)
   end
 
   defp unwrap({:ok, result}), do: result
