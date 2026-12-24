@@ -231,15 +231,26 @@ defmodule AshStorage do
   # Resolve the storage key for a variant from the source blob's key.
   #
   # The variant is stored next to its source: the key is the source key with its
-  # last segment replaced by a new generated key. Returns `{:ok, key}`, or
-  # `{:error, error}` when the result breaks the rules in `AshStorage.Key`.
-  @spec resolve_variant_key(String.t()) :: {:ok, String.t()} | {:error, AshStorage.Key.error()}
-  def resolve_variant_key(source_blob_key) do
-    case source_blob_key |> String.split("/") |> Enum.drop(-1) do
-      [] -> {:ok, generate_key()}
-      segments -> validated({:ok, Enum.join(segments ++ [generate_key()], "/")})
-    end
+  # last segment replaced by a new generated key, which ends in the extension
+  # of `content_type`, the type the variant is expected to have. Returns
+  # `{:ok, key}`, or `{:error, error}` when the result breaks the rules in
+  # `AshStorage.Key`.
+  @spec resolve_variant_key(String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, AshStorage.Key.error()}
+  def resolve_variant_key(source_blob_key, content_type) do
+    generated = AshStorage.Key.put_extension(generate_key(), content_type)
+    segments = source_blob_key |> String.split("/") |> Enum.drop(-1)
+
+    validated({:ok, Enum.join(segments ++ [generated], "/")})
   end
+
+  @doc false
+  # The key `resolve_variant_key/2` gave, with the extension of the type the
+  # variant turned out to have
+  @spec retype_variant_key(String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, AshStorage.Key.error()}
+  def retype_variant_key(key, content_type),
+    do: validated({:ok, Path.rootname(key) <> AshStorage.Key.extension(content_type)})
 
   defp validated({:ok, key}) do
     with :ok <- AshStorage.Key.validate(key), do: {:ok, key}

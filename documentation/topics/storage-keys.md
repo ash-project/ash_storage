@@ -11,7 +11,7 @@ read, URL and delete uses the stored key.
 - By default the key is `AshStorage.generate_key/0`, a random 56-character hex string, and the extension of the file's type, such as `.jpg`. See [Extensions](#extensions).
 - When the action has a tenant, the key is `<tenant>/<generated key>`, with the extension. See [Tenant prefixes](#tenant-prefixes).
 - When the attachment has a `path` function, the key is what that function returns, with the extension if it has none, and the tenant is not added.
-- A variant is stored next to its source: its key is the source's key with the last segment replaced by a new generated key.
+- A variant is stored next to its source: its key is the source's key with the last segment replaced by a new generated key, and it ends in the extension of the variant's type.
 
 ## Extensions
 

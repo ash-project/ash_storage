@@ -43,6 +43,11 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   keys. The key of a new file ends in the extension of its content type, such
   as `.jpg`. Change code that expects a key to be 56 hex characters. A `path`
   function may go on returning a key without an extension; one is added.
+- **Variant keys end in an extension.** Variants that are already generated
+  keep their keys. The key of a new one ends in the extension of its content
+  type. If a variant module converts a file to another type, return the new
+  type from `transform`, as `{:ok, %{content_type: "image/webp"}}`; without
+  it the variant has the source's type and the source's extension.
 
 ## Serving plugs now download by default
 
