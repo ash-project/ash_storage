@@ -293,6 +293,15 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
                "#{@endpoint_url}/#{@container}/folder/my%20file.txt"
     end
 
+    test "public_base_url set to the container's URL gives the plain URL, prefixed key included" do
+      key = "folder/my file.txt"
+
+      for opts <- [[], [prefix: "tenant one/"]] do
+        public = ctx([public_base_url: "#{@endpoint_url}/#{@container}/"] ++ opts)
+        assert url!(AzureBlob, key, public) == url!(AzureBlob, key, ctx(opts))
+      end
+    end
+
     test "generates a SAS URL that works" do
       key = unique_key()
       AzureBlob.upload(key, source("presigned content"), ctx())

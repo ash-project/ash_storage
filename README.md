@@ -347,7 +347,7 @@ AshStorage ships with:
 `AshStorage.Service.Conformance`; see
 [Writing a service](documentation/topics/services.md#writing-a-service).
 
-### Public S3 URLs
+### Public S3 and Azure URLs
 
 Set `public_base_url` to serve files from a CDN or a custom domain, such as
 CloudFront or an R2 custom domain:
@@ -365,6 +365,8 @@ end
 A file with the key `photo.jpg` then gets the URL
 `https://cdn.example.com/uploads/photo.jpg`. The bucket name is not added.
 Presigned URLs, uploads, and downloads still use the S3 endpoint.
+`AshStorage.Service.AzureBlob` takes the same option, and does not add the
+container name.
 
 ### Streaming downloads
 
