@@ -355,14 +355,15 @@ defmodule AshStorage.Services do
   - `:tenant_opts` that is not a named capture of arity 1 or `{module,
     function, extra_args}`, whose function is not exported, or on a blob
     resource without multitenancy;
-  - an `AshStorage.Service.Mirror` whose children are not declared, name
-    the Mirror itself, are Mirrors, or are named twice;
-  - `:mirrors` or `:services` on a service that is not a Mirror, which
-    would ignore them;
-  - `:read_pool_size` or `:read_pool_timeout` of an `AshStorage.Service.S3`
-    or an `AshStorage.Service.AzureBlob` that is not a positive integer;
+  - `:mirrors` or `:services` on a service that is not an
+    `AshStorage.Service.Mirror`, which would ignore them;
   - what a service's `c:AshStorage.Service.validate_options/2` reports, or
-    that it raised or returned something it may not.
+    that it raised or returned something it may not. An
+    `AshStorage.Service.Mirror` reports children that are not declared, are
+    the Mirror itself or other Mirrors, or are named twice;
+    `AshStorage.Service.S3` and `AshStorage.Service.AzureBlob` a
+    `:read_pool_size` or `:read_pool_timeout` that is not a positive
+    integer, and options they no longer read.
 
   The message names the blob resources, the services and the modules, and
   holds no option value, beyond what a service puts in its messages. It
@@ -418,27 +419,7 @@ defmodule AshStorage.Services do
         end
       end)
 
-    mirrors =
-      Enum.flat_map(declared, fn service ->
-        case Map.fetch!(effective, service.name) do
-          {AshStorage.Service.Mirror, opts} when is_list(opts) ->
-            module_of = fn child ->
-              case Map.get(effective, child) do
-                {module, _opts} -> module
-                _ -> nil
-              end
-            end
-
-            service.name
-            |> AshStorage.Service.Mirror.problems(opts, Map.keys(effective), module_of)
-            |> Enum.map(&"#{inspect(blob_resource)}: #{&1}")
-
-          _ ->
-            []
-        end
-      end)
-
-    config_problems ++ undeclared ++ definitions ++ mirrors
+    config_problems ++ undeclared ++ definitions
   end
 
   # A definition a service can be given, or `nil`
@@ -476,8 +457,6 @@ defmodule AshStorage.Services do
 
         stray =
           AshStorage.Service.Mirror.stray_option_problems(name, module, opts) ++
-            removed_option_problems(name, module, opts) ++
-            read_pool_problems(name, module, opts) ++
             option_problems(blob_resource, name, {module, opts}, definitions)
 
         stray = Enum.map(stray, &"#{inspect(blob_resource)}: #{&1}")
@@ -502,13 +481,16 @@ defmodule AshStorage.Services do
       ctx = boot_context(blob_resource, name, opts)
 
       case validate_options(module, ctx, definitions) do
-        {:ok, messages} -> Enum.map(messages, &"#{inspect(name)} #{&1}")
+        {:ok, messages} -> Enum.map(messages, &"#{label(module, name)} #{&1}")
         {:failed, how} -> ["#{inspect(name)} names #{inspect(module)}, whose #{how}"]
       end
     else
       []
     end
   end
+
+  defp label(AshStorage.Service.Mirror, name), do: "the Mirror #{inspect(name)}"
+  defp label(_module, name), do: inspect(name)
 
   defp validate_options(module, ctx, definitions) do
     case module.validate_options(ctx, definitions) do
@@ -541,50 +523,6 @@ defmodule AshStorage.Services do
   # tenant
   defp boot_context(blob_resource, name, opts) do
     Context.new(Keyword.delete(opts, :tenant_opts), service: name, blob_resource: blob_resource)
-  end
-
-  # The options a bundled service no longer reads, and why
-  @removed_options %{
-    AshStorage.Service.S3 => [
-      decode_body: "a read always gets the stored bytes",
-      content_type: "a direct upload's target is signed for the content type the upload declares",
-      max_size:
-        "a direct upload's target is signed for the size the upload declares, " <>
-          "which the attachment's `max_size` limits"
-    ],
-    AshStorage.Service.AzureBlob => [
-      decode_body: "a read always gets the stored bytes",
-      direct_upload_expires_in:
-        "a direct upload's target lives as long as `:upload_expires_in` of " <>
-          "`AshStorage.Operations.prepare_direct_upload/3` says, 900 seconds by default"
-    ]
-  }
-
-  @doc false
-  # An option a bundled service no longer reads, which would be ignored
-  @spec removed_option_problems(atom(), module(), keyword()) :: [String.t()]
-  def removed_option_problems(name, module, opts) do
-    for {option, reason} <- Map.get(@removed_options, module, []),
-        Keyword.has_key?(opts, option) do
-      "#{inspect(name)} is defined with `#{inspect(option)}`, which #{inspect(module)} " <>
-        "no longer reads: #{reason}. Remove the option."
-    end
-  end
-
-  # The bundled services that read on a pool of `:read_pool_size`
-  @read_pool_services [AshStorage.Service.S3, AshStorage.Service.AzureBlob]
-
-  @doc false
-  # A read pool option of a bundled service that is not a positive integer.
-  # A value from `:tenant_opts` is checked at the read.
-  @spec read_pool_problems(atom(), module(), keyword()) :: [String.t()]
-  def read_pool_problems(name, module, opts) do
-    for option <- [:read_pool_size, :read_pool_timeout],
-        module in @read_pool_services,
-        {:ok, value} <- [Keyword.fetch(opts, option)],
-        not (is_integer(value) and value > 0) do
-      "#{inspect(name)} is defined with `#{inspect(option)}` that is not a positive integer"
-    end
   end
 
   # What is wrong with a service module: no `capabilities/1` or `head/2`, a
