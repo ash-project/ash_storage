@@ -20,7 +20,7 @@ defmodule AshStorage.DiskDirectUploadTest do
            root: Path.join(System.tmp_dir!(), "ash_storage_disk_direct_upload_test"),
            base_url: "/storage/files",
            upload_url: "/storage/uploads",
-           secret: "disk-direct-upload-test-secret-0123456789"}
+           upload_secret: "disk-direct-upload-test-secret-0123456789"}
       ]
   end
 

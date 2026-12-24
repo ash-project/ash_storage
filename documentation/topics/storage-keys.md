@@ -190,7 +190,7 @@ and in error terms. With the default layout the tenant is part of it.
   see: an email address, an internal customer name, a sequential id that lets
   others be guessed.
 - Do not rely on a key being hard to guess to protect a file. Use signed URLs
-  (the `:secret` option of the plugs and of the Disk service) or your own
+  (the `:secret` of the plug and the `:url_secret` of the Disk service) or your own
   authorization in front of the mount.
 
 ## Keys in requests

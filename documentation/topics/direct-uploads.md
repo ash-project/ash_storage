@@ -19,7 +19,7 @@ Direct uploads require a storage service that can delegate client uploads via si
 `AshStorage.Plug.DiskUpload` (see [Disk](#disk)). A service
 takes direct uploads when it grants `:direct_upload` (see "Capabilities" in
 `AshStorage.Service`): S3, AzureBlob with an account key, Disk with an
-`:upload_url` and a `:secret`, and the Test service do; AzureBlob with a
+`:upload_url` and an `:upload_secret`, and the Test service do; AzureBlob with a
 configured SAS token, Disk without them and `AshStorage.Service.Mirror`
 do not, and
 `AshStorage.Operations.prepare_direct_upload/3` returns
@@ -35,7 +35,7 @@ checksum are compared again (see [What the attach compares](#what-the-attach-com
 | `AshStorage.Service.S3`, `PUT` | yes | exact, signed `content-length` | signed `content-type` | MD5 as `content-md5` or SHA-256 as `x-amz-checksum-sha256`, checked by S3 | while valid; with a checksum, only with the same bytes |
 | `AshStorage.Service.S3`, `POST` | yes | exact, the policy's `content-length-range` | the policy's `Content-Type` | MD5 only, compared when attached; a SHA-256 is refused | while valid |
 | `AshStorage.Service.AzureBlob` | with an account key, not with a SAS token | not held; compared when attached | not held; compared when attached | MD5 only, checked by Azure as `content-md5`, which guards the transfer; a SHA-256 is refused | while valid and nothing is stored under its key |
-| `AshStorage.Service.Disk` | with `:upload_url` and `:secret` | exact, read by `AshStorage.Plug.DiskUpload` | not held; sent as `application/octet-stream` | SHA-256 only, checked by the plug; an MD5 is refused | while valid and nothing is stored under its key |
+| `AshStorage.Service.Disk` | with `:upload_url` and `:upload_secret` | exact, read by `AshStorage.Plug.DiskUpload` | not held; sent as `application/octet-stream` | SHA-256 only, checked by the plug; an MD5 is refused | while valid and nothing is stored under its key |
 | `AshStorage.Service.Mirror` | no | | | | |
 
 S3 was run against RustFS, an S3-compatible server, and not against AWS;
@@ -311,7 +311,7 @@ process it, declares a checksum and uploads by `PUT`, or keeps
 ### Disk
 
 `AshStorage.Service.Disk` takes direct uploads when it has an
-`:upload_url` and a `:secret`. The client sends the file to your
+`:upload_url` and an `:upload_secret`. The client sends the file to your
 application, to `AshStorage.Plug.DiskUpload` mounted at the
 `:upload_url`, which writes it where and as the service writes a file:
 
@@ -323,7 +323,7 @@ services do
            root: "priv/storage",
            base_url: "/storage/files",
            upload_url: "/storage/uploads",
-           secret: {MyApp.Secrets, :storage, []}}
+           upload_secret: {MyApp.Secrets, :uploads, []}}
 end
 
 # the router
@@ -334,16 +334,15 @@ forward "/storage/uploads", AshStorage.Plug.DiskUpload,
 
 The target is a `PUT` of the file as the body, with the target's
 `:headers`: `content-type: application/octet-stream`, whatever the
-declared type, which the blob's row keeps. Its URL holds a token, signed with the `:secret`, that
+declared type, which the blob's row keeps. Its URL holds a token, signed with the `:upload_secret`, that
 names the key, the declared size, and a declared SHA-256. The plug takes
 a body of exactly that size, and of that SHA-256 when one was declared;
 it stops reading as soon as more arrives, and removes what it wrote when
 the body is refused. A declared MD5 is refused with
 an `Ash.Error.Changes.InvalidArgument` on `:checksum`: the attach compares the SHA-256 that
-`head/2` reports. The plug's moduledoc lists its answers. The `:secret`
-also signs the service's URLs, so `AshStorage.Plug.DiskServe` at the
-`:base_url` is mounted with the same `:secret` (see
-[Signed URLs](serving.md#signed-urls)).
+`head/2` reports. The plug's moduledoc lists its answers. The
+`:upload_secret` signs uploads only. The service's URLs are signed when it
+has a `:url_secret` (see [Signed URLs](serving.md#signed-urls)).
 
 Limits:
 

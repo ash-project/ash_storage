@@ -82,7 +82,8 @@ defmodule AshStorage.Test.Helpers do
      root: root,
      base_url: "/files",
      upload_url: "/uploads",
-     secret: "ash-storage-disk-conformance-secret-0123"}
+     url_secret: "ash-storage-disk-conformance-secret-0123",
+     upload_secret: "ash-storage-disk-conformance-upload-secret"}
   end
 
   defp test_url_headers(%{"disposition" => disposition} = query) do

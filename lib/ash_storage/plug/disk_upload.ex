@@ -3,7 +3,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     @moduledoc """
     A Plug that receives direct uploads for `AshStorage.Service.Disk`.
 
-    A Disk service with `:upload_url` and `:secret` grants `:direct_upload`,
+    A Disk service with `:upload_url` and `:upload_secret` grants `:direct_upload`,
     and its targets are `PUT` requests to this plug, mounted at the
     `:upload_url`. The plug writes the body where and as the service writes
     a file it is given. See
@@ -23,8 +23,8 @@ if Code.ensure_loaded?(Plug.Conn) do
       opts}` tuple, or the name of a service that `:blob_resource` declares,
       resolved on each request, so a definition from runtime configuration is
       seen. The service must be `AshStorage.Service.Disk` with `:upload_url`
-      and `:secret`, and its definition must not have `:tenant_opts`: a request
-      has a key and no tenant. A mount that breaks one of these raises
+      and `:upload_secret`, and its definition must not have `:tenant_opts`: a
+      request has a key and no tenant. A mount that breaks one of these raises
       `ArgumentError`, in `init/1` where its options show it, else on each
       request.
     - `:blob_resource` - the blob resource that declares the service `:service`
@@ -33,7 +33,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       issued with, a positive integer. A target issued for longer gets `403`,
       however much time it has left.
 
-    The token of a target is signed with the service's `:secret`.
+    The token of a target is signed with the service's `:upload_secret`.
 
     ## Requests
 
@@ -171,7 +171,7 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     defp verify_token(conn, key, ctx, opts) do
       conn = Plug.Conn.fetch_query_params(conn)
-      secret = Keyword.fetch!(ctx.service_opts, :secret)
+      secret = Keyword.fetch!(ctx.service_opts, :upload_secret)
 
       verify_opts = [purpose: :upload, max_lifetime_seconds: opts.max_lifetime_seconds]
 

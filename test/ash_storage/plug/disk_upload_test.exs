@@ -20,7 +20,7 @@ defmodule AshStorage.Plug.DiskUploadTest do
   setup %{tmp_dir: tmp_dir} do
     root = Path.join(tmp_dir, "root")
     File.mkdir_p!(root)
-    service = {Disk, root: root, upload_url: "/uploads", secret: @secret}
+    service = {Disk, root: root, upload_url: "/uploads", upload_secret: @secret}
     {:ok, root: root, service: service, ctx: Context.new(elem(service, 1))}
   end
 
@@ -331,7 +331,10 @@ defmodule AshStorage.Plug.DiskUploadTest do
         DiskUpload.init(
           service:
             {Disk,
-             root: root, upload_url: "/u", secret: @secret, tenant_opts: {__MODULE__, :x, []}}
+             root: root,
+             upload_url: "/u",
+             upload_secret: @secret,
+             tenant_opts: {__MODULE__, :x, []}}
         )
       end
     end
@@ -352,12 +355,12 @@ defmodule AshStorage.Plug.DiskUploadTest do
       end
     end
 
-    test "refuses a Disk service without :upload_url or :secret, on a request",
+    test "refuses a Disk service without :upload_url or :upload_secret, on a request",
          %{root: root, ctx: ctx} do
       conn = request(target!(ctx, "k"), @data)
 
       assert_raise ArgumentError, ~r/does not grant :direct_upload/, fn ->
-        call(conn, {Disk, root: root, secret: @secret})
+        call(conn, {Disk, root: root, upload_secret: @secret})
       end
     end
 
@@ -375,7 +378,7 @@ defmodule AshStorage.Plug.DiskUploadTest do
 
   describe "a mount on a registered service" do
     setup %{root: root} do
-      configure({Disk, root: root, upload_url: "/uploads", secret: @secret})
+      configure({Disk, root: root, upload_url: "/uploads", upload_secret: @secret})
       on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
     end
 
@@ -403,7 +406,7 @@ defmodule AshStorage.Plug.DiskUploadTest do
       assert DiskUpload.call(request(target!(ctx, "a"), @data), opts).status == 201
 
       other = Path.join(tmp_dir, "other")
-      configure({Disk, root: other, upload_url: "/uploads", secret: @secret})
+      configure({Disk, root: other, upload_url: "/uploads", upload_secret: @secret})
 
       assert DiskUpload.call(request(target!(ctx, "b"), @data), opts).status == 201
       assert files(root) == ["a"]
@@ -423,7 +426,7 @@ defmodule AshStorage.Plug.DiskUploadTest do
         {Disk,
          root: root,
          upload_url: "/uploads",
-         secret: @secret,
+         upload_secret: @secret,
          tenant_opts: {__MODULE__, :tenant_options, []}}
       )
 

@@ -351,7 +351,8 @@ defmodule AshStorage.Services do
     `capabilities/1` does not return a list, that grants a capability
     outside those `AshStorage.Service` lists, or grants `:direct_upload`
     without `direct_upload/3` or `:url` without `url/3`; the capabilities
-    are read once, with the options the definition fixes;
+    are read once, with the options the definition fixes, and not for a
+    definition its `validate_options/2` refuses;
   - `:tenant_opts` that is not a named capture of arity 1 or `{module,
     function, extra_args}`, whose function is not exported, or on a blob
     resource without multitenancy;
@@ -455,13 +456,18 @@ defmodule AshStorage.Services do
             do: tenant_opts_problems(blob_resource, name, Keyword.get(opts, :tenant_opts)),
             else: []
 
+        refused = option_problems(blob_resource, name, {module, opts}, definitions)
+
         stray =
-          AshStorage.Service.Mirror.stray_option_problems(name, module, opts) ++
-            option_problems(blob_resource, name, {module, opts}, definitions)
+          Enum.map(
+            AshStorage.Service.Mirror.stray_option_problems(name, module, opts) ++ refused,
+            &"#{inspect(blob_resource)}: #{&1}"
+          )
 
-        stray = Enum.map(stray, &"#{inspect(blob_resource)}: #{&1}")
+        module_problems =
+          module_problems(blob_resource, name, {module, opts}, definitions, refused != [])
 
-        module_problems(blob_resource, name, module, opts) ++ tenant_opts ++ stray
+        module_problems ++ tenant_opts ++ stray
     end
   end
 
@@ -528,8 +534,9 @@ defmodule AshStorage.Services do
   # What is wrong with a service module: no `capabilities/1` or `head/2`, a
   # `capabilities/1` that does not return a list, a capability
   # outside the closed set, or one granted without its callback. The
-  # capabilities are read once, with the options the definition fixes.
-  defp module_problems(blob_resource, name, module, opts) do
+  # capabilities are read once, with the options the definition fixes, and
+  # not at all with options the service has refused.
+  defp module_problems(blob_resource, name, {module, _opts} = definition, definitions, refused?) do
     where = "#{inspect(blob_resource)}: #{inspect(name)} names #{inspect(module)}"
 
     cond do
@@ -539,16 +546,29 @@ defmodule AshStorage.Services do
       not function_exported?(module, :head, 2) ->
         ["#{where}, which does not export head/2; see AshStorage.Service"]
 
+      refused? ->
+        []
+
       true ->
-        capability_problems(blob_resource, name, module, opts, where)
+        capability_problems(blob_resource, name, definition, definitions, where)
     end
   end
 
-  defp capability_problems(blob_resource, name, module, opts, where) do
+  defp capability_problems(blob_resource, name, {module, opts}, definitions, where) do
     case module.capabilities(boot_context(blob_resource, name, opts)) do
       granted when is_list(granted) -> grant_problems(where, module, granted)
       other -> ["#{where}, whose capabilities/1 returned #{inspect(other)}, not a list"]
     end
+  rescue
+    # A service that asks others for their capabilities, as a Mirror does,
+    # meets the error of one whose options are refused, which is reported
+    # under that one's name
+    error ->
+      if Enum.any?(definitions, fn {other, definition} ->
+           definition && option_problems(blob_resource, other, definition, definitions) != []
+         end),
+         do: [],
+         else: reraise(error, __STACKTRACE__)
   end
 
   defp grant_problems(where, module, granted) do

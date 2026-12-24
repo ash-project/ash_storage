@@ -195,7 +195,7 @@ service and its options:
 
 | Service | `:direct_upload` | `:range` | `:url` | `:url_disposition` |
 |---|---|---|---|---|
-| `AshStorage.Service.Disk` | with `:upload_url` and `:secret` | yes | with `:base_url` | with `:base_url` and `:secret` |
+| `AshStorage.Service.Disk` | with `:upload_url` and `:upload_secret` | yes | with `:base_url` | with `:base_url` and `:url_secret` |
 | `AshStorage.Service.S3` | yes | yes | yes | with `presigned: true` |
 | `AshStorage.Service.AzureBlob` | unless a SAS token is configured | yes | yes | with `presigned: true`, unless a SAS token is configured |
 | `AshStorage.Service.Mirror` | no | when every child does | as its primary | as its primary |
@@ -203,7 +203,7 @@ service and its options:
 
 A URL that expires lives the service's `:expires_in`, or the `expires_in`
 of the `AshStorage.Service.UrlOptions` when that is shorter: S3 and
-AzureBlob with `presigned: true`, and Disk with `:secret`. A Mirror passes
+AzureBlob with `presigned: true`, and Disk with `:url_secret`. A Mirror passes
 the options to its primary, and its errors back. Without those options
 the URL does not expire. A URL from AzureBlob with a configured SAS token
 expires when the token does, so asked for one with an `expires_in`, it

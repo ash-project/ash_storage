@@ -446,7 +446,7 @@ its content type is allowed by the mount's `:inline` option. `AshStorage.Plug.Bl
 `:redirect` passes that decision to the storage service, and answers `502` when it must force a
 download that the service's URL cannot carry.
 With a `:secret`, a mount serves only signed URLs, such as those the Disk service builds with the
-same secret. The token in the URL covers the key, the expiry and the response parameters, so a URL
+same value as its `:url_secret`. The token in the URL covers the key, the expiry and the response parameters, so a URL
 holder cannot change them. Secrets can be rotated and read at runtime, and a mount can cap the
 lifetime of the URLs it accepts with `max_lifetime_seconds`.
 See [Serving files](documentation/topics/serving.md) for the options and for serving user content
