@@ -251,10 +251,10 @@ defmodule AshStorage.AnalyzerPgTest do
       assert blob.ash_storage["analyzers"]["image_analyzer"]["status"] == "skipped"
     end
 
-    test "concurrent analyzers don't clobber each other" do
+    test "two completions from one stale copy of the blob both land" do
       {_post, blob} = attach!(Post, :report, "hello world")
 
-      # Both from the same snapshot of the row, as two jobs would be
+      # Both from the same snapshot of the row, one after the other
       {:ok, _} = Operations.run_analyzer(blob, :test_analyzer)
       {:ok, _} = Operations.run_analyzer(blob, :failing_analyzer)
 

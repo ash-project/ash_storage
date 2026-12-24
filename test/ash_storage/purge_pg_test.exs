@@ -239,7 +239,7 @@ defmodule AshStorage.PurgePgTest do
     end
   end
 
-  describe "async dependent purge" do
+  describe "the destroy of a host" do
     test "the destroyed record carries no private metadata" do
       post = create_post!()
       {:ok, _} = AshStorage.Operations.attach(post, :cover_image, "x", filename: "x.bin")
@@ -248,7 +248,7 @@ defmodule AshStorage.PurgePgTest do
       refute Map.has_key?(destroyed.__metadata__, :__ash_storage_marked__)
     end
 
-    test "detach-dependent attachments still work (documents)" do
+    test "a `dependent: :detach` attachment's blob stays, with its file" do
       post = create_post!()
 
       {:ok, %{blob: blob}} =

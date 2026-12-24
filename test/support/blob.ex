@@ -35,8 +35,8 @@ defmodule AshStorage.Test.Blob do
 
     service :documents_mirror_a, {AshStorage.Service.Test, name: :documents_mirror_a}
     service :documents_mirror_b, {AshStorage.Service.Test, name: :documents_mirror_b}
-    service :legacy_mirror_a, {AshStorage.Service.Test, name: :legacy_mirror_a}
-    service :legacy_mirror_b, {AshStorage.Service.Test, name: :legacy_mirror_b}
+    service :second_mirror_a, {AshStorage.Service.Test, name: :second_mirror_a}
+    service :second_mirror_b, {AshStorage.Service.Test, name: :second_mirror_b}
 
     service :mirrored,
             {AshStorage.Service.Mirror,
@@ -46,9 +46,9 @@ defmodule AshStorage.Test.Blob do
             {AshStorage.Service.Mirror,
              primary: :test, mirrors: [:documents_mirror_a, :documents_mirror_b]}
 
-    service :legacy_mirror,
+    service :second_mirror,
             {AshStorage.Service.Mirror,
-             primary: :test, mirrors: [:legacy_mirror_a, :legacy_mirror_b]}
+             primary: :test, mirrors: [:second_mirror_a, :second_mirror_b]}
 
     service :multipart_etag, {AshStorage.Test.MultipartEtagService, []}
     service :actor_required, {AshStorage.Test.ActorRequiredService, []}

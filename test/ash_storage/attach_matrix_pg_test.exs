@@ -1,9 +1,9 @@
 defmodule AshStorage.AttachMatrixPgTest do
   # The Postgres half of `attach_matrix_test.exs`: background jobs, foreign
-  # keys and transactions. It runs once over the plain resources, once over
+  # keys and transactions. It runs over the plain resources; over
   # resources whose blob and attachment rows allow nothing but AshStorage's and
-  # AshOban's calls, where the jobs run under policies, and once over
-  # resources whose primary read returns nothing.
+  # AshOban's calls, where the jobs run under policies; over resources whose
+  # primary read returns nothing; and over a polymorphic attachment resource.
   use AshStorage.RepoCase,
     async: false,
     parameterize: [
@@ -325,7 +325,7 @@ defmodule AshStorage.AttachMatrixPgTest do
         assert Store.list_keys() == []
       end
 
-      test "30. that stores the file and returns a bare :ok from upload/3 leaves no blob and no file",
+      test "32. that stores the file and returns a bare :ok from upload/3 leaves no blob and no file",
            %{m: m} do
         post = post!(m)
 

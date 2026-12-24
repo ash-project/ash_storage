@@ -60,7 +60,7 @@ defmodule AshStorage.JobScopePgTest do
     blob
   end
 
-  test "a struct tenant works with background analyzers and variants" do
+  test "run_analyzer/3 completes a pending analyzer of a struct tenant's blob" do
     tenant = %AshStorage.Test.Tenant{id: Ash.UUID.generate()}
     post = Ash.create!(Post, %{title: "struct"}, tenant: tenant)
 
