@@ -386,8 +386,9 @@ A cache goes on serving what it kept after the file is purged, for up to
 that long. An error such as `404` never carries the option's value.
 
 A service that stores files elsewhere sends what was stored with the file: set
-`:cache_control` on a service of `AshStorage.Service.S3`, and it goes with every
-file uploaded from then on. Files that were stored before keep what they have.
+`:cache_control` on a service of `AshStorage.Service.S3` or
+`AshStorage.Service.AzureBlob`, and it goes with every file uploaded from then
+on. Files that were stored before keep what they have.
 
 > #### An unsigned mount behind your own checks {: .warning}
 >

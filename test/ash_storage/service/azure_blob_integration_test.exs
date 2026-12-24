@@ -595,6 +595,34 @@ defmodule AshStorage.Service.AzureBlobIntegrationTest do
       assert {:ok, %{content_type: "image/png"}} = AzureBlob.head(key, ctx())
     end
 
+    test "the service's :cache_control is stored, as by upload/3, and Azure sends it" do
+      value = "public, max-age=31536000, immutable"
+      with_option = ctx(cache_control: value)
+
+      uploaded = unique_key()
+      assert {:ok, %{}} = AzureBlob.upload(uploaded, source("hello"), with_option)
+
+      direct = unique_key()
+      request = %AshStorage.DirectUpload.Request{content_type: "text/plain", byte_size: 5}
+      {:ok, target} = AzureBlob.direct_upload(direct, with_option, request)
+      assert put_direct(target, "hello") in 200..299
+
+      # the URL's service has no option, so what is sent is what was stored
+      for key <- [uploaded, direct] do
+        assert {:ok, %{status: 200, headers: headers, body: "hello"}} =
+                 fetch(url!(AzureBlob, key, ctx(presigned: true)))
+
+        assert {"cache-control", value} in headers
+      end
+
+      # a blob stored without one gets the option's by the SAS
+      without = unique_key()
+      assert {:ok, %{}} = AzureBlob.upload(without, source("hello"), ctx())
+      url = url!(AzureBlob, without, ctx(presigned: true, cache_control: value))
+      assert {:ok, %{status: 200, headers: headers}} = fetch(url)
+      assert {"cache-control", value} in headers
+    end
+
     test "a body that does not match the declared MD5 is refused, and nothing is stored" do
       md5 = Base.encode64(:erlang.md5("hello"))
       {key, target} = direct_target(checksum: {:md5, md5})

@@ -42,6 +42,15 @@ if Code.ensure_loaded?(Req) do
       a CDN or custom domain. The container name is not added. Not used
       with `presigned: true`, nor for requests and direct uploads
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
+    - `:cache_control` - a header value, such as
+      `"public, max-age=31536000, immutable"`, stored with each blob as its
+      `Cache-Control` property, which Azure sends with the blob. `upload/3`
+      sends it, and a direct upload's target names it as
+      `x-ms-blob-cache-control`; the SAS does not bind it. With
+      `presigned: true` and no configured SAS token it is also put into the
+      SAS as `rscc`, so that the response to a URL has it for a blob stored
+      before the option was set. It goes for every file of the service, so
+      give public and private files a service each
     - `:presigned` - when `true`, `url/3` returns a read SAS URL. Otherwise it
       returns the unsigned/public blob URL, under `:public_base_url` when
       that is set
@@ -94,7 +103,8 @@ if Code.ensure_loaded?(Req) do
 
     For browser direct uploads, configure CORS on the storage account to allow your
     application origin, the `PUT`/`OPTIONS` methods, and the request headers of
-    the target, `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`.
+    the target, `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`,
+    and `x-ms-blob-cache-control` when the service has a `:cache_control`.
 
     A declared MD5 guards the transfer of a direct upload. When the upload
     is attached, a blob that is not a block blob, or that a copy created,
@@ -188,7 +198,11 @@ if Code.ensure_loaded?(Req) do
             "no longer reads: #{reason}. Remove the option."
         end
 
-      case removed ++ public_base_url_problems(opts) ++ HttpStream.read_pool_problems(opts) do
+      problems =
+        public_base_url_problems(opts) ++
+          HttpStream.cache_control_problems(opts) ++ HttpStream.read_pool_problems(opts)
+
+      case removed ++ problems do
         [] -> :ok
         problems -> {:error, problems}
       end
@@ -241,6 +255,7 @@ if Code.ensure_loaded?(Req) do
           |> Map.put("content-md5", md5)
           # Persist MD5 as a blob property so that `head/2` reports it
           |> Map.put("x-ms-blob-content-md5", md5)
+          |> put_cache_control(ctx)
 
         case Req.put(url, body: data, headers: headers) do
           {:ok, %{status: status}} when status in 200..299 ->
@@ -258,6 +273,14 @@ if Code.ensure_loaded?(Req) do
         end
       end
     end
+
+    defp put_cache_control(headers, ctx),
+      do:
+        maybe_put(
+          headers,
+          "x-ms-blob-cache-control",
+          Keyword.get(ctx.service_opts, :cache_control)
+        )
 
     # Azure stores the blob with the type of the request, and as
     # `application/octet-stream` without one
@@ -416,8 +439,9 @@ if Code.ensure_loaded?(Req) do
     for a single `Put Blob` request; a client that uploads in blocks is not
     served by it. The target's headers, which the client sends as they are
     given: `x-ms-blob-type: BlockBlob`, `x-ms-blob-content-type` with the
-    declared type, and for a declared MD5 `content-md5`, which Azure checks
-    the body against. The SAS binds neither the size nor the type: what the
+    declared type, for a declared MD5 `content-md5`, which Azure checks
+    the body against, and `x-ms-blob-cache-control` with the service's
+    `:cache_control`. The SAS binds neither the size nor the type: what the
     client sends is stored, and the attach compares it with what was
     declared. A declared MD5 is also compared with the blob's `Content-MD5`
     property when the upload is attached, and the target's
@@ -460,6 +484,7 @@ if Code.ensure_loaded?(Req) do
           %{"x-ms-blob-type" => "BlockBlob"}
           |> maybe_put("x-ms-blob-content-type", request.content_type)
           |> maybe_put("content-md5", declared_md5(request.checksum))
+          |> put_cache_control(ctx)
 
         {:ok,
          %AshStorage.DirectUpload.Target{

@@ -67,6 +67,11 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   fetch them, set `cache_control: "private, no-cache"` on the mount. Remove a
   plug of yours that set `Cache-Control` in front of the mount, and set
   `cache_control:` on the mount instead.
+- **`:cache_control` on an Azure service.** If a definition already has this
+  option, which was undocumented, it is now also stored with each upload.
+  For direct uploads from a browser, allow the request header
+  `x-ms-blob-cache-control` in the storage account's CORS rules, or remove
+  the option.
 
 ## Serving plugs now download by default
 

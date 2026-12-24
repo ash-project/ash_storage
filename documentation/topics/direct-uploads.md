@@ -132,7 +132,7 @@ or Azure AD/user-delegation SAS generation.
 Azure-specific checklist:
 
 - Create the blob container before uploads begin; the service creates blobs, not containers.
-- Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers of the target: `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`.
+- Configure Blob service CORS for your browser origin, `PUT`/`OPTIONS`, and the request headers of the target: `x-ms-blob-type`, `x-ms-blob-content-type` and `content-md5`, and `x-ms-blob-cache-control` when the service has a `:cache_control`.
 - Prefer `:account_key_env` or `:sas_token_env` over literal secrets in source. Literal `:account_key` and `:sas_token` values, set in `config/runtime.exs` for example, work as well: a blob's row holds only the name of its service, so every operation uses the definition as it is configured then.
 - Direct uploads need an account key, from which the service signs a SAS for one blob. With a SAS token configured by `:sas_token` or `:sas_token_env`, the service takes no direct uploads, because the target would hand the token itself to the client, and `prepare_direct_upload/3` returns `{:error, %AshStorage.Error.Unsupported{capability: :direct_upload}}` before any blob is created. Managed identity / Azure AD user-delegation SAS support is not implemented yet.
 - A static SAS token is reused for every other Azure operation. Use a container/account SAS with the needed permissions: read (`r`) for URLs/downloads/existence checks, create/write (`c`, `w`) for uploads, and delete (`d`) for purges.

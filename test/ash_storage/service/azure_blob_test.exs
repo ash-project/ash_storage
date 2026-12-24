@@ -163,6 +163,20 @@ defmodule AshStorage.Service.AzureBlobTest do
       assert lifetime.([expires_in: 600], expires_in: 3600) in 600..601
     end
 
+    test "a SAS URL carries the service's :cache_control as rscc" do
+      ctx =
+        Context.new(
+          account: @account,
+          container: @container,
+          account_key: @account_key,
+          presigned: true,
+          cache_control: "public, max-age=60"
+        )
+
+      params = AzureBlob |> url!("k", ctx) |> URI.parse() |> Map.fetch!(:query)
+      assert URI.decode_query(params)["rscc"] == "public, max-age=60"
+    end
+
     test "a configured SAS token gives no URL with an `expires_in`, and one without" do
       sas_token = "?sv=2020-12-06&sp=r&sig=configured-signature"
 
@@ -538,6 +552,21 @@ defmodule AshStorage.Service.AzureBlobTest do
              }
     end
 
+    test "the target names the service's :cache_control" do
+      opts = [account: @account, container: @container, account_key: @account_key]
+      value = "public, max-age=60"
+      request = %AshStorage.DirectUpload.Request{content_type: "image/png"}
+
+      assert {:ok, %{headers: headers}} =
+               AzureBlob.direct_upload("k", Context.new([cache_control: value] ++ opts), request)
+
+      assert headers == %{
+               "x-ms-blob-type" => "BlockBlob",
+               "x-ms-blob-content-type" => "image/png",
+               "x-ms-blob-cache-control" => value
+             }
+    end
+
     test "the target expires when its SAS does, and names and verifies a declared MD5" do
       ctx = Context.new(account: @account, container: @container, account_key: @account_key)
       md5 = Base.encode64(:erlang.md5("hello"))
@@ -869,6 +898,18 @@ defmodule AshStorage.Service.AzureBlobTest do
                ["image/png", "image/png", "text/csv", "text/csv", nil]
     end
 
+    test "sends the service's :cache_control, and none without it",
+         %{endpoint_url: endpoint_url, server_state: server_state} do
+      value = "public, max-age=60"
+      with_option = http_context(endpoint_url, cache_control: value)
+
+      for ctx <- [with_option, http_context(endpoint_url)],
+          do: assert({:ok, _} = AzureBlob.upload("cached.bin", source("x"), ctx))
+
+      assert Enum.map(recorded_requests(server_state), & &1.headers["x-ms-blob-cache-control"]) ==
+               [value, nil]
+    end
+
     test "surfaces unexpected download statuses as errors", %{endpoint_url: endpoint_url} do
       ctx = http_context(endpoint_url)
       key = "force-status-400/explode.txt"
@@ -1041,6 +1082,19 @@ defmodule AshStorage.Service.AzureBlobTest do
   end
 
   describe "options that are refused" do
+    test "`:cache_control` that is not a header value, by validate!/1" do
+      module = Module.concat(__MODULE__, "BootCacheControl")
+      compile_services(module, "service :configured")
+      validate = &validate_services(module, configured: {AzureBlob, [cache_control: &1]})
+
+      for value <- ["", "public\r\nx: y", :public, nil] do
+        assert validate.(value) =~
+                 ":configured is defined with `:cache_control` that is not a header value"
+      end
+
+      assert validate.("public, max-age=31536000, immutable") == :ok
+    end
+
     test "`:public_base_url` that is not a URL, by validate!/1" do
       module = Module.concat(__MODULE__, "BootPublicBaseUrl")
       compile_services(module, "service :configured")
