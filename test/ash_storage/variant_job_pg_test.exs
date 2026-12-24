@@ -34,7 +34,7 @@ defmodule AshStorage.VariantJobPgTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(source, dest, opts) do
+    def transform(source, dest, opts, _source) do
       File.cp!(source, dest)
       {:ok, %{opts: inspect(opts)}}
     end
@@ -48,7 +48,7 @@ defmodule AshStorage.VariantJobPgTest do
     def accept?(content_type), do: String.starts_with?(content_type, "image/")
 
     @impl true
-    def transform(source, dest, _opts) do
+    def transform(source, dest, _opts, _source) do
       File.cp!(source, dest)
       {:ok, %{}}
     end

@@ -21,7 +21,7 @@ defmodule AshStorage.VariantUrlsTest do
     def accept?(content_type), do: String.starts_with?(content_type, "image/")
 
     @impl true
-    def transform(source, dest, _opts) do
+    def transform(source, dest, _opts, _source) do
       File.cp!(source, dest)
       {:ok, %{}}
     end
@@ -97,7 +97,7 @@ defmodule AshStorage.VariantUrlsTest do
     def accept?(content_type), do: String.starts_with?(content_type, "text/")
 
     @impl true
-    def transform(source, dest, _opts) do
+    def transform(source, dest, _opts, _source) do
       File.cp!(source, dest)
       {:ok, %{}}
     end

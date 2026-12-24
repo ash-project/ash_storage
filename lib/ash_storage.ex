@@ -161,8 +161,7 @@ defmodule AshStorage do
     verifiers: [
       AshStorage.Verifiers.ValidateAttachChanges,
       AshStorage.Verifiers.ValidateMultitenancy,
-      AshStorage.Verifiers.ValidateService,
-      AshStorage.Verifiers.ValidateVariantModules
+      AshStorage.Verifiers.ValidateService
     ]
 
   @doc """

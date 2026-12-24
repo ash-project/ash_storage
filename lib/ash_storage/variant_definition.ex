@@ -18,7 +18,7 @@ defmodule AshStorage.VariantDefinition do
     module: [
       type: {:or, [:atom, {:tuple, [:atom, :keyword_list]}]},
       doc:
-        "The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/3` or `transform/4`.",
+        "The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/4`.",
       required: true
     ],
     generate: [

@@ -7,7 +7,7 @@ defmodule AshStorage.Test.FailOnMarkerVariant do
   def accept?(_), do: false
 
   @impl true
-  def transform(source_path, dest_path, _opts) do
+  def transform(source_path, dest_path, _opts, _source) do
     content = File.read!(source_path)
 
     if String.contains?(content, "FAIL") do
