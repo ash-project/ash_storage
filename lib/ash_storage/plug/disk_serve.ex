@@ -35,9 +35,15 @@ if Code.ensure_loaded?(Plug.Conn) do
       Every other type is sent as a download.
     - `:content_type_fallback` - Content-Type used when the path gives none
       (default: `"application/octet-stream"`)
+    - `:cache_control` - the `Cache-Control` of a file, a header value. The
+      default is `"public"` without a `:secret`, so that a browser and a shared
+      cache such as a CDN may keep the file, and `"private, no-cache"` with one,
+      so that a shared cache does not keep what a signed URL returned and a
+      browser asks again with the `ETag`. See "Caching" below.
 
     `init/1` raises `ArgumentError` for an option it does not know, for an
-    option given more than once, and for a mount without `:root` or with a
+    option given more than once, for a `:cache_control` that is not a header
+    value, and for a mount without `:root` or with a
     `:root` that is not a non-empty string, so that a misspelt option, such as `secrets:` for
     `secret:`, does not leave the mount serving without a signature.
 
@@ -75,6 +81,22 @@ if Code.ensure_loaded?(Plug.Conn) do
     On a signed mount the token is checked first: a request without a valid one
     gets `403`, whatever it has cached.
 
+    ## Caching
+
+    `:cache_control` is sent with `200`, `206` and `304`, and never with an
+    error, so that no cache is told to keep a `404`. `"public"` names no
+    lifetime: a cache keeps the file for as long as it finds fit, and asks again
+    with the `ETag`. Files under a generated key never change, so an unsigned
+    mount of such files can let caches keep them for good:
+
+        forward "/files", AshStorage.Plug.DiskServe,
+          root: "priv/storage",
+          cache_control: "public, max-age=31536000, immutable"
+
+    A cache that keeps a file goes on serving it after the file is purged.
+    An unsigned mount that only some requests may reach, because a plug in
+    front of it checks them, needs `cache_control: "private, no-cache"`.
+
     ## Keys
 
     The whole request path below the mount is the storage key, so
@@ -110,7 +132,14 @@ if Code.ensure_loaded?(Plug.Conn) do
     alias AshStorage.Service.Context
     alias AshStorage.Service.Disk
 
-    @options [:root, :secret, :max_lifetime_seconds, :inline, :content_type_fallback]
+    @options [
+      :root,
+      :secret,
+      :max_lifetime_seconds,
+      :inline,
+      :content_type_fallback,
+      :cache_control
+    ]
 
     @impl true
     def init(opts) do
@@ -151,10 +180,26 @@ if Code.ensure_loaded?(Plug.Conn) do
                   "#{inspect(__MODULE__)}: `:root` is required, the directory the files are in"
         end
 
+      signed = SignedRequest.init(opts)
+
       opts
       |> ResponseMetadata.init()
-      |> Map.merge(SignedRequest.init(opts))
+      |> Map.merge(signed)
       |> Map.put(:root, root)
+      |> Map.put(:cache_control, cache_control!(Keyword.fetch(opts, :cache_control), signed))
+    end
+
+    defp cache_control!(:error, %{secret: nil}), do: "public"
+    defp cache_control!(:error, _signed), do: "private, no-cache"
+
+    defp cache_control!({:ok, value}, _signed) do
+      if ResponseMetadata.header_value?(value) do
+        value
+      else
+        raise ArgumentError,
+              "#{inspect(__MODULE__)}: invalid :cache_control option #{inspect(value)}. " <>
+                ~s(Expected a header value such as "public, max-age=3600")
+      end
     end
 
     @impl true
@@ -191,7 +236,7 @@ if Code.ensure_loaded?(Plug.Conn) do
             charset(content_type)
           )
 
-        respond(conn, path, stat, headers)
+        respond(conn, path, stat, headers, opts.cache_control)
       else
         {:error, :forbidden} ->
           conn |> Plug.Conn.send_resp(403, "Forbidden") |> Plug.Conn.halt()
@@ -212,7 +257,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     # in place, so its time and its size name its bytes. The time counts
     # seconds: only a file replaced within one by another of the same size
     # would share the tag, and no key is given to a second file.
-    defp respond(conn, path, %File.Stat{size: size, mtime: mtime}, headers) do
+    defp respond(conn, path, %File.Stat{size: size, mtime: mtime}, headers, cache_control) do
       etag = ~s("#{hex(mtime)}-#{hex(size)}")
 
       conn =
@@ -221,10 +266,13 @@ if Code.ensure_loaded?(Plug.Conn) do
         |> Plug.Conn.put_resp_header("last-modified", Conditional.date(mtime))
         |> Plug.Conn.put_resp_header("accept-ranges", "bytes")
 
+      cached = &Plug.Conn.put_resp_header(&1, "cache-control", cache_control)
+
       if Conditional.not_modified?(conn, etag, mtime) do
-        conn |> Plug.Conn.send_resp(304, "") |> Plug.Conn.halt()
+        conn |> cached.() |> Plug.Conn.send_resp(304, "") |> Plug.Conn.halt()
       else
-        send_part(conn, path, size, Conditional.part(conn, size, etag, true), headers)
+        part = Conditional.part(conn, size, etag, true)
+        send_part(conn, path, size, part, &(&1 |> headers.() |> cached.()))
       end
     end
 

@@ -156,6 +156,16 @@ defmodule AshStorage.Plug.ResponseMetadata do
 
   def sanitize_filename(_filename), do: nil
 
+  @doc """
+  Whether `value` can be the value of a response header: printable ASCII that
+  neither starts nor ends with a space.
+  """
+  @spec header_value?(term()) :: boolean()
+  def header_value?(value) when is_binary(value),
+    do: Regex.match?(~r/\A[\x21-\x7E]([\x20-\x7E]*[\x21-\x7E])?\z/, value)
+
+  def header_value?(_value), do: false
+
   @type request_params :: %{
           disposition: :attachment | nil,
           filename: String.t() | nil,

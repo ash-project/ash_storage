@@ -230,7 +230,7 @@ part of this list.
 | Plug | Options |
 |---|---|
 | `AshStorage.Plug.Blobs` | `:blob_resource`, `:inline`, `:max_lifetime_seconds`, `:redirect`, `:variant_wait_seconds` |
-| `AshStorage.Plug.DiskServe` | `:root`, `:secret`, `:max_lifetime_seconds`, `:inline`, `:content_type_fallback` |
+| `AshStorage.Plug.DiskServe` | `:root`, `:secret`, `:max_lifetime_seconds`, `:inline`, `:content_type_fallback`, `:cache_control` |
 | `AshStorage.Plug.DiskUpload` | `:service`, `:blob_resource`, `:max_lifetime_seconds` |
 
 with the status codes and headers their documentation gives for each
