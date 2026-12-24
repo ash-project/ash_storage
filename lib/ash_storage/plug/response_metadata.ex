@@ -4,10 +4,10 @@ defmodule AshStorage.Plug.ResponseMetadata do
   # resolution, the `Content-Disposition` value (RFC 6266), `nosniff` and the
   # allowed request methods.
 
-  # plug and mime are optional. The functions that need them are called by the
-  # plugs alone, which are defined only where plug, and mime with it, is
-  # present; `content_disposition/2` is called without them.
-  @compile {:no_warn_undefined, [Plug.Conn, MIME]}
+  # plug is optional. The functions that need it are called by the plugs
+  # alone, which are defined only where it is present;
+  # `content_disposition/2` is called without it.
+  @compile {:no_warn_undefined, Plug.Conn}
 
   @type inline_policy :: :none | :images | :documents | [String.t()]
   @type inline_types :: [String.t()]

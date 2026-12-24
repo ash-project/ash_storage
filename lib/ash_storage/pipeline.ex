@@ -78,7 +78,8 @@ defmodule AshStorage.Pipeline do
   @doc """
   Creates the blob row of `source` under the target's attachment, `:pending`,
   uploads the file, and moves the row to `:stored`. The key comes from the
-  attachment's `path`, called with `changeset`. A key that breaks the rules
+  attachment's `path`, called with `changeset`, and ends in the extension of
+  the source's content type. A key that breaks the rules
   or that another file has fails before anything is uploaded.
 
   A failure once the row exists, a failed upload included, returns the blob
@@ -90,7 +91,8 @@ defmodule AshStorage.Pipeline do
   def store(%Source{} = source, %Target{} = target, %Scope{} = scope, changeset) do
     with {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
          checksum = if(logical_checksum?(service_mod, ctx), do: source.checksum),
-         {:ok, key} <- AshStorage.resolve_key(target.attachment, ctx, changeset),
+         {:ok, key} <-
+           AshStorage.resolve_key(target.attachment, ctx, changeset, source.content_type),
          :ok <- check_key_free(target, key, scope),
          # The row comes first, so that an object in the service always has
          # one and a key the insert refuses has uploaded nothing

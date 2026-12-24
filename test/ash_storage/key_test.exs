@@ -20,6 +20,50 @@ defmodule AshStorage.KeyTest do
     end
   end
 
+  describe "extension/1" do
+    test "gives the first extension that is read back as the type" do
+      for {content_type, extension} <- [
+            {"image/jpeg", ".jpg"},
+            {"image/png", ".png"},
+            {"image/webp", ".webp"},
+            {"image/svg+xml", ".svg"},
+            {"application/pdf", ".pdf"},
+            {"text/plain", ".txt"},
+            {"video/mp4", ".mp4"},
+            {"audio/mpeg", ".mp3"},
+            {"text/html; charset=utf-8", ".html"},
+            {" IMAGE/JPEG ", ".jpg"}
+          ] do
+        assert Key.extension(content_type) == extension, content_type
+      end
+    end
+
+    test "gives none for a type that has none, or whose extension is another type's" do
+      for content_type <- [
+            nil,
+            "",
+            "jpeg",
+            "application/octet-stream",
+            "Application/Octet-Stream; x=y",
+            "binary/octet-stream",
+            "application/x-unknown",
+            # `MIME` gives `xml` for it, which is `text/xml`
+            "application/vnd.example+xml"
+          ] do
+        assert Key.extension(content_type) == "", inspect(content_type)
+      end
+    end
+
+    test "every type MIME knows gets an extension that is read back as it and fits a key" do
+      for {content_type, _extensions} <- MIME.known_types(),
+          extension = Key.extension(content_type),
+          extension != "" do
+        assert MIME.from_path("key" <> extension) == content_type
+        assert Key.validate("key" <> extension) == :ok
+      end
+    end
+  end
+
   describe "validate/1" do
     test "accepts generated keys and ordinary paths" do
       for key <- [

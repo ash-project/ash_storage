@@ -39,6 +39,10 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   stay as they are. If `AshStorage.Plug.DiskServe` serves that service, mount
   it with the new root as well. A mount serves one root, so two services that
   shared a mount need one each, with a different `:base_url`.
+- **Keys end in an extension.** Files that are already stored keep their
+  keys. The key of a new file ends in the extension of its content type, such
+  as `.jpg`. Change code that expects a key to be 56 hex characters. A `path`
+  function may go on returning a key without an extension; one is added.
 
 ## Serving plugs now download by default
 
