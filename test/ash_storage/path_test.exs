@@ -248,7 +248,7 @@ defmodule AshStorage.PathTest do
     end
   end
 
-  describe "resolve_variant_key/1 validation" do
+  describe "resolve_variant_key/2 validation" do
     test "a source key that breaks the rules gives no variant key" do
       for {source, reason} <- [
             {"legacy\\dir/uuid", :invalid_character},
@@ -259,7 +259,7 @@ defmodule AshStorage.PathTest do
             {"a//uuid", :empty_segment}
           ] do
         assert {:error, %AshStorage.Error.Invalid{reason: ^reason, key: key}} =
-                 AshStorage.resolve_variant_key(source)
+                 AshStorage.resolve_variant_key(source, nil)
 
         directory = source |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
         assert String.starts_with?(key, directory <> "/")
@@ -267,31 +267,38 @@ defmodule AshStorage.PathTest do
     end
 
     test "a source key that breaks a rule only in its last segment still gets a variant key" do
-      assert {:ok, key} = AshStorage.resolve_variant_key("legacy\\uuid")
+      assert {:ok, key} = AshStorage.resolve_variant_key("legacy\\uuid", nil)
       refute String.contains?(key, "/")
 
-      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/bad\\name")
-      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/my photo.png")
+      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/bad\\name", nil)
+      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/my photo.png", nil)
     end
   end
 
-  describe "resolve_variant_key/1" do
+  describe "resolve_variant_key/2" do
     test "preserves path from source blob key" do
-      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/uuid")
+      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/uuid", nil)
       assert String.starts_with?(variant_key, "org-test/")
       refute(variant_key == "org-test/uuid")
     end
 
     test "preserves nested path from source blob key" do
-      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/a/b/c/uuid")
+      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/a/b/c/uuid", nil)
       assert String.starts_with?(variant_key, "org-test/a/b/c/")
       refute(variant_key == "org-test/a/b/c/uuid")
     end
 
     test "returns just the key when source has no path" do
-      {:ok, variant_key} = AshStorage.resolve_variant_key("uuid")
+      {:ok, variant_key} = AshStorage.resolve_variant_key("uuid", nil)
       refute String.contains?(variant_key, "/")
       assert byte_size(variant_key) == 56
+    end
+
+    test "ends in the extension of the type, whatever the source key ends in" do
+      for source <- ["org-test/uuid", "org-test/uuid.png"] do
+        assert {:ok, key} = AshStorage.resolve_variant_key(source, "image/webp")
+        assert key =~ ~r/\Aorg-test\/[0-9a-f]{56}\.webp\z/
+      end
     end
   end
 

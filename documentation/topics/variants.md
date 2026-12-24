@@ -43,7 +43,7 @@ end
 
 The metadata map a transform returns can include:
 
-- `:content_type` — the media type of the output, `type/subtype`. It is stored as it is compared: trimmed, lower-cased and without parameters, so `"Image/WebP; q=1"` is `"image/webp"`. Defaults to the source blob's content type.
+- `:content_type` — the media type of the output, `type/subtype`. It is stored as it is compared: trimmed, lower-cased and without parameters, so `"Image/WebP; q=1"` is `"image/webp"`. Defaults to the source blob's content type. The variant's key ends in the extension of this type, so return it when the output has another type than the source.
 - `:filename` — the variant blob's filename, a non-empty string without `/`, `\` or control characters. Defaults to `"variant_name_original_filename"`.
 - Any other keys are stored in the variant blob's `analysis`, under `"transform"`, with string keys.
 
@@ -184,7 +184,7 @@ post.cover_image.blob.variants
 A variant's row is the claim of the call that generates it, so that two calls never generate one variant at once (on ETS they can; see [Data layers without foreign keys or unique indexes](database.md#data-layers-without-foreign-keys-or-unique-indexes)):
 
 1. Under the lock on the source blob's row, the call inserts the variant's row as `:processing`, with a token and the key it will write to, or takes over an existing row that is open to it (below). The lock on the source comes first: the insert takes a share lock on the source through the foreign key, and two transactions that inserted and then locked the source would deadlock.
-2. The download, the transformation and the upload run with no lock held.
+2. The download, the transformation and the upload run with no lock held. The key ends in the extension of the source's type; when the transformation returns a type with another extension, the call writes the key again with that one before it uploads.
 3. Under the lock on the variant's row, the call writes what the transformation made and `:ready`, if the row still carries its token. A call whose claim was taken over, or whose row was purged meanwhile, deletes its upload and gives no variant.
 
 A row is open to a call when it is `:pending`, or `:processing` for longer than the blob resource's `variant_timeout`, which defaults to 15 minutes and should be longer than the slowest transformation:
