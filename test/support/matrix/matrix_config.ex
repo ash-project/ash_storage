@@ -41,8 +41,6 @@ defmodule AshStorage.Test.MatrixConfig do
   #   * `:rows` - `:inspect` for reads of blob rows, through the library's
   #     read, which works whatever the primary read returns
   #   * `:attachment_rows` - the same for reads of attachment rows
-  #   * `:gaps` - cells that fail under this configuration only, with the issue
-  #     that explains them
 
   alias AshStorage.Test.Matrix
 
@@ -57,45 +55,44 @@ defmodule AshStorage.Test.MatrixConfig do
       caller: [],
       inspect: [authorize?: false],
       rows: [authorize?: false, action: :read_blobs],
-      attachment_rows: [authorize?: false, action: :read_attachments],
-      gaps: %{}
+      attachment_rows: [authorize?: false, action: :read_attachments]
     }
   end
 
   def build(:context) do
     tenant = Ash.UUID.generate()
-    resources(Matrix.Context, :context, [tenant: tenant], %{})
+    resources(Matrix.Context, :context, tenant: tenant)
   end
 
   # A struct tenant, which reaches the data layer through `Ash.ToTenant`
   def build(:attribute) do
     tenant = %AshStorage.Test.Tenant{id: Ash.UUID.generate()}
-    resources(Matrix.Attribute, :attribute, [tenant: tenant], %{})
+    resources(Matrix.Attribute, :attribute, tenant: tenant)
   end
 
   def build(:actor) do
-    resources(Matrix.Actor, :actor, [actor: %{id: "actor"}], %{})
+    resources(Matrix.Actor, :actor, actor: %{id: "actor"})
   end
 
   # The `:actor` resources, called with `authorize?: false` and no actor: the
   # library's calls carry the caller's `authorize?`, so the policies are
   # skipped there too
   def build(:no_authorize) do
-    resources(Matrix.Actor, :no_authorize, [authorize?: false], %{})
+    resources(Matrix.Actor, :no_authorize, authorize?: false)
   end
 
   # Blob and attachment allow nothing but the library's calls
   def build(:deny) do
-    resources(Matrix.Deny, :deny, [actor: %{id: "actor"}], %{})
+    resources(Matrix.Deny, :deny, actor: %{id: "actor"})
   end
 
   # Blob and attachment resources whose primary read returns nothing: the
   # library reads through `:read_blobs` and `:read_attachments` only
   def build(:empty_read) do
-    resources(Matrix.EmptyRead, :empty_read, [], %{})
+    resources(Matrix.EmptyRead, :empty_read, [])
   end
 
-  defp resources(module, name, caller, gaps) do
+  defp resources(module, name, caller) do
     inspect = Keyword.take(caller, [:tenant]) ++ [authorize?: false]
 
     %{
@@ -106,8 +103,7 @@ defmodule AshStorage.Test.MatrixConfig do
       caller: caller,
       inspect: inspect,
       rows: inspect ++ [action: :read_blobs],
-      attachment_rows: inspect ++ [action: :read_attachments],
-      gaps: gaps
+      attachment_rows: inspect ++ [action: :read_attachments]
     }
   end
 end
