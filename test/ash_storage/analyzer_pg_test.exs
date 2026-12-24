@@ -84,6 +84,18 @@ defmodule AshStorage.AnalyzerPgTest do
     def analyze(_path, _opts), do: raise("analyzer raised")
   end
 
+  # As a call to another process that does not answer in time
+  defmodule ExitingAnalyzer do
+    @moduledoc false
+    @behaviour AshStorage.Analyzer
+
+    @impl true
+    def accept?(_content_type), do: true
+
+    @impl true
+    def analyze(_path, _opts), do: exit(:no_answer)
+  end
+
   defmodule Storage do
     @moduledoc false
     use AshStorage.Test.StorageResources,
@@ -132,7 +144,12 @@ defmodule AshStorage.AnalyzerPgTest do
 
       has_one_attached :probed do
         analyzer(:probe, AshStorage.AnalyzerPgTest.ProbeAnalyzer, analyze: :oban)
+        analyzer(:timed_out, AshStorage.AnalyzerPgTest.ExitingAnalyzer, analyze: :oban)
+      end
+
+      has_one_attached :raised do
         analyzer(:raising, AshStorage.AnalyzerPgTest.RaisingAnalyzer, analyze: :oban)
+        analyzer(AshStorage.Test.TestAnalyzer, analyze: :oban)
       end
     end
 
@@ -563,14 +580,31 @@ defmodule AshStorage.AnalyzerPgTest do
     test "runs the analyzers outside a transaction, and keeps an outcome a later failure follows" do
       {_post, blob} = attach!(Post, :probed, "data")
 
-      # the first analyzer completes, the second raises, which fails the job
+      # the first analyzer completes, the second exits, which fails the job
       assert %{success: 0, discard: 1} = drain(Blob, :run_pending_analyzers)
 
       blob = reload!(blob)
       assert blob.analysis["probe"]["in_transaction"] == false
       assert blob.ash_storage["analyzers"]["probe"] == %{"status" => "complete"}
-      assert blob.ash_storage["analyzers"]["raising"] == %{"status" => "pending"}
+      assert blob.ash_storage["analyzers"]["timed_out"] == %{"status" => "pending"}
       assert blob.pending_analyzers
+    end
+
+    test "records an analyzer that raises, runs the others, and completes the job" do
+      {_post, blob} = attach!(Post, :raised, "one\ntwo")
+
+      capture_log(fn ->
+        assert %{success: 1, failure: 0, discard: 0} = drain(Blob, :run_pending_analyzers)
+      end)
+
+      blob = reload!(blob)
+
+      assert blob.ash_storage["analyzers"] == %{
+               "raising" => %{"status" => "error", "error" => "analyzer raised"},
+               "test_analyzer" => %{"status" => "complete"}
+             }
+
+      refute blob.pending_analyzers
     end
   end
 

@@ -123,9 +123,12 @@ post.cover_image.blob.ash_storage["analyzers"]
 ```
 
 The failure is the analyzer's answer, not an error of the attach: the attach succeeds, the other
-analyzers still run, and an `analyze: :oban` analyzer's job completes and is not retried. An
-analyzer that raises is different: the exception fails the attach, or fails the job, which Oban
-then retries.
+analyzers still run, and an `analyze: :oban` analyzer's job completes and is not retried.
+
+An analyzer that raises, or returns anything other than `{:ok, map}` or `{:error, reason}`, has
+failed in the same way: `"error"` holds the exception's message, or says what was returned. So an
+analyzer cannot refuse a file. To refuse one, use the attachment's `max_size` or `content_types`,
+or a validation on the action.
 
 ## Using results on the host record
 

@@ -29,6 +29,29 @@ defmodule AshStorage.AnalyzerTest do
     def analyze(_path, _opts), do: {:error, {:unreadable, String.duplicate("x", 600)}}
   end
 
+  defmodule RaisingAnalyzer do
+    @moduledoc false
+    @behaviour AshStorage.Analyzer
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def analyze(_path, _opts), do: raise(ArgumentError, "not a PDF")
+  end
+
+  # Returns what the calling process's `:returns` holds
+  defmodule ReturningAnalyzer do
+    @moduledoc false
+    @behaviour AshStorage.Analyzer
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def analyze(_path, _opts), do: Process.get(:returns)
+  end
+
   defmodule AtomKeysAnalyzer do
     @moduledoc false
     @behaviour AshStorage.Analyzer
@@ -97,6 +120,16 @@ defmodule AshStorage.AnalyzerTest do
 
       has_one_attached :long_reason do
         analyzer(AshStorage.AnalyzerTest.LongReasonAnalyzer)
+      end
+
+      # the second runs after the first has raised
+      has_one_attached :raised do
+        analyzer(:raising, AshStorage.AnalyzerTest.RaisingAnalyzer)
+        analyzer(:lines, AshStorage.Test.TestAnalyzer)
+      end
+
+      has_one_attached :returned do
+        analyzer(:returning, AshStorage.AnalyzerTest.ReturningAnalyzer)
       end
 
       has_one_attached :placed do
@@ -213,6 +246,50 @@ defmodule AshStorage.AnalyzerTest do
         Operations.attach(post, :too_large, "data", filename: "big.bin")
 
       assert blob.ash_storage["analyzers"]["too_large_analyzer"]["error"] == "too large"
+    end
+
+    test "an analyzer that raises is recorded with the message, and the attach goes on" do
+      post = Ash.create!(FailurePost)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{blob: blob}} =
+                   Operations.attach(post, :raised, "one\ntwo",
+                     filename: "a.txt",
+                     content_type: "text/plain"
+                   )
+
+          assert blob.ash_storage["analyzers"] == %{
+                   "raising" => %{"status" => "error", "error" => "not a PDF"},
+                   "lines" => %{"status" => "complete"}
+                 }
+
+          assert Map.keys(blob.analysis) == ["lines"]
+        end)
+
+      assert log =~ "AshStorage analyzer raising failed"
+      assert %{blob: %{}} = Ash.load!(post, raised: :blob).raised
+    end
+
+    for returned <- [:ok, {:ok, "text"}, nil] do
+      test "an analyzer that returns #{inspect(returned)} is recorded as failed" do
+        Process.put(:returns, unquote(returned))
+
+        capture_log(fn ->
+          assert {:ok, %{blob: blob}} =
+                   Operations.attach(Ash.create!(FailurePost), :returned, "x", filename: "a.txt")
+
+          assert blob.ash_storage["analyzers"]["returning"] == %{
+                   "status" => "error",
+                   "error" =>
+                     "AshStorage.AnalyzerTest.ReturningAnalyzer.analyze/2 returned " <>
+                       "#{inspect(unquote(returned))}, which is neither {:ok, map} nor " <>
+                       "{:error, reason}"
+                 }
+
+          assert blob.analysis == %{}
+        end)
+      end
     end
 
     test "cuts a long reason to 500 characters" do

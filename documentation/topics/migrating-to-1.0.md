@@ -24,6 +24,11 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   `attachment_resource` names.
 - **`transform/4`.** Add a fourth parameter to each variant module's
   `transform`: `def transform(source_path, dest_path, opts, _source)`.
+- **An analyzer that raises.** Nothing to change for most applications. If
+  an analyzer raised to refuse a file, refuse it with `max_size`,
+  `content_types` or a validation on the action instead: an analyzer that
+  raises is now recorded as `"error"` and the attach succeeds. An
+  `analyze: :oban` analyzer that raises no longer fails its job.
 
 ## Serving plugs now download by default
 
@@ -875,8 +880,8 @@ What changed:
   runs.
 - `:run_pending_analyzers` runs without a transaction. The download and the
   analyzers no longer hold the blob's row, and each analyzer's outcome is
-  written on its own: an outcome recorded before a later analyzer raises
-  stays, and the job retries only what is still pending. A change or hook of
+  written separately: an outcome recorded before the job fails stays, and
+  the job retries only what is still pending. A change or hook of
   yours on that action no longer runs in a transaction with the analyzers'
   writes.
 
