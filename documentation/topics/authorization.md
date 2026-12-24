@@ -142,7 +142,6 @@ defmodule MyApp.Post do
 
   storage do
     service :local
-    blob_resource MyApp.StorageBlob
     attachment_resource MyApp.StorageAttachment
 
     has_one_attached :cover_image do

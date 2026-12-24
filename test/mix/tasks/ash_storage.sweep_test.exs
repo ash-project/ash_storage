@@ -35,7 +35,6 @@ defmodule Mix.Tasks.AshStorage.SweepTest do
 
     storage do
       service(:test)
-      blob_resource(Mix.Tasks.AshStorage.SweepTest.Storage.Blob)
       attachment_resource(Mix.Tasks.AshStorage.SweepTest.Storage.Attachment)
 
       has_one_attached(:cover)

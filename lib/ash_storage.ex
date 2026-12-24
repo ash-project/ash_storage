@@ -22,7 +22,6 @@ defmodule AshStorage do
 
         storage do
           service :primary
-          blob_resource MyApp.Storage.Blob
           attachment_resource MyApp.Storage.Attachment
 
           has_one_attached :cover_image do
@@ -127,6 +126,7 @@ defmodule AshStorage do
   @storage %Spark.Dsl.Section{
     name: :storage,
     describe: "Configure file storage and attachments for this resource.",
+    imports: [AshStorage.Removed.Storage],
     schema: [
       service: [
         type: :atom,
@@ -141,16 +141,11 @@ defmodule AshStorage do
           "Where the URLs of the attachments of this resource point: `:service` (default), at the URL of the blob's service, or `:app`, at `AshStorage.Plug.Blobs` under the blob resource's `base_url`. With `:service`, a blob whose service makes no URLs gets the application's URL when the blob resource has a `base_url`. An attachment's `serve_through` overrides it. See the serving guide.",
         required: false
       ],
-      blob_resource: [
-        type: :module,
-        required: true,
-        doc: "The blob resource module (must use `AshStorage.BlobResource` extension)."
-      ],
       attachment_resource: [
         type: :module,
         required: true,
         doc:
-          "The attachment resource module (must use `AshStorage.AttachmentResource` extension)."
+          "The attachment resource module (must use `AshStorage.AttachmentResource` extension). The blob resource it names is the one this resource uses."
       ]
     ],
     entities: [
@@ -166,8 +161,7 @@ defmodule AshStorage do
     verifiers: [
       AshStorage.Verifiers.ValidateAttachChanges,
       AshStorage.Verifiers.ValidateMultitenancy,
-      AshStorage.Verifiers.ValidateService,
-      AshStorage.Verifiers.ValidateVariantModules
+      AshStorage.Verifiers.ValidateService
     ]
 
   @doc """

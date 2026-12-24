@@ -15,6 +15,20 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   every file was meant; then give that type when attaching.
 - **`expires_in`.** `blob_url/2` with `:expires_in` now also limits a signed
   service URL. Remove the option where the service's lifetime was meant.
+- **`generate`.** A variant declared without `generate` is now made when the
+  file is attached. To keep it made on the first request, add
+  `generate: :on_demand` to the variant; the attachment needs
+  `serve_through :app`.
+- **`blob_resource` of a host.** Delete the `blob_resource` line from each
+  host's `storage` section. The host uses the blob resource its
+  `attachment_resource` names.
+- **`transform/4`.** Add a fourth parameter to each variant module's
+  `transform`: `def transform(source_path, dest_path, opts, _source)`.
+- **An analyzer that raises.** Nothing to change for most applications. If
+  an analyzer raised to refuse a file, refuse it with `max_size`,
+  `content_types` or a validation on the action instead: an analyzer that
+  raises is now recorded as `"error"` and the attach succeeds. An
+  `analyze: :oban` analyzer that raises no longer fails its job.
 
 ## Serving plugs now download by default
 
@@ -143,8 +157,8 @@ polymorphic attachment resource.
 
 `AshStorage.Transformer` was unused, so it was removed until a clear use case
 for it is established. To produce a variant, implement 
-`AshStorage.Variant`: its `transform/3` takes the same arguments and returns 
-`{:ok, metadata}` instead of `:ok`, and it has an `accept?/1` callback for the 
+`AshStorage.Variant`: its `transform/4` takes the same arguments and what is
+known of the source, and returns `{:ok, metadata}` instead of `:ok`. It has an `accept?/1` callback for the 
 content types it handles.
 
 AshStorage.Operations.attach_many/1 was removed because its implementation
@@ -380,9 +394,8 @@ removes the old file the same way `purge_<name>` does.
   purge, and elsewhere the blob and its file were removed under that row.
   Each attachment resource now defines a module
   `AshStorage.Registry.Attachments.<YourResource>` in your application, which
-  tools that list modules will show. A host's `blob_resource` has to be the one
-  its `attachment_resource` names: a host with another one no longer
-  compiles, and the error names the blob resource to use.
+  tools that list modules will show. A host uses the blob resource its
+  `attachment_resource` names.
 - `purge_<name>` and a replacement delete the files after the transaction
   commits, as the `dependent` option already did, or leave them to the
   trigger's job; see the next section. A failure later in the same action no
@@ -482,7 +495,7 @@ no longer gets that record.
 
 What to do: review each attachment used with direct uploads. For large files
 declare `analyze: :oban` on its analyzers and `generate: :oban` on its
-variants, or leave variants on demand on an attachment served through the
+variants, or `generate: :on_demand` on an attachment served through the
 application (see "A variant's URL no longer generates it" below).
 
 ## Host resources need a single primary key attribute
@@ -867,8 +880,8 @@ What changed:
   runs.
 - `:run_pending_analyzers` runs without a transaction. The download and the
   analyzers no longer hold the blob's row, and each analyzer's outcome is
-  written on its own: an outcome recorded before a later analyzer raises
-  stays, and the job retries only what is still pending. A change or hook of
+  written separately: an outcome recorded before the job fails stays, and
+  the job retries only what is still pending. A change or hook of
   yours on that action no longer runs in a transaction with the analyzers'
   writes.
 
@@ -2153,7 +2166,6 @@ end
 # after: the host
 storage do
   service :primary
-  blob_resource MyApp.Storage.Blob
   attachment_resource MyApp.Storage.Attachment
 
   has_one_attached :avatar, service: :avatars
@@ -2937,20 +2949,18 @@ What changed (#74):
 - Where they point at the service, a variant's URL is the service's URL of
   the variant once it is ready, and `nil` until then. A `generate: :oban`
   variant's URL is `nil` until its job has run.
-- So nothing would generate a variant with `generate: :on_demand`, which
-  is the default, on an attachment whose URLs point at the service. Such a
-  variant does not compile unless its attachment declares
-  `serve_through :app`, itself or through the `storage` section. The
-  error names the variant and the attachment. A service that makes no URLs
-  does not count: which service an attachment uses, and what it grants,
+- So nothing would generate a variant with `generate: :on_demand` on an
+  attachment whose URLs point at the service. Such a variant does not
+  compile unless its attachment declares `serve_through :app`, itself or
+  through the `storage` section. The error names the variant and the
+  attachment. A service that makes no URLs does not count: which service an attachment uses, and what it grants,
   can come from the configuration, so it is known at run time only.
 - `AshStorage.Operations.ensure_variant/4` generates the variants of a
   record's files when you call it.
 
-Who this affects: every application with a variant that declares no
-`generate` mode or `generate: :on_demand`; applications whose variant
-URLs, through the service, relied on the read to generate a variant that
-was missing, such as the variants of files attached before the variant
+Who this affects: every application with a variant that declares
+`generate: :on_demand`; applications whose variant URLs, through the
+service, relied on the read to generate a variant that was missing, such as the variants of files attached before the variant
 was declared, or of an `:oban` variant whose job has not run or failed.
 
 What to do:
@@ -2965,7 +2975,7 @@ What to do:
      serve_through :app
 
      has_one_attached :avatar do
-       variant :thumb, {MyApp.Thumbnail, width: 200}
+       variant :thumb, {MyApp.Thumbnail, width: 200}, generate: :on_demand
      end
    end
    ```
@@ -3013,10 +3023,8 @@ What changed:
   `:failed` with the reason. A `nil` counts as not returned, and the
   default applies: the source's content type, and
   `<variant>_<filename>`.
-- `transform/3` is optional now, and so is the new `transform/4`, which
-  also receives the source blob's filename, content type, size, metadata
-  and analysis. A variant module defines one of them; a host that declares
-  a module with neither gets a compile warning.
+- `transform/4` replaces `transform/3`. Its fourth argument is a map of the
+  source blob's filename, content type, size, metadata and analysis.
 
 Who this affects: variant modules that return a content type that is not
 a media type, such as `"jpeg"` or `"image/*"`, or a filename with a path

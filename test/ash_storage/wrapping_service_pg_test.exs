@@ -76,7 +76,10 @@ defmodule AshStorage.WrappingServicePgTest do
         analyzer(:later_peek, AshStorage.WrappingServicePgTest.Peek, analyze: :oban)
         variant(:eager, AshStorage.Test.UppercaseVariant, generate: :eager)
         variant(:later, {AshStorage.Test.UppercaseVariant, suffix: "!"}, generate: :oban)
-        variant(:on_request, {AshStorage.Test.UppercaseVariant, suffix: "?"})
+
+        variant(:on_request, {AshStorage.Test.UppercaseVariant, suffix: "?"},
+          generate: :on_demand
+        )
       end
 
       has_one_attached(:bare)

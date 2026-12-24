@@ -78,7 +78,6 @@ defmodule AshStorage.AnalyzerFieldPolicyTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.AnalyzerFieldPolicyTest.HiddenTypeBlob)
       attachment_resource(AshStorage.AnalyzerFieldPolicyTest.HiddenTypeAttachment)
 
       has_one_attached :document do

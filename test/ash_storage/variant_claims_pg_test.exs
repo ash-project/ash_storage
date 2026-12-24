@@ -31,7 +31,7 @@ defmodule AshStorage.VariantClaimsPgTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(source, dest, opts) do
+    def transform(source, dest, opts, _source) do
       if test = Process.get(:hold_for) do
         send(test, {:transforming, opts[:tag], self()})
 

@@ -18,14 +18,14 @@ defmodule AshStorage.VariantDefinition do
     module: [
       type: {:or, [:atom, {:tuple, [:atom, :keyword_list]}]},
       doc:
-        "The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/3` or `transform/4`.",
+        "The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/4`.",
       required: true
     ],
     generate: [
-      type: {:one_of, [:on_demand, :eager, :oban]},
+      type: {:one_of, [:eager, :oban, :on_demand]},
       doc:
-        "When to generate this variant. `:on_demand` on the first request to its URL, which needs `serve_through :app`; `:eager` during attach; `:oban` in a background job.",
-      default: :on_demand
+        "When to generate this variant. `:eager` during attach; `:oban` in a background job; `:on_demand` on the first request to its URL, which needs `serve_through :app`.",
+      default: :eager
     ],
     version: [
       type: {:or, [:integer, :string]},

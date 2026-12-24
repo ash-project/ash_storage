@@ -149,7 +149,6 @@ defmodule AshStorage.AuthorizationTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.AuthorizationTest.GuardedBlob)
       attachment_resource(AshStorage.AuthorizationTest.GuardedAttachment)
 
       has_one_attached :cover do
@@ -252,7 +251,6 @@ defmodule AshStorage.AuthorizationTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.AuthorizationTest.FieldBlob)
       attachment_resource(AshStorage.AuthorizationTest.FieldAttachment)
 
       has_one_attached :document do
@@ -315,7 +313,6 @@ defmodule AshStorage.AuthorizationTest do
 
     storage do
       service(:test)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.AuthorizationTest.OwnedAttachment)
 
       has_one_attached :cover do

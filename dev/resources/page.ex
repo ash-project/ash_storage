@@ -13,7 +13,6 @@ defmodule Demo.Page do
   storage do
     service(:disk)
 
-    blob_resource(Demo.Blob)
     attachment_resource(Demo.Attachment)
 
     has_one_attached :cover_image do

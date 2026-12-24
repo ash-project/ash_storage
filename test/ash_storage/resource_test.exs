@@ -43,6 +43,22 @@ defmodule AshStorage.ResourceTest do
       assert {:ok, :test} = Info.storage_service(AshStorage.Test.Post)
     end
 
+    test "reads the blob resource from the attachment resource" do
+      assert Info.storage_blob_resource(AshStorage.Test.Post) == {:ok, AshStorage.Test.Blob}
+      assert Info.storage_blob_resource!(AshStorage.Test.Post) == AshStorage.Test.Blob
+
+      assert Info.storage_blob_resource(AshStorage.Test.Post.spark_dsl_config()) ==
+               {:ok, AshStorage.Test.Blob}
+    end
+
+    test "a resource without a `storage` section has no blob resource" do
+      assert Info.storage_blob_resource(AshStorage.Test.Blob) == :error
+
+      assert_raise RuntimeError, ~r/attachment_resource/, fn ->
+        Info.storage_blob_resource!(AshStorage.Test.Blob)
+      end
+    end
+
     test "attachment defaults dependent to :purge" do
       {:ok, att} = Info.attachment(AshStorage.Test.Post, :cover_image)
       assert att.dependent == :purge

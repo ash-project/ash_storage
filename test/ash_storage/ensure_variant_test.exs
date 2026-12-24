@@ -22,7 +22,8 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(_source_path, _dest_path, _opts), do: {:error, "the image is too large"}
+    def transform(_source_path, _dest_path, _opts, _source),
+      do: {:error, "the image is too large"}
   end
 
   # A transform that fails with an exception it returns, as image libraries do
@@ -34,7 +35,7 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(_source_path, _dest_path, _opts),
+    def transform(_source_path, _dest_path, _opts, _source),
       do: {:error, %RuntimeError{message: "the decoder gave up"}}
   end
 
@@ -47,7 +48,8 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(_source_path, _dest_path, _opts), do: {:error, String.duplicate("e", 2000)}
+    def transform(_source_path, _dest_path, _opts, _source),
+      do: {:error, String.duplicate("e", 2000)}
   end
 
   # Blob rows that no call that authorizes may write, the library's
@@ -77,7 +79,7 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(content_type), do: String.starts_with?(content_type, "text/")
 
     @impl true
-    def transform(source, dest, _opts) do
+    def transform(source, dest, _opts, _source) do
       File.write!(dest, String.upcase(File.read!(source)))
       {:ok, %{}}
     end
@@ -160,11 +162,10 @@ defmodule AshStorage.EnsureVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.EnsureVariantTest.HiddenTypeBlob
       attachment_resource AshStorage.EnsureVariantTest.HiddenTypeAttachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.EnsureVariantTest.TextVariant
+        variant :upper, AshStorage.EnsureVariantTest.TextVariant, generate: :on_demand
       end
     end
 
@@ -191,15 +192,14 @@ defmodule AshStorage.EnsureVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.EnsureVariantTest.Storage.Blob
       attachment_resource AshStorage.EnsureVariantTest.Storage.Attachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.Test.UppercaseVariant
-        variant :broken, AshStorage.Test.FailingVariant
-        variant :too_large, AshStorage.EnsureVariantTest.TextFailure
-        variant :undecodable, AshStorage.EnsureVariantTest.ExceptionFailure
-        variant :long_error, AshStorage.EnsureVariantTest.LongFailure
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
+        variant :broken, AshStorage.Test.FailingVariant, generate: :on_demand
+        variant :too_large, AshStorage.EnsureVariantTest.TextFailure, generate: :on_demand
+        variant :undecodable, AshStorage.EnsureVariantTest.ExceptionFailure, generate: :on_demand
+        variant :long_error, AshStorage.EnsureVariantTest.LongFailure, generate: :on_demand
       end
 
       has_one_attached :eager_doc do
@@ -211,8 +211,8 @@ defmodule AshStorage.EnsureVariantTest do
       end
 
       has_many_attached :docs do
-        variant :upper, AshStorage.Test.UppercaseVariant
-        variant :broken, AshStorage.Test.FailingVariant
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
+        variant :broken, AshStorage.Test.FailingVariant, generate: :on_demand
       end
     end
 
@@ -240,11 +240,10 @@ defmodule AshStorage.EnsureVariantTest do
       storage do
         service :test
         serve_through :app
-        blob_resource Module.concat(storage, Blob)
         attachment_resource Module.concat(storage, Attachment)
 
         has_one_attached :doc do
-          variant :upper, AshStorage.Test.UppercaseVariant
+          variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
         end
       end
 

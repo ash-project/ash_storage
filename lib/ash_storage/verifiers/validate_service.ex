@@ -6,10 +6,9 @@ defmodule AshStorage.Verifiers.ValidateService do
 
   def verify(dsl_state) do
     module = Spark.Dsl.Verifier.get_persisted(dsl_state, :module)
-    blob_resource = Spark.Dsl.Extension.get_opt(dsl_state, [:storage], :blob_resource)
+    blob_resource = AshStorage.Info.storage_blob_resource!(dsl_state)
 
-    if blob_resource && Code.ensure_loaded?(blob_resource) &&
-         Spark.Dsl.is?(blob_resource, Ash.Resource) do
+    if Code.ensure_loaded?(blob_resource) and Spark.Dsl.is?(blob_resource, Ash.Resource) do
       declared = AshStorage.Services.names(blob_resource)
 
       dsl_state

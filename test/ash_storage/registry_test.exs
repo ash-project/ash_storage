@@ -73,7 +73,7 @@ defmodule AshStorage.RegistryTest.Resources do
     end
   end
 
-  defmacro host(module, blob, attachment) do
+  defmacro host(module, attachment) do
     quote do
       defmodule unquote(module) do
         @moduledoc false
@@ -88,7 +88,6 @@ defmodule AshStorage.RegistryTest.Resources do
 
         storage do
           service(:test)
-          blob_resource(unquote(blob))
           attachment_resource(unquote(attachment))
           has_one_attached(:file)
         end
@@ -142,11 +141,7 @@ defmodule AshStorage.RegistryTest do
     host: AshStorage.RegistryTest.GuardHost
   )
 
-  Resources.host(
-    __MODULE__.GuardHost,
-    AshStorage.RegistryTest.GuardBlob,
-    AshStorage.RegistryTest.GuardAttachment
-  )
+  Resources.host(__MODULE__.GuardHost, AshStorage.RegistryTest.GuardAttachment)
 
   Resources.blob(__MODULE__.DiskBlob)
   Resources.blob(__MODULE__.CompiledBlob)
@@ -322,8 +317,8 @@ defmodule AshStorage.RegistryTest do
       assert Ash.read!(__MODULE__.GuardAttachment) == []
     end
 
-    # A host over another blob resource does not compile, so this target is
-    # put together by hand
+    # A host uses the blob resource its attachment resource names, so this
+    # target is put together by hand
     test "refuses an attachment resource that belongs to another blob resource" do
       record = Ash.create!(__MODULE__.GuardHost, %{})
       {:ok, target} = AshStorage.Pipeline.resolve(__MODULE__.GuardHost, :file)
@@ -337,8 +332,7 @@ defmodule AshStorage.RegistryTest do
       assert Exception.message(error) ==
                "#{inspect(__MODULE__.Attachment)} belongs to the blob resource " <>
                  "#{inspect(__MODULE__.Blob)}, but was used with the blob resource " <>
-                 "#{inspect(__MODULE__.GuardBlob)}. A host's `blob_resource` has to be the one " <>
-                 "its `attachment_resource` names."
+                 "#{inspect(__MODULE__.GuardBlob)}."
     end
   end
 end

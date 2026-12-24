@@ -38,8 +38,7 @@ defmodule AshStorage.ValidateMultitenancyTest do
   # Storage resources with each kind of multitenancy, ETS, for the hosts
   # compiled below: a blob resource of each kind, such as `PlainBlob`, and for
   # each blob resource an attachment resource of each kind that names it, such
-  # as `PlainBlob.ContextAttachment`, since a host's `blob_resource` has to be
-  # the one its `attachment_resource` names. The blob resources come first.
+  # as `PlainBlob.ContextAttachment`. The blob resources come first.
   @fixtures Enum.map(@tenancies, fn {name, tenancy} ->
               {"#{name}Blob", "AshStorage.BlobResource",
                "blob do\n end\n services do\n service :test, {AshStorage.Service.Test, []}\n end",
@@ -85,7 +84,6 @@ defmodule AshStorage.ValidateMultitenancyTest do
     output =
       module
       |> host("has_one_attached :cover",
-        blob: Module.concat(__MODULE__, blob),
         attachment: Module.concat([__MODULE__, blob, attachment]),
         body: """
         #{tenancy}

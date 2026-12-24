@@ -28,7 +28,6 @@ defmodule AshStorage.ServiceStateTest do
 
     storage do
       service(:stateful)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.ServiceStateTest.Storage.Attachment)
 
       has_one_attached :doc do

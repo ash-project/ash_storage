@@ -48,7 +48,6 @@ defmodule AshStorage.PolymorphicRecordTypeTest do
           |> String.to_existing_atom()
         )
 
-        blob_resource(AshStorage.PolymorphicRecordTypeTest.Storage.Blob)
         attachment_resource(AshStorage.PolymorphicRecordTypeTest.Storage.Attachment)
 
         has_one_attached :image do

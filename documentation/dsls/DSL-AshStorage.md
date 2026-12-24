@@ -25,7 +25,6 @@ per-environment configuration.
 
       storage do
         service :primary
-        blob_resource MyApp.Storage.Blob
         attachment_resource MyApp.Storage.Attachment
 
         has_one_attached :cover_image do
@@ -78,8 +77,7 @@ Configure file storage and attachments for this resource.
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`blob_resource`](#storage-blob_resource){: #storage-blob_resource .spark-required} | `module` |  | The blob resource module (must use `AshStorage.BlobResource` extension). |
-| [`attachment_resource`](#storage-attachment_resource){: #storage-attachment_resource .spark-required} | `module` |  | The attachment resource module (must use `AshStorage.AttachmentResource` extension). |
+| [`attachment_resource`](#storage-attachment_resource){: #storage-attachment_resource .spark-required} | `module` |  | The attachment resource module (must use `AshStorage.AttachmentResource` extension). The blob resource it names is the one this resource uses. |
 | [`service`](#storage-service){: #storage-service } | `atom` |  | The name of the storage service for the attachments of this resource, one the blob resource declares in its `services` section. An attachment's `service` overrides it. |
 | [`serve_through`](#storage-serve_through){: #storage-serve_through } | `:service \| :app` | `:service` | Where the URLs of the attachments of this resource point: `:service` (default), at the URL of the blob's service, or `:app`, at `AshStorage.Plug.Blobs` under the blob resource's `base_url`. With `:service`, a blob whose service makes no URLs gets the application's URL when the blob resource has a `base_url`. An attachment's `serve_through` overrides it. See the serving guide. |
 
@@ -197,12 +195,12 @@ variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban
 | Name | Type | Default | Docs |
 |------|------|---------|------|
 | [`name`](#storage-has_one_attached-variant-name){: #storage-has_one_attached-variant-name .spark-required} | `atom` |  | Unique name for this variant (e.g. `:thumbnail`, `:hero`). |
-| [`module`](#storage-has_one_attached-variant-module){: #storage-has_one_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/3` or `transform/4`. |
+| [`module`](#storage-has_one_attached-variant-module){: #storage-has_one_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/4`. |
 ### Options
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`generate`](#storage-has_one_attached-variant-generate){: #storage-has_one_attached-variant-generate } | `:on_demand \| :eager \| :oban` | `:on_demand` | When to generate this variant. `:on_demand` on the first request to its URL, which needs `serve_through :app`; `:eager` during attach; `:oban` in a background job. |
+| [`generate`](#storage-has_one_attached-variant-generate){: #storage-has_one_attached-variant-generate } | `:eager \| :oban \| :on_demand` | `:eager` | When to generate this variant. `:eager` during attach; `:oban` in a background job; `:on_demand` on the first request to its URL, which needs `serve_through :app`. |
 | [`version`](#storage-has_one_attached-variant-version){: #storage-has_one_attached-variant-version } | `integer \| String.t` |  | Part of the variant's digest, with its name and options. Change it to generate the variant again when the module changes what it makes from the same options. Absent by default. |
 
 
@@ -327,12 +325,12 @@ variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban
 | Name | Type | Default | Docs |
 |------|------|---------|------|
 | [`name`](#storage-has_many_attached-variant-name){: #storage-has_many_attached-variant-name .spark-required} | `atom` |  | Unique name for this variant (e.g. `:thumbnail`, `:hero`). |
-| [`module`](#storage-has_many_attached-variant-module){: #storage-has_many_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/3` or `transform/4`. |
+| [`module`](#storage-has_many_attached-variant-module){: #storage-has_many_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/4`. |
 ### Options
 
 | Name | Type | Default | Docs |
 |------|------|---------|------|
-| [`generate`](#storage-has_many_attached-variant-generate){: #storage-has_many_attached-variant-generate } | `:on_demand \| :eager \| :oban` | `:on_demand` | When to generate this variant. `:on_demand` on the first request to its URL, which needs `serve_through :app`; `:eager` during attach; `:oban` in a background job. |
+| [`generate`](#storage-has_many_attached-variant-generate){: #storage-has_many_attached-variant-generate } | `:eager \| :oban \| :on_demand` | `:eager` | When to generate this variant. `:eager` during attach; `:oban` in a background job; `:on_demand` on the first request to its URL, which needs `serve_through :app`. |
 | [`version`](#storage-has_many_attached-variant-version){: #storage-has_many_attached-variant-version } | `integer \| String.t` |  | Part of the variant's digest, with its name and options. Change it to generate the variant again when the module changes what it makes from the same options. Absent by default. |
 
 
