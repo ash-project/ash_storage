@@ -861,12 +861,15 @@ defmodule AshStorage.Service.DiskTest do
   end
 
   describe "file_path/2" do
-    test "returns the path of a regular file", %{ctx: ctx, root: root} do
+    test "returns the path and the stat of a regular file", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
       File.write!(Path.join(root, "a/test.txt"), "hello")
 
-      assert {:ok, path} = Disk.file_path("a/test.txt", ctx)
+      File.touch!(Path.join(root, "a/test.txt"), 1_700_000_000)
+
+      assert {:ok, path, stat} = Disk.file_path("a/test.txt", ctx)
       assert File.read!(path) == "hello"
+      assert %File.Stat{size: 5, mtime: 1_700_000_000} = stat
     end
 
     test "returns not_found for a missing file", %{ctx: ctx} do

@@ -193,14 +193,19 @@ defmodule AshStorage.Plug.ResponseMetadata do
   end
 
   # sobelow_skip ["XSS.ContentType"]
-  @spec put_file_headers(Plug.Conn.t(), String.t(), inline_types(), request_params()) ::
-          Plug.Conn.t()
-  def put_file_headers(conn, content_type, inline_types, request) do
+  @spec put_file_headers(
+          Plug.Conn.t(),
+          String.t(),
+          inline_types(),
+          request_params(),
+          String.t() | nil
+        ) :: Plug.Conn.t()
+  def put_file_headers(conn, content_type, inline_types, request, charset \\ "utf-8") do
     disposition = disposition(content_type, inline_types, request.disposition)
 
     conn
     |> put_nosniff()
-    |> Plug.Conn.put_resp_content_type(content_type)
+    |> Plug.Conn.put_resp_content_type(content_type, charset)
     |> Plug.Conn.put_resp_header(
       "content-disposition",
       content_disposition(disposition, request.filename)

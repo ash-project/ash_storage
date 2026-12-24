@@ -351,6 +351,18 @@ process dies before the variant is ready, as when the server stops it
 because the client left, the variant is given up, and the next request
 generates it at once.
 
+## Conditional and range requests on Disk
+
+`AshStorage.Plug.DiskServe` sends an `ETag`, made from the time the file was
+written and its size, and a `Last-Modified`. A browser or a CDN that kept the
+file asks again with them and gets `304` without the file. One range on a `GET`
+gets `206`, so that a video can be sought and a download resumed; the rules are
+those of `Plug.Blobs` above. The plug's moduledoc lists them.
+
+A file copied to another disk keeps its `ETag` only when the copy keeps the
+file's time, as `cp -p` and `rsync -t` do. Otherwise a cache fetches it once
+more.
+
 ## Keys from the request
 
 `Plug.DiskServe` takes the storage key from the request path and answers

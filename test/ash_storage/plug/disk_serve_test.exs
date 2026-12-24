@@ -275,6 +275,162 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
   end
 
+  describe "conditional and range requests" do
+    @secret "test-secret-32bytes!!!!!!!!!!!!!!"
+    # 2023-11-14 22:13:20 UTC
+    @written 1_700_000_000
+    @last_modified "Tue, 14 Nov 2023 22:13:20 GMT"
+    @body "0123456789"
+
+    setup do
+      path = Path.join(@root, "dated.txt")
+      File.write!(path, @body)
+      File.touch!(path, @written)
+      File.touch!(Path.join(@root, "hello.txt"), @written)
+      :ok
+    end
+
+    # The same request to an unsigned and to a signed mount
+    defp on_both_mounts(method \\ :get, key \\ "dated.txt", headers) do
+      for {path, opts} <- [
+            {"/" <> key, []},
+            {signed_path(key, @secret), [secret: @secret]}
+          ] do
+        conn = conn(method, path)
+
+        headers
+        |> Enum.reduce(conn, fn {name, value}, conn ->
+          %{conn | req_headers: [{name, value} | conn.req_headers]}
+        end)
+        |> DiskServe.call(DiskServe.init([root: @root] ++ opts))
+      end
+    end
+
+    defp etag, do: ~s("#{Integer.to_string(@written, 16) |> String.downcase()}-a")
+
+    test "a file has an ETag from its time and size, Last-Modified and Accept-Ranges" do
+      for method <- [:get, :head], conn <- on_both_mounts(method, []) do
+        assert conn.status == 200
+        assert header(conn, "etag") == etag()
+        assert header(conn, "last-modified") == @last_modified
+        assert header(conn, "accept-ranges") == "bytes"
+      end
+
+      [conn | _] = on_both_mounts(:get, "hello.txt", [])
+      refute header(conn, "etag") == etag()
+
+      File.touch!(Path.join(@root, "dated.txt"), @written + 1)
+      for conn <- on_both_mounts([]), do: refute(header(conn, "etag") == etag())
+    end
+
+    test "an If-None-Match that matches gets 304 without the file" do
+      for value <- [etag(), "W/" <> etag(), ~s("other", ) <> etag(), "*"],
+          method <- [:get, :head],
+          conn <- on_both_mounts(method, [{"if-none-match", value}]) do
+        assert {conn.status, conn.resp_body} == {304, ""}
+        assert header(conn, "etag") == etag()
+        assert header(conn, "last-modified") == @last_modified
+        assert header(conn, "x-content-type-options") == "nosniff"
+        assert conn.halted
+      end
+
+      for conn <- on_both_mounts([{"if-none-match", ~s("other")}]) do
+        assert {conn.status, conn.resp_body} == {200, @body}
+      end
+    end
+
+    test "an If-Modified-Since that is not before the file's time gets 304" do
+      for {since, status} <- [
+            {@last_modified, 304},
+            {"Wed, 15 Nov 2023 00:00:00 GMT", 304},
+            {"Tue, 14 Nov 2023 22:13:19 GMT", 200},
+            # an obsolete form, and none
+            {"Tuesday, 14-Nov-23 22:13:20 GMT", 200},
+            {"Tue, 31 Feb 2023 22:13:20 GMT", 200},
+            {"Tue, 14 Foo 2023 22:13:20 GMT", 200},
+            {"yesterday", 200}
+          ],
+          conn <- on_both_mounts([{"if-modified-since", since}]) do
+        assert conn.status == status, since
+      end
+    end
+
+    test "If-None-Match wins over If-Modified-Since, and both over Range" do
+      headers = [{"if-none-match", ~s("other")}, {"if-modified-since", @last_modified}]
+      for conn <- on_both_mounts(headers), do: assert(conn.status == 200)
+
+      headers = [{"if-none-match", etag()}, {"range", "bytes=0-1"}]
+      for conn <- on_both_mounts(headers), do: assert(conn.status == 304)
+    end
+
+    test "one range gets that part" do
+      for {range, first, last} <- [
+            {"bytes=2-5", 2, 5},
+            {"bytes=7-", 7, 9},
+            {"bytes=-3", 7, 9},
+            {"bytes=-99", 0, 9},
+            {"bytes=8-99", 8, 9}
+          ],
+          conn <- on_both_mounts([{"range", range}]) do
+        assert {conn.status, conn.resp_body} == {206, binary_slice(@body, first..last)}, range
+        assert header(conn, "content-range") == "bytes #{first}-#{last}/10"
+        assert header(conn, "etag") == etag()
+        assert header(conn, "content-type") =~ "text/plain"
+        assert header(conn, "content-disposition") == "attachment"
+      end
+    end
+
+    test "a range past the end gets 416, with the size" do
+      for conn <- on_both_mounts([{"range", "bytes=10-"}]) do
+        assert {conn.status, conn.resp_body} == {416, "Range Not Satisfiable"}
+        assert header(conn, "content-range") == "bytes */10"
+        assert header(conn, "x-content-type-options") == "nosniff"
+      end
+    end
+
+    test "several ranges, another form, a HEAD and an empty file get all of it" do
+      for range <- ["bytes=0-1,4-5", "lines=0-1", "bytes=5-2", "bytes=-"],
+          conn <- on_both_mounts([{"range", range}]) do
+        assert {conn.status, conn.resp_body} == {200, @body}, range
+        refute header(conn, "content-range")
+      end
+
+      for conn <- on_both_mounts(:head, [{"range", "bytes=0-1"}]), do: assert(conn.status == 200)
+
+      File.write!(Path.join(@root, "empty.txt"), "")
+
+      for conn <- on_both_mounts(:get, "empty.txt", [{"range", "bytes=0-1"}]) do
+        assert {conn.status, conn.resp_body} == {200, ""}
+      end
+    end
+
+    test "an If-Range that is the ETag gets the part, else the whole file" do
+      range = {"range", "bytes=2-5"}
+
+      for conn <- on_both_mounts([range, {"if-range", etag()}]), do: assert(conn.status == 206)
+
+      for value <- [~s("other"), "W/" <> etag(), @last_modified],
+          conn <- on_both_mounts([range, {"if-range", value}]) do
+        assert {conn.status, conn.resp_body} == {200, @body}
+      end
+    end
+
+    test "a signed mount answers no validator without a token" do
+      conn = %{conn(:get, "/dated.txt") | req_headers: [{"if-none-match", "*"}]}
+      conn = DiskServe.call(conn, DiskServe.init(root: @root, secret: @secret))
+      assert conn.status == 403
+      refute header(conn, "etag")
+    end
+
+    test "only a text has a charset" do
+      assert header(call("/dated.txt"), "content-type") == "text/plain; charset=utf-8"
+
+      for {name, type} <- [{"photo.png", "image/png"}, {"doc.pdf", "application/pdf"}] do
+        assert header(call("/#{@hex_key}?filename=" <> name), "content-type") == type
+      end
+    end
+  end
+
   describe "keys that could reach outside the root" do
     setup do
       # root/ is the mount; secret.txt sits next to it.

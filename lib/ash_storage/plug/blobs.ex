@@ -222,7 +222,7 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     alias AshStorage.BlobResource.Info, as: BlobInfo
     alias AshStorage.Pipeline.{BlobKey, Scope}
-    alias AshStorage.Plug.{ResponseMetadata, SignedRequest, StreamedBody}
+    alias AshStorage.Plug.{Conditional, ResponseMetadata, SignedRequest, StreamedBody}
 
     @options [:blob_resource, :inline, :max_lifetime_seconds, :redirect, :variant_wait_seconds]
 
@@ -493,7 +493,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       validators = &(&1 |> put_etag(etag) |> put_accept_ranges(ranges?))
 
       cond do
-        none_match?(conn, etag) ->
+        Conditional.not_modified?(conn, etag, nil) ->
           conn
           |> validators.()
           |> Plug.Conn.put_resp_header("cache-control", "private, no-cache")
@@ -504,7 +504,7 @@ if Code.ensure_loaded?(Plug.Conn) do
           redirect(conn, blob, service, claims, opts)
 
         true ->
-          case part(conn, blob.byte_size, etag, ranges?) do
+          case Conditional.part(conn, blob.byte_size, etag, ranges?) do
             :unsatisfiable ->
               conn
               |> validators.()
@@ -591,72 +591,6 @@ if Code.ensure_loaded?(Plug.Conn) do
       do: Plug.Conn.put_resp_header(conn, "accept-ranges", "bytes")
 
     defp put_accept_ranges(conn, false), do: conn
-
-    # `*`, or an entity tag that matches by the weak comparison
-    defp none_match?(conn, etag) do
-      case Plug.Conn.get_req_header(conn, "if-none-match") do
-        [] ->
-          false
-
-        values ->
-          tags = values |> Enum.flat_map(&String.split(&1, ",")) |> Enum.map(&String.trim/1)
-          "*" in tags or (etag != nil and Enum.any?(tags, &(weak(&1) == etag)))
-      end
-    end
-
-    defp weak("W/" <> tag), do: tag
-    defp weak(tag), do: tag
-
-    # What of the file the response is: all of it, one range, or a range that
-    # cannot be satisfied. Only a `GET` is given a range. Several ranges, a
-    # range of another unit or of another form, a stale `If-Range`, a service
-    # without `:range` and an empty file get all of it.
-    defp part(conn, size, etag, ranges?) do
-      with true <- conn.method == "GET" and ranges? and size > 0,
-           [value] <- Plug.Conn.get_req_header(conn, "range"),
-           true <- if_range?(conn, etag),
-           [unit, spec] <- String.split(value, "=", parts: 2),
-           "bytes" <- unit |> String.trim() |> String.downcase() do
-        range(String.trim(spec), size)
-      else
-        _ -> :whole
-      end
-    end
-
-    # A date never matches: the plug sends no `Last-Modified`
-    defp if_range?(conn, etag) do
-      case Plug.Conn.get_req_header(conn, "if-range") do
-        [] -> true
-        [value] -> etag != nil and String.trim(value) == etag
-        _ -> false
-      end
-    end
-
-    defp range(spec, size) do
-      case Regex.run(~r/\A(\d*)-(\d*)\z/, spec) do
-        [_, "", ""] ->
-          :whole
-
-        [_, "", suffix] ->
-          case String.to_integer(suffix) do
-            length when length > 0 -> {:range, max(size - length, 0), size - 1}
-            _ -> :unsatisfiable
-          end
-
-        [_, first, last] ->
-          first = String.to_integer(first)
-          last = if last == "", do: nil, else: String.to_integer(last)
-
-          cond do
-            last != nil and last < first -> :whole
-            first >= size -> :unsatisfiable
-            true -> {:range, first, min(last || size - 1, size - 1)}
-          end
-
-        nil ->
-          :whole
-      end
-    end
 
     # sobelow_skip ["XSS.ContentType"]
     defp put_headers(conn, blob, claims, part, opts) do

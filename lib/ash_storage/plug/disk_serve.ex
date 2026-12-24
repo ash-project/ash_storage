@@ -51,10 +51,29 @@ if Code.ensure_loaded?(Plug.Conn) do
     mount has made the request a `GET`. That is not so for
     `AshStorage.Plug.Blobs`, which goes in front of `Plug.Head`.
 
+    A type that starts with `text/` is sent with `charset=utf-8`, any other
+    without a charset.
+
     On a signed mount the token decides: it may force a download and set the
     download name, and the `disposition` and `filename` query parameters are
     ignored. On an unsigned mount `?disposition=attachment` forces a download and
     `?filename=` sets the download name. Neither can make a file render inline.
+
+    ## Conditional and range requests
+
+    A file is sent with an `ETag`, made from the time it was written and its
+    size, and a `Last-Modified`. An `If-None-Match` that matches the `ETag`, or
+    is `*`, gets `304`, and so does, in a request without one, an
+    `If-Modified-Since` that is not before the file's time. One range on a
+    `GET`, `bytes=first-last`, `bytes=first-` or `bytes=-length`, gets `206`
+    with `Content-Range`, and one that starts past the end gets `416` with
+    `Content-Range: bytes */<size>`. Several ranges, a range of another form,
+    and any range of an empty file get the whole file with `200`. An `If-Range`
+    is compared with the `ETag`: when it does not match, or is a date, the
+    whole file is sent. `If-Match` and `If-Unmodified-Since` are not weighed.
+
+    On a signed mount the token is checked first: a request without a valid one
+    gets `403`, whatever it has cached.
 
     ## Keys
 
@@ -85,6 +104,7 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     @behaviour Plug
 
+    alias AshStorage.Plug.Conditional
     alias AshStorage.Plug.ResponseMetadata
     alias AshStorage.Plug.SignedRequest
     alias AshStorage.Service.Context
@@ -146,13 +166,12 @@ if Code.ensure_loaded?(Plug.Conn) do
         else: ResponseMetadata.method_not_allowed(conn)
     end
 
-    # sobelow_skip ["Traversal.SendFile"]
     defp serve(conn, opts) do
       key = Enum.join(conn.path_info, "/")
 
       with :ok <- AshStorage.Key.validate_lookup(key),
            {:ok, access} <- signed_request(conn, key, opts),
-           {:ok, path} <- Disk.file_path(key, Context.new(root: opts.root)) do
+           {:ok, path, stat} <- Disk.file_path(key, Context.new(root: opts.root)) do
         request = ResponseMetadata.request_params(conn, access)
 
         content_type =
@@ -163,10 +182,16 @@ if Code.ensure_loaded?(Plug.Conn) do
             fallback: opts.content_type_fallback
           ])
 
-        conn
-        |> ResponseMetadata.put_file_headers(content_type, opts.inline, request)
-        |> Plug.Conn.send_file(200, path)
-        |> Plug.Conn.halt()
+        headers =
+          &ResponseMetadata.put_file_headers(
+            &1,
+            content_type,
+            opts.inline,
+            request,
+            charset(content_type)
+          )
+
+        respond(conn, path, stat, headers)
       else
         {:error, :forbidden} ->
           conn |> Plug.Conn.send_resp(403, "Forbidden") |> Plug.Conn.halt()
@@ -176,6 +201,53 @@ if Code.ensure_loaded?(Plug.Conn) do
         {:error, _reason} ->
           conn |> Plug.Conn.send_resp(404, "Not Found") |> Plug.Conn.halt()
       end
+    end
+
+    # The plug cannot know the charset of a text; `utf-8` is what it says of
+    # one, and nothing of any other type
+    defp charset("text/" <> _), do: "utf-8"
+    defp charset(_content_type), do: nil
+
+    # A file is written beside its key and renamed into place, never changed
+    # in place, so its time and its size name its bytes. The time counts
+    # seconds: only a file replaced within one by another of the same size
+    # would share the tag, and no key is given to a second file.
+    defp respond(conn, path, %File.Stat{size: size, mtime: mtime}, headers) do
+      etag = ~s("#{hex(mtime)}-#{hex(size)}")
+
+      conn =
+        conn
+        |> Plug.Conn.put_resp_header("etag", etag)
+        |> Plug.Conn.put_resp_header("last-modified", Conditional.date(mtime))
+        |> Plug.Conn.put_resp_header("accept-ranges", "bytes")
+
+      if Conditional.not_modified?(conn, etag, mtime) do
+        conn |> Plug.Conn.send_resp(304, "") |> Plug.Conn.halt()
+      else
+        send_part(conn, path, size, Conditional.part(conn, size, etag, true), headers)
+      end
+    end
+
+    defp hex(integer), do: integer |> Integer.to_string(16) |> String.downcase()
+
+    # sobelow_skip ["Traversal.SendFile"]
+    defp send_part(conn, path, _size, :whole, headers),
+      do: conn |> headers.() |> Plug.Conn.send_file(200, path) |> Plug.Conn.halt()
+
+    # sobelow_skip ["Traversal.SendFile"]
+    defp send_part(conn, path, size, {:range, first, last}, headers) do
+      conn
+      |> headers.()
+      |> Plug.Conn.put_resp_header("content-range", "bytes #{first}-#{last}/#{size}")
+      |> Plug.Conn.send_file(206, path, first, last - first + 1)
+      |> Plug.Conn.halt()
+    end
+
+    defp send_part(conn, _path, size, :unsatisfiable, _headers) do
+      conn
+      |> Plug.Conn.put_resp_header("content-range", "bytes */#{size}")
+      |> Plug.Conn.send_resp(416, "Range Not Satisfiable")
+      |> Plug.Conn.halt()
     end
 
     defp signed_request(conn, key, opts) do
