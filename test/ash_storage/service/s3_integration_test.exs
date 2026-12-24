@@ -594,6 +594,40 @@ defmodule AshStorage.Service.S3IntegrationTest do
       assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
     end
 
+    test "stores the service's :cache_control, as upload/3 does, and S3 sends it" do
+      value = "public, max-age=31536000, immutable"
+
+      uploaded = unique_key()
+      assert {:ok, %{}} = S3.upload(uploaded, source("hello"), ctx(cache_control: value))
+
+      {put_key, put_target} = target(cache_control: value)
+      assert put(put_target, "hello") in 200..299
+
+      {post_key, post_target} = target(cache_control: value, direct_upload_method: :post)
+      assert post(post_target, "hello") in 200..299
+
+      for key <- [uploaded, put_key, post_key] do
+        assert {:ok, %{status: 200, headers: headers, body: "hello"}} =
+                 fetch(url!(S3, key, ctx(presigned: true)))
+
+        assert {"cache-control", value} in headers
+      end
+    end
+
+    test "refuses another Cache-Control than the service's, or none, and stores nothing" do
+      value = "public, max-age=60"
+
+      for other <- ["no-store", nil] do
+        {key, target} = target(cache_control: value)
+        assert put(target, "hello", %{"cache-control" => other}) == 403
+        assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
+
+        {key, target} = target(cache_control: value, direct_upload_method: :post)
+        assert post(target, "hello", %{"Cache-Control" => other}) in 400..403
+        assert {:error, %AshStorage.Error.NotFound{}} = S3.head(key, ctx())
+      end
+    end
+
     test "by POST refuses a form after it expires" do
       {key, target} = target([direct_upload_method: :post], expires_in: 1)
       Process.sleep(2_100)
