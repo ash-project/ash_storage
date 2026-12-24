@@ -2,6 +2,7 @@ defmodule AshStorage.Service.S3Test do
   # Mutates application config and the environment; keep it out of the async pool.
   use ExUnit.Case, async: false
 
+  import AshStorage.Test.CompileError, only: [compile_services: 2, validate_services: 2]
   import AshStorage.Test.Helpers, only: [source: 1, read: 3]
 
   alias AshStorage.Operations
@@ -669,6 +670,65 @@ defmodule AshStorage.Service.S3Test do
       refute inspect(error) =~ "secret detail"
       refute inspect(error) =~ "test-secret"
       refute Exception.message(error) =~ "secret"
+    end
+  end
+
+  describe "options that are refused" do
+    for {option, value, message} <- [
+          {:decode_body, true,
+           ":m is defined with `:decode_body`, which AshStorage.Service.S3 no longer reads"},
+          {:content_type, "text/plain",
+           ":m is defined with `:content_type`, which AshStorage.Service.S3 no longer reads"},
+          {:max_size, 10,
+           ":m is defined with `:max_size`, which AshStorage.Service.S3 no longer reads"},
+          {:read_pool_size, 0,
+           ":m is defined with `:read_pool_size` that is not a positive integer"},
+          {:read_pool_timeout, "5",
+           ":m is defined with `:read_pool_timeout` that is not a positive integer"}
+        ] do
+      test "`#{inspect(option)}` #{inspect(value)}, in the services section" do
+        module = Module.concat(__MODULE__, "Section#{unquote(Macro.camelize("#{option}"))}")
+        opts = [{unquote(option), unquote(value)}, bucket: "b"]
+
+        {message, output} =
+          compile_services(module, "service :m, {AshStorage.Service.S3, #{inspect(opts)}}")
+
+        assert message =~ unquote(message)
+        assert output =~ unquote(message)
+      end
+    end
+
+    for option <- [:read_pool_size, :read_pool_timeout] do
+      test "`#{inspect(option)}` that is not a positive integer, by validate!/1" do
+        module = Module.concat(__MODULE__, "Boot#{unquote(Macro.camelize("#{option}"))}")
+        compile_services(module, "service :configured")
+        validate = &validate_services(module, configured: {S3, [{unquote(option), &1}]})
+
+        message = validate.("pool-option-value")
+
+        assert message =~
+                 ":configured is defined with `#{inspect(unquote(option))}` that is not a " <>
+                   "positive integer"
+
+        refute message =~ "pool-option-value"
+        assert validate.(3) == :ok
+      end
+    end
+
+    for {option, value} <- [
+          decode_body: false,
+          content_type: "text/plain",
+          max_size: 10
+        ] do
+      test "`#{inspect(option)}`, which the service no longer reads, by validate!/1" do
+        module = Module.concat(__MODULE__, "Boot#{unquote(Macro.camelize("#{option}"))}")
+        compile_services(module, "service :configured")
+        opts = [{:bucket, "b"}, {unquote(option), unquote(value)}]
+
+        assert validate_services(module, configured: {S3, opts}) =~
+                 ":configured is defined with `#{inspect(unquote(option))}`, " <>
+                   "which AshStorage.Service.S3 no longer reads"
+      end
     end
   end
 end

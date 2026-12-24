@@ -355,21 +355,26 @@ defmodule AshStorage.Services do
   - `:tenant_opts` that is not a named capture of arity 1 or `{module,
     function, extra_args}`, whose function is not exported, or on a blob
     resource without multitenancy;
-  - an `AshStorage.Service.Mirror` whose children are not declared, name
-    the Mirror itself, are Mirrors, or are named twice;
-  - `:mirrors` or `:services` on a service that is not a Mirror, which
-    would ignore them;
-  - `:read_pool_size` or `:read_pool_timeout` of an `AshStorage.Service.S3`
-    or an `AshStorage.Service.AzureBlob` that is not a positive integer.
+  - `:mirrors` or `:services` on a service that is not an
+    `AshStorage.Service.Mirror`, which would ignore them;
+  - what a service's `c:AshStorage.Service.validate_options/2` reports, or
+    that it raised or returned something it may not. An
+    `AshStorage.Service.Mirror` reports children that are not declared, are
+    the Mirror itself or other Mirrors, or are named twice;
+    `AshStorage.Service.S3` and `AshStorage.Service.AzureBlob` a
+    `:read_pool_size` or `:read_pool_timeout` that is not a positive
+    integer, and options they no longer read.
 
   The message names the blob resources, the services and the modules, and
-  holds no option value. It returns `:ok` when there is no problem. It calls
-  no service and no `:tenant_opts` function, and opens no connection.
+  holds no option value, beyond what a service puts in its messages. It
+  returns `:ok` when there is no problem. It calls no other callback than
+  `capabilities/1` and `validate_options/2`, and no `:tenant_opts`
+  function, and opens no connection.
 
-  It knows the names a Mirror calls, and no others: a service that wraps
-  another one by a name of its options passes when that name is not
-  declared, or leads back to the wrapper. Such a service fails at its
-  first use instead, with the error of `child/2`.
+  A service that wraps another one by a name of its options passes when
+  that name is not declared, or leads back to the wrapper, unless its
+  `validate_options/2` checks the name. Such a service fails at its first
+  use instead, with the error of `child/2`.
   """
   @spec validate!(Ash.Resource.t() | [Ash.Resource.t()]) :: :ok
   def validate!(blob_resources) do
@@ -404,36 +409,24 @@ defmodule AshStorage.Services do
         end
       end)
 
+    well_formed = Map.new(effective, fn {name, value} -> {name, well_formed(value)} end)
+
     definitions =
       Enum.flat_map(declared, fn service ->
         case Map.fetch!(effective, service.name) do
           nil -> [not_defined(blob_resource, service.name)]
-          definition -> definition_problems(blob_resource, service.name, definition)
+          definition -> definition_problems(blob_resource, service.name, definition, well_formed)
         end
       end)
 
-    mirrors =
-      Enum.flat_map(declared, fn service ->
-        case Map.fetch!(effective, service.name) do
-          {AshStorage.Service.Mirror, opts} when is_list(opts) ->
-            module_of = fn child ->
-              case Map.get(effective, child) do
-                {module, _opts} -> module
-                _ -> nil
-              end
-            end
-
-            service.name
-            |> AshStorage.Service.Mirror.problems(opts, Map.keys(effective), module_of)
-            |> Enum.map(&"#{inspect(blob_resource)}: #{&1}")
-
-          _ ->
-            []
-        end
-      end)
-
-    config_problems ++ undeclared ++ definitions ++ mirrors
+    config_problems ++ undeclared ++ definitions
   end
+
+  # A definition a service can be given, or `nil`
+  defp well_formed({module, opts} = definition) when is_atom(module) and is_list(opts),
+    do: if(Keyword.keyword?(opts), do: definition)
+
+  defp well_formed(_definition), do: nil
 
   defp not_defined(blob_resource, name) do
     where =
@@ -445,7 +438,7 @@ defmodule AshStorage.Services do
     "#{inspect(blob_resource)}: #{inspect(name)} is declared without a definition, " <> where
   end
 
-  defp definition_problems(blob_resource, name, {module, opts})
+  defp definition_problems(blob_resource, name, {module, opts}, definitions)
        when is_atom(module) and is_list(opts) do
     cond do
       not Keyword.keyword?(opts) ->
@@ -464,8 +457,7 @@ defmodule AshStorage.Services do
 
         stray =
           AshStorage.Service.Mirror.stray_option_problems(name, module, opts) ++
-            removed_option_problems(name, module, opts) ++
-            read_pool_problems(name, module, opts)
+            option_problems(blob_resource, name, {module, opts}, definitions)
 
         stray = Enum.map(stray, &"#{inspect(blob_resource)}: #{&1}")
 
@@ -473,52 +465,64 @@ defmodule AshStorage.Services do
     end
   end
 
-  defp definition_problems(blob_resource, name, _definition) do
+  defp definition_problems(blob_resource, name, _definition, _definitions) do
     ["#{inspect(blob_resource)}: #{inspect(name)} is not defined as a `{module, options}` tuple"]
   end
 
-  # The options a bundled service no longer reads, and why
-  @removed_options %{
-    AshStorage.Service.S3 => [
-      decode_body: "a read always gets the stored bytes",
-      content_type: "a direct upload's target is signed for the content type the upload declares",
-      max_size:
-        "a direct upload's target is signed for the size the upload declares, " <>
-          "which the attachment's `max_size` limits"
-    ],
-    AshStorage.Service.AzureBlob => [
-      decode_body: "a read always gets the stored bytes",
-      direct_upload_expires_in:
-        "a direct upload's target lives as long as `:upload_expires_in` of " <>
-          "`AshStorage.Operations.prepare_direct_upload/3` says, 900 seconds by default"
-    ]
-  }
-
   @doc false
-  # An option a bundled service no longer reads, which would be ignored
-  @spec removed_option_problems(atom(), module(), keyword()) :: [String.t()]
-  def removed_option_problems(name, module, opts) do
-    for {option, reason} <- Map.get(@removed_options, module, []),
-        Keyword.has_key?(opts, option) do
-      "#{inspect(name)} is defined with `#{inspect(option)}`, which #{inspect(module)} " <>
-        "no longer reads: #{reason}. Remove the option."
+  # What the service's `validate_options/2` says is wrong with its options,
+  # after the service's name; nothing for a service without the callback, or
+  # whose module cannot be loaded. What it does wrong is reported without
+  # the value or the message, which can show an option.
+  @spec option_problems(Ash.Resource.t(), name(), definition(), %{name() => definition() | nil}) ::
+          [String.t()]
+  def option_problems(blob_resource, name, {module, opts}, definitions) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :validate_options, 2) do
+      ctx = boot_context(blob_resource, name, opts)
+
+      case validate_options(module, ctx, definitions) do
+        {:ok, messages} -> Enum.map(messages, &"#{label(module, name)} #{&1}")
+        {:failed, how} -> ["#{inspect(name)} names #{inspect(module)}, whose #{how}"]
+      end
+    else
+      []
     end
   end
 
-  # The bundled services that read on a pool of `:read_pool_size`
-  @read_pool_services [AshStorage.Service.S3, AshStorage.Service.AzureBlob]
+  defp label(AshStorage.Service.Mirror, name), do: "the Mirror #{inspect(name)}"
+  defp label(_module, name), do: inspect(name)
 
-  @doc false
-  # A read pool option of a bundled service that is not a positive integer.
-  # A value from `:tenant_opts` is checked at the read.
-  @spec read_pool_problems(atom(), module(), keyword()) :: [String.t()]
-  def read_pool_problems(name, module, opts) do
-    for option <- [:read_pool_size, :read_pool_timeout],
-        module in @read_pool_services,
-        {:ok, value} <- [Keyword.fetch(opts, option)],
-        not (is_integer(value) and value > 0) do
-      "#{inspect(name)} is defined with `#{inspect(option)}` that is not a positive integer"
+  defp validate_options(module, ctx, definitions) do
+    case module.validate_options(ctx, definitions) do
+      :ok ->
+        {:ok, []}
+
+      {:error, message} when is_binary(message) ->
+        {:ok, [message]}
+
+      {:error, [_ | _] = messages} ->
+        if Enum.all?(messages, &is_binary/1), do: {:ok, messages}, else: unexpected_result()
+
+      _ ->
+        unexpected_result()
     end
+  rescue
+    exception -> {:failed, "validate_options/2 raised #{inspect(exception.__struct__)}"}
+  catch
+    :exit, _reason -> {:failed, "validate_options/2 exited"}
+    :throw, _value -> {:failed, "validate_options/2 threw a value"}
+  end
+
+  defp unexpected_result do
+    {:failed,
+     "validate_options/2 returned neither :ok nor {:error, message} with a string " <>
+       "or a list of strings"}
+  end
+
+  # The context a service is asked about its options with: no blob, actor or
+  # tenant
+  defp boot_context(blob_resource, name, opts) do
+    Context.new(Keyword.delete(opts, :tenant_opts), service: name, blob_resource: blob_resource)
   end
 
   # What is wrong with a service module: no `capabilities/1` or `head/2`, a
@@ -541,13 +545,7 @@ defmodule AshStorage.Services do
   end
 
   defp capability_problems(blob_resource, name, module, opts, where) do
-    ctx =
-      Context.new(Keyword.delete(opts, :tenant_opts),
-        service: name,
-        blob_resource: blob_resource
-      )
-
-    case module.capabilities(ctx) do
+    case module.capabilities(boot_context(blob_resource, name, opts)) do
       granted when is_list(granted) -> grant_problems(where, module, granted)
       other -> ["#{where}, whose capabilities/1 returned #{inspect(other)}, not a list"]
     end

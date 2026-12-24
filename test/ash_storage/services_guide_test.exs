@@ -171,6 +171,20 @@ defmodule AshStorage.ServicesGuideTest do
              EncryptedService.stream("a.txt", %{ctx | state: nil}, [])
   end
 
+  test "the wrapping service refuses an inner name that is not declared, or its name" do
+    for inner <- [:nope, :encrypted, nil] do
+      Application.put_env(:my_app, EncryptedBlob,
+        services: [encrypted: {EncryptedService, inner: inner, key_id: "2026-12"}]
+      )
+
+      error = assert_raise ArgumentError, fn -> AshStorage.Services.validate!(EncryptedBlob) end
+
+      assert error.message =~
+               "#{inspect(EncryptedBlob)}: :encrypted needs `:inner` with the name of " <>
+                 "another service the blob resource declares"
+    end
+  end
+
   @tag :tmp_dir
   test "the wrapping service's state is rewritten with another key", %{tmp_dir: root} do
     Application.put_env(:my_app, EncryptedBlob, services: [files: {FolderService, root: root}])

@@ -45,6 +45,40 @@ defmodule AshStorage.Test.CompileError do
   end
 
   @doc """
+  Compiles `module`, a blob resource with `otp_app: :ash_storage` and the
+  entries `services` in its `services` section. Returns the message of the
+  section's verifier, `nil` when it finds nothing, and what the compile
+  printed.
+  """
+  def compile_services(module, services) do
+    output =
+      module
+      |> resource([AshStorage.BlobResource], "services do\n #{services}\n end",
+        use: "otp_app: :ash_storage,"
+      )
+      |> compile()
+
+    case AshStorage.BlobResource.Verifiers.ValidateServices.verify(module.spark_dsl_config()) do
+      :ok -> {nil, output}
+      {:error, %Spark.Error.DslError{path: [:services], message: message}} -> {message, output}
+    end
+  end
+
+  @doc """
+  What `AshStorage.Services.validate!/1` does for `module`, a blob resource
+  of `compile_services/2`, with `definitions` in its configuration: `:ok`,
+  or the message it raises.
+  """
+  def validate_services(module, definitions) do
+    Application.put_env(:ash_storage, module, services: definitions)
+    AshStorage.Services.validate!(module)
+  rescue
+    error in ArgumentError -> error.message
+  after
+    Application.delete_env(:ash_storage, module)
+  end
+
+  @doc """
   The source of `module`, a host whose `storage` section holds `entries`.
 
   Options:

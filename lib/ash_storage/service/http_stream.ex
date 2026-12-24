@@ -87,6 +87,19 @@ if Code.ensure_loaded?(Req) do
       end
     end
 
+    @doc """
+    What a service's `validate_options/2` says of the read pool options that
+    are not positive integers. A value from `:tenant_opts` is checked at the
+    read.
+    """
+    @spec read_pool_problems(keyword()) :: [String.t()]
+    def read_pool_problems(service_opts) do
+      for option <- [:read_pool_size, :read_pool_timeout],
+          {:ok, value} <- [Keyword.fetch(service_opts, option)],
+          not positive_integer?(value),
+          do: "is defined with `#{inspect(option)}` that is not a positive integer"
+    end
+
     defp positive_integer?(value), do: is_integer(value) and value > 0
 
     @doc """
