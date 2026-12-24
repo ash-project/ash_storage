@@ -17,7 +17,9 @@ defmodule AshStorage.Key do
   - is relative: it does not start or end with `/`;
   - has no empty segment (`a//b`), no `.` segment and no `..` segment.
 
-  A key is never rewritten: one that breaks a rule is rejected.
+  A key is never rewritten: one that breaks a rule is rejected. The library adds one thing to a
+  key it chooses or an attachment's `path` returns: an extension for the file's content type,
+  as `extension/1` gives it, when the key has none.
 
   A key also names one file per service: one that another blob already uses
   is refused with the reason `:taken`, which `validate/1` does not check. See
@@ -68,6 +70,62 @@ defmodule AshStorage.Key do
   """
   @spec validate(term()) :: :ok | {:error, error()}
   def validate(key), do: result(check(key), key)
+
+  @generic_types ["application/octet-stream", "binary/octet-stream"]
+
+  @doc """
+  The extension, with its dot, that a key for a file of `content_type` ends
+  in, or `""` when there is none.
+
+  It is the first extension registered for the type with the `MIME` library,
+  of those that `MIME` reads back as the same type, so that a file served by
+  its key is sent with the type it was stored with. Parameters and case are
+  ignored. There is none for `nil`, for `application/octet-stream` and
+  `binary/octet-stream`, and for a type `MIME` does not know. Types an
+  application adds with `config :mime, :types` count.
+
+      iex> AshStorage.Key.extension("image/jpeg")
+      ".jpg"
+
+      iex> AshStorage.Key.extension("Text/Plain; charset=utf-8")
+      ".txt"
+
+      iex> AshStorage.Key.extension("application/octet-stream")
+      ""
+
+      iex> AshStorage.Key.extension(nil)
+      ""
+  """
+  @spec extension(String.t() | nil) :: String.t()
+  def extension(nil), do: ""
+
+  def extension(content_type) when is_binary(content_type) do
+    type =
+      content_type |> String.split(";", parts: 2) |> hd() |> String.trim() |> String.downcase()
+
+    with false <- type in @generic_types,
+         extension when is_binary(extension) <-
+           type |> MIME.extensions() |> Enum.find(&reads_back?(&1, type)) do
+      "." <> extension
+    else
+      _ -> ""
+    end
+  end
+
+  # The type a path ending in the extension has, which is how a key is read;
+  # an extension an application registered may not fit into a key
+  defp reads_back?(extension, type) do
+    path = "key." <> extension
+    MIME.from_path(path) == type and check(path) == :ok
+  end
+
+  @doc false
+  # `key` ending in the extension for `content_type`, unless its last
+  # segment has an extension already
+  @spec put_extension(String.t(), String.t() | nil) :: String.t()
+  def put_extension(key, content_type) do
+    if Path.extname(key) == "", do: key <> extension(content_type), else: key
+  end
 
   # The check the serving plugs apply to a key taken from a request. It only
   # refuses what could reach outside the store: an empty key, an ASCII control

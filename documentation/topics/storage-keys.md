@@ -8,10 +8,30 @@ read, URL and delete uses the stored key.
 
 ## How a key is chosen
 
-- By default the key is `AshStorage.generate_key/0`, a random 56-character hex string.
-- When the action has a tenant, the key is `<tenant>/<generated key>`. See [Tenant prefixes](#tenant-prefixes).
-- When the attachment has a `path` function, the key is what that function returns, and the tenant is not added.
+- By default the key is `AshStorage.generate_key/0`, a random 56-character hex string, and the extension of the file's type, such as `.jpg`. See [Extensions](#extensions).
+- When the action has a tenant, the key is `<tenant>/<generated key>`, with the extension. See [Tenant prefixes](#tenant-prefixes).
+- When the attachment has a `path` function, the key is what that function returns, with the extension if it has none, and the tenant is not added.
 - A variant is stored next to its source: its key is the source's key with the last segment replaced by a new generated key.
+
+## Extensions
+
+A new key ends in the extension of the file's content type, so that a
+server that knows only the key, such as a web server, a CDN or an unsigned
+`AshStorage.Plug.DiskServe` mount, can tell the type. The extension comes
+from the content type, not from the filename:
+
+| Content type | Key |
+|---|---|
+| `image/jpeg` | `3f9a….jpg` |
+| `text/plain; charset=utf-8` | `3f9a….txt` |
+| `application/octet-stream`, none, or a type the `MIME` library does not know | `3f9a…` |
+
+`AshStorage.Key.extension/1` returns the extension for a type. For a type of
+your application, register the extension with
+`config :mime, :types, %{"application/x-my-type" => ["mine"]}`; see the `MIME`
+documentation.
+
+Files stored before keys had extensions keep their keys.
 
 ## The rules
 
@@ -30,7 +50,8 @@ These characters need no encoding in a URL, a file name or an object name, so a
 key means the same to every service and plug. Everything else is rejected:
 spaces, `~`, `%`, `?`, `#`, `:`, `@`, `+`, backslashes, control characters and
 every non-ASCII character. A key that breaks a rule is rejected. It is never
-rewritten into a valid one.
+rewritten into a valid one. The extension that is added to a key counts towards
+its length.
 
 A rejected key fails the operation with `AshStorage.Error.Invalid`, whose
 `:reason` says why and whose `:key` is the key, for example
@@ -62,7 +83,10 @@ end
 ```
 
 The function receives the service context (with `ctx.actor`, `ctx.tenant` and
-`ctx.resource`) and the changeset of the action, and returns the key.
+`ctx.resource`) and the changeset of the action, and returns the key. When the
+last segment of that key has no extension, the one of the file's content type is
+added: the key above becomes `avatars/3f9a….jpg` for a JPEG. A key that ends in an
+extension is left as it is.
 
 - **Make it unique.** A key names one file on a service. A key another blob
   of the tenant already uses is refused with
