@@ -636,6 +636,19 @@ defmodule AshStorage.Service.DiskTest do
                "http://localhost:4000/storage/abc123?filename=photo.svg"
     end
 
+    test "adds no filename to a key with a known extension", %{root: root} do
+      ctx = Context.new(root: root, base_url: "/storage", filename: "configured.png")
+
+      for key <- ["covers/3f9a.jpg", "3f9a.JPG", "3f9a.webp"] do
+        assert url!(Disk, key, ctx, filename: "photo.png") == "/storage/" <> key
+      end
+
+      for key <- ["v1.jpg/3f9a", "3f9a.v2", "3f9a.bin"] do
+        assert url!(Disk, key, ctx, filename: "photo.png") ==
+                 "/storage/" <> key <> "?filename=photo.png"
+      end
+    end
+
     test "encodes the filename so that it round-trips", %{ctx: ctx} do
       filename = "icons/my arrow&more.svg"
       url = url!(Disk, "abc123", ctx, filename: filename)

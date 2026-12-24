@@ -113,6 +113,12 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert header(conn, "content-disposition") == ~s(attachment; filename="image.svg")
     end
 
+    test "takes the content type from the key before ?filename=, which names the download" do
+      conn = call("/hello.txt?filename=page.html", inline: ["text/html"])
+      assert header(conn, "content-type") =~ "text/plain"
+      assert header(conn, "content-disposition") == ~s(attachment; filename="page.html")
+    end
+
     test "a URL of the old /<key>/<filename> shape is a 404" do
       conn = call("/#{@hex_key}/image.svg")
       assert conn.status == 404
@@ -227,8 +233,11 @@ defmodule AshStorage.Plug.DiskServeTest do
       assert header(conn, "content-disposition") == ~s(attachment; filename="photo.png")
     end
 
-    test "a filename without a known extension falls back to the key" do
-      assert header(call("/hello.txt?filename=noext"), "content-type") =~ "text/plain"
+    test "on a signed mount the token's filename comes before the key" do
+      signed = &signed_path("hello.txt", @secret, filename: &1)
+
+      assert header(call(signed.("page.html"), secret: @secret), "content-type") =~ "text/html"
+      assert header(call(signed.("noext"), secret: @secret), "content-type") =~ "text/plain"
     end
 
     test "uses :content_type_fallback when the path gives no type" do

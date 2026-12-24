@@ -189,31 +189,73 @@ defmodule AshStorage.UrlTest do
       {post, variants}
     end
 
-    test "a Disk attachment URL carries the blob's filename", %{tmp_dir: tmp_dir} do
+    test "a Disk attachment URL is the key, which ends in the type's extension", %{
+      tmp_dir: tmp_dir
+    } do
       use_service({AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"})
 
       {post, blob, _variant} = variant_post_with_document!()
 
-      assert post.document.url == "/files/#{blob.key}?filename=notes.txt"
+      assert post.document.url == "/files/#{blob.key}"
+      assert Path.extname(blob.key) == ".txt"
     end
 
-    test "a Disk variant URL carries the variant blob's filename", %{tmp_dir: tmp_dir} do
+    test "a Disk URL carries the filename of a blob whose key has no extension", %{
+      tmp_dir: tmp_dir
+    } do
+      use_service({AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"})
+
+      {post, blob, _variant} = variant_post_with_document!()
+      Ash.Seed.update!(blob, %{key: "stored-before"})
+
+      assert Ash.load!(post, document: :url).document.url ==
+               "/files/stored-before?filename=notes.txt"
+    end
+
+    test "Plug.DiskServe sends a file and a variant of another type with their types", %{
+      tmp_dir: tmp_dir
+    } do
+      use_service({AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"})
+      post = Ash.create!(AshStorage.Test.VariantPost, %{title: "test"})
+
+      {:ok, _} =
+        AshStorage.Operations.attach(post, :document, "<p>hello</p>",
+          filename: "page",
+          content_type: "text/html"
+        )
+
+      post = Ash.load!(post, [:document_url, :document_uppercase_url])
+      opts = AshStorage.Plug.DiskServe.init(root: tmp_dir, inline: ["text/plain"])
+
+      for {"/files" <> path, type, body} <- [
+            {post.document_url, "text/html", "<p>hello</p>"},
+            {post.document_uppercase_url, "text/plain", "<P>HELLO</P>"}
+          ] do
+        refute path =~ "?"
+        conn = :get |> Plug.Test.conn(path) |> AshStorage.Plug.DiskServe.call(opts)
+        assert {conn.status, conn.resp_body} == {200, body}
+        assert [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
+        assert content_type =~ type
+      end
+    end
+
+    test "a Disk variant URL is the variant's key", %{tmp_dir: tmp_dir} do
       use_service({AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"})
 
       {post, _blob, variant} = variant_post_with_document!()
 
       assert post.document_eager_uppercase_url ==
-               "/files/#{variant.key}?filename=eager_uppercase_notes.txt"
+               "/files/#{variant.key}"
     end
 
-    test "Disk variant URLs of a has_many attachment carry each variant blob's filename", %{
+    test "Disk variant URLs of a has_many attachment are the variants' keys", %{
       tmp_dir: tmp_dir
     } do
       use_service({AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"})
 
       {post, variants} = variant_post_with_notes!()
 
-      expected = Enum.map(variants, &"/files/#{&1.key}?filename=#{&1.filename}")
+      expected = Enum.map(variants, &"/files/#{&1.key}")
       assert Enum.sort(post.notes_eager_uppercase_urls) == Enum.sort(expected)
     end
 
@@ -239,7 +281,7 @@ defmodule AshStorage.UrlTest do
       assert Enum.sort(signed) == Enum.sort(expected)
     end
 
-    test "Disk URLs of a has_many attachment carry each blob's filename", %{tmp_dir: tmp_dir} do
+    test "Disk URLs of a has_many attachment are the blobs' keys", %{tmp_dir: tmp_dir} do
       Application.put_env(:ash_storage, AshStorage.Test.Blob,
         services: [
           mirrored_documents: {AshStorage.Service.Disk, root: tmp_dir, base_url: "/files"}
@@ -266,7 +308,7 @@ defmodule AshStorage.UrlTest do
 
       post = Ash.load!(post, :mirrored_documents_urls)
 
-      expected = Enum.map(blobs, &"/files/#{&1.key}?filename=#{&1.filename}")
+      expected = Enum.map(blobs, &"/files/#{&1.key}")
       assert Enum.sort(post.mirrored_documents_urls) == Enum.sort(expected)
     end
 

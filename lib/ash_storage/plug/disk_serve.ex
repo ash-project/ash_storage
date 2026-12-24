@@ -74,11 +74,13 @@ if Code.ensure_loaded?(Plug.Conn) do
     service signs the blob's recorded content type and filename, so `:inline`
     also works for generated keys.
 
-    On an unsigned mount it comes from the extension of `?filename=`, else from
-    the key. That parameter is chosen by whoever makes the request, so listing an
-    active type such as `text/html` or `image/svg+xml` in `:inline` on an
-    unsigned mount lets a requester render any file on it as that type. See
-    [Serving files](serving.md).
+    On an unsigned mount it comes from the extension of the key, which new
+    files get from their content type. Only for a key without a known
+    extension, such as that of a file stored before keys had one, does it come
+    from the extension of `?filename=`. That parameter is chosen by whoever
+    makes the request, so listing an active type such as `text/html` or
+    `image/svg+xml` in `:inline` on an unsigned mount lets a requester render
+    such a file as that type. See [Serving files](serving.md).
     """
 
     @behaviour Plug
@@ -154,12 +156,12 @@ if Code.ensure_loaded?(Plug.Conn) do
         request = ResponseMetadata.request_params(conn, access)
 
         content_type =
-          ResponseMetadata.content_type(
+          ResponseMetadata.content_type([
+            {if(access == :unsigned, do: :requested_filename, else: :filename), request.filename},
             declared: request.content_type,
-            filename: request.filename,
             key: key,
             fallback: opts.content_type_fallback
-          )
+          ])
 
         conn
         |> ResponseMetadata.put_file_headers(content_type, opts.inline, request)

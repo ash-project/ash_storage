@@ -78,9 +78,13 @@ defmodule AshStorage.Plug.ResponseMetadata do
   @spec content_type(keyword()) :: String.t()
   def content_type(sources) do
     # The source order is fixed: callers only say which sources they have.
+    # `:filename` is one the issuer of the URL or the row vouches for;
+    # `:requested_filename` is the requester's, which only gives a type to a
+    # key that has none.
     declared_type(sources[:declared]) ||
       path_type(sources[:filename]) ||
       path_type(sources[:key]) ||
+      path_type(sources[:requested_filename]) ||
       declared_type(sources[:stored]) ||
       Keyword.get(sources, :fallback, @default_fallback)
   end
@@ -93,14 +97,16 @@ defmodule AshStorage.Plug.ResponseMetadata do
 
   defp declared_type(_value), do: nil
 
-  defp path_type(path) when is_binary(path) and path != "" do
+  @doc "The type that the extension of `path` gives, `nil` for none or a generic one."
+  @spec path_type(term()) :: String.t() | nil
+  def path_type(path) when is_binary(path) and path != "" do
     case MIME.from_path(path) do
       type when type in @generic_types -> nil
       type -> type
     end
   end
 
-  defp path_type(_path), do: nil
+  def path_type(_path), do: nil
 
   defp base_type(content_type) do
     content_type |> String.split(";", parts: 2) |> hd() |> String.trim() |> String.downcase()
