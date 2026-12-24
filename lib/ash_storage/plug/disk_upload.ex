@@ -217,7 +217,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp vacant(key, ctx) do
       case Disk.file_path(key, ctx) do
         {:error, %AshStorage.Error.NotFound{}} -> :ok
-        {:ok, _path} -> {:error, 409}
+        {:ok, _path, _stat} -> {:error, 409}
         {:error, %AshStorage.Error.Invalid{}} -> {:error, 404}
         {:error, _error} -> {:error, 500}
       end

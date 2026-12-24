@@ -526,7 +526,7 @@ defmodule AshStorage.Service.Disk do
     chunk_size = Keyword.get(ctx.service_opts, :chunk_size, @default_chunk_size)
     {first, count} = range(Keyword.get(opts, :range))
 
-    with {:ok, path} <- file_path(key, ctx),
+    with {:ok, path, _stat} <- file_path(key, ctx),
          {:ok, device} <- open(path, ctx, key) do
       File.close(device)
       {:ok, read_stream(path, first, count, chunk_size, ctx, key)}
@@ -608,14 +608,15 @@ defmodule AshStorage.Service.Disk do
 
   # The only place that turns a key into a path that may be read, shared with
   # `AshStorage.Plug.DiskServe` so that the plug serves exactly what the service would read.
+  # The stat, with its times in Unix seconds, is what the plug's validators come from.
   # sobelow_skip ["Traversal.FileModule"]
   @doc false
   @spec file_path(AshStorage.Service.key(), AshStorage.Service.Context.t()) ::
-          {:ok, Path.t()} | {:error, AshStorage.Error.t()}
+          {:ok, Path.t(), File.Stat.t()} | {:error, AshStorage.Error.t()}
   def file_path(key, %AshStorage.Service.Context{} = ctx) do
     with {:ok, safe_path} <- path(key, ctx),
-         {:ok, %File.Stat{type: :regular}} <- File.stat(safe_path) do
-      {:ok, safe_path}
+         {:ok, %File.Stat{type: :regular} = stat} <- File.stat(safe_path, time: :posix) do
+      {:ok, safe_path, stat}
     else
       {:ok, %File.Stat{}} -> {:error, error(ctx, :stream, key, :not_regular)}
       {:error, reason} -> {:error, error(ctx, :stream, key, reason)}
