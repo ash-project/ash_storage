@@ -29,6 +29,16 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   `content_types` or a validation on the action instead: an analyzer that
   raises is now recorded as `"error"` and the attach succeeds. An
   `analyze: :oban` analyzer that raises no longer fails its job.
+- **Two Disk services on one root.** If two Disk services of a blob resource
+  have the same `:root`, or one root lies inside the other, give each a
+  separate directory. Copy the old directory of the service whose root
+  changes to the new root (a file there that the service has no blob row for
+  does no harm), or only that service's files: the `key` of each blob row
+  whose `service_name` is the service, or a Mirror or other service that
+  stores through it, each at the same path below the new root. The blob rows
+  stay as they are. If `AshStorage.Plug.DiskServe` serves that service, mount
+  it with the new root as well. A mount serves one root, so two services that
+  shared a mount need one each, with a different `:base_url`.
 
 ## Serving plugs now download by default
 

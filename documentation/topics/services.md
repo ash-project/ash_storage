@@ -88,7 +88,12 @@ declared until its blobs are gone or moved.
 
 Do not give two names the same place, such as one bucket with the same
 prefix. A key is unique per name, so two blobs could be given one file,
-and purging one would remove the other's.
+and purging one would remove the other's. For Disk services of one blob
+resource this is checked: a root that is the root of another, or lies
+inside it, is reported when the resource compiles and by
+`AshStorage.Services.validate!/1`. The paths are compared, not the
+directories, so a symbolic link to the same place is not noticed; nor is
+a root that comes from the tenant, or one of another blob resource.
 
 ## Options from the tenant
 

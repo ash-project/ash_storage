@@ -37,7 +37,8 @@ defmodule AshStorage.BlobUrlTest do
            root: "priv/blob_url_test",
            base_url: "/files",
            secret: "blob-url-test-disk-secret-0123456789abcdef"},
-        plain_disk: {AshStorage.Service.Disk, root: "priv/blob_url_test", base_url: "/plain"},
+        plain_disk:
+          {AshStorage.Service.Disk, root: "priv/blob_url_test_plain", base_url: "/plain"},
         sas_token:
           {AshStorage.Service.AzureBlob,
            account: "account", container: "files", sas_token: "sp=r&sig=x", presigned: true}

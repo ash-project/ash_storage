@@ -1,6 +1,8 @@
 defmodule AshStorage.Service.DiskTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.CompileError, only: [compile_services: 2, validate_services: 2]
+
   import AshStorage.Test.Helpers,
     only: [source: 1, mismatched_source: 1, read: 3, url!: 3, url!: 4]
 
@@ -15,6 +17,76 @@ defmodule AshStorage.Service.DiskTest do
   setup %{tmp_dir: tmp_dir} do
     ctx = Context.new(root: tmp_dir, base_url: "http://localhost:4000/storage")
     {:ok, ctx: ctx, root: tmp_dir}
+  end
+
+  describe "two Disk services of one blob resource" do
+    defp problems(services) do
+      definitions =
+        for {name, opts} <- services, into: %{test: {AshStorage.Service.Test, root: "/srv/a"}} do
+          {name, {Disk, opts}}
+        end
+
+      for {name, opts} <- services,
+          {:error, messages} <- [
+            Disk.validate_options(Context.new(opts, service: name), definitions)
+          ],
+          message <- messages do
+        refute message =~ "srv"
+        {name, message}
+      end
+    end
+
+    test "on one root are refused, however it is written" do
+      for {a, b} <- [
+            {"/srv/a", "/srv/a"},
+            {"/srv/a", "/srv/a/"},
+            {"/srv/a", "/srv/b/../a"},
+            {"files", Path.expand("files")}
+          ] do
+        assert [{:two, "has the same `:root` as" <> _}] = problems(one: [root: a], two: [root: b])
+      end
+    end
+
+    test "on nested roots are refused, at the inner one" do
+      assert [{:one, "has a `:root` inside the one of" <> _}] =
+               problems(one: [root: "/srv/a/b"], two: [root: "/srv/a"])
+
+      assert [{:two, "has a `:root` inside the one of" <> _}] =
+               problems(one: [root: "/"], two: [root: "/srv/a"])
+    end
+
+    test "on different roots pass" do
+      assert problems(one: [root: "/srv/a"], two: [root: "/srv/ab"], three: [root: "/srv/b"]) ==
+               []
+    end
+
+    test "with a root that is missing or can come from the tenant pass" do
+      tenant_opts = {__MODULE__, :none, []}
+
+      assert problems(
+               one: [root: "/srv/a"],
+               two: [root: "/srv/a", tenant_opts: tenant_opts],
+               three: [tenant_opts: tenant_opts],
+               four: []
+             ) == []
+    end
+
+    test "are reported when the resource compiles, and by validate!/1" do
+      module = Module.concat(__MODULE__, SharedRoot)
+      message = ":two has the same `:root` as :one"
+
+      {in_section, output} =
+        compile_services(module, """
+        service :one, {AshStorage.Service.Disk, root: "/srv/a"}
+        service :two, {AshStorage.Service.Disk, root: "/srv/a"}
+        """)
+
+      assert in_section =~ message
+      assert output =~ message
+
+      assert validate_services(module, []) =~ "#{inspect(module)}: #{message}"
+      assert validate_services(module, two: {Disk, root: "/srv/b"}) == :ok
+    end
   end
 
   describe "upload/3" do
