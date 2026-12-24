@@ -195,7 +195,7 @@ variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban
 | Name | Type | Default | Docs |
 |------|------|---------|------|
 | [`name`](#storage-has_one_attached-variant-name){: #storage-has_one_attached-variant-name .spark-required} | `atom` |  | Unique name for this variant (e.g. `:thumbnail`, `:hero`). |
-| [`module`](#storage-has_one_attached-variant-module){: #storage-has_one_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/3` or `transform/4`. |
+| [`module`](#storage-has_one_attached-variant-module){: #storage-has_one_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/4`. |
 ### Options
 
 | Name | Type | Default | Docs |
@@ -325,7 +325,7 @@ variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban
 | Name | Type | Default | Docs |
 |------|------|---------|------|
 | [`name`](#storage-has_many_attached-variant-name){: #storage-has_many_attached-variant-name .spark-required} | `atom` |  | Unique name for this variant (e.g. `:thumbnail`, `:hero`). |
-| [`module`](#storage-has_many_attached-variant-module){: #storage-has_many_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/3` or `transform/4`. |
+| [`module`](#storage-has_many_attached-variant-module){: #storage-has_many_attached-variant-module .spark-required} | `atom \| {atom, keyword}` |  | The variant module (implementing `AshStorage.Variant`), or a `{module, opts}` tuple where opts are passed to its `transform/4`. |
 ### Options
 
 | Name | Type | Default | Docs |

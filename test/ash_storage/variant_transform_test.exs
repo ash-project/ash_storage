@@ -2,8 +2,6 @@ defmodule AshStorage.VariantTransformTest do
   # What a variant's transform is given, and the check of what it returns
   use AshStorage.StorageCase, async: false
 
-  import ExUnit.CaptureIO
-
   require Ash.Query
 
   alias AshStorage.Pipeline.Scope
@@ -19,30 +17,7 @@ defmodule AshStorage.VariantTransformTest do
 
     @impl true
     def transform(source_path, dest_path, _opts, source) do
-      send(Process.get(:test), {:transform, 4, source})
-      File.cp!(source_path, dest_path)
-      {:ok, %{}}
-    end
-  end
-
-  # Defines both; the generator calls `transform/4`
-  defmodule Both do
-    @moduledoc false
-    @behaviour AshStorage.Variant
-
-    @impl true
-    def accept?(_), do: true
-
-    @impl true
-    def transform(source_path, dest_path, _opts) do
-      send(Process.get(:test), {:transform, 3})
-      File.cp!(source_path, dest_path)
-      {:ok, %{}}
-    end
-
-    @impl true
-    def transform(source_path, dest_path, _opts, _source) do
-      send(Process.get(:test), {:transform, 4})
+      send(Process.get(:test), {:transform, source})
       File.cp!(source_path, dest_path)
       {:ok, %{}}
     end
@@ -58,7 +33,7 @@ defmodule AshStorage.VariantTransformTest do
     def accept?(_), do: true
 
     @impl true
-    def transform(source_path, dest_path, _opts) do
+    def transform(source_path, dest_path, _opts, _source) do
       for path <- [source_path, dest_path],
           do: send(self(), {:placed, path, File.stat!(Path.dirname(path)).mode})
 
@@ -77,21 +52,22 @@ defmodule AshStorage.VariantTransformTest do
     def accept?(_), do: true
 
     @impl true
-    def transform(source_path, dest_path, _opts) do
+    def transform(source_path, dest_path, _opts, _source) do
       File.cp!(source_path, dest_path)
       {:ok, Process.get(:returns)}
     end
   end
 
-  defmodule Neither do
+  # Has the three-argument callback of 0.x only, and does not declare the
+  # behaviour, whose missing callback would be a compile warning
+  defmodule ThreeArguments do
     @moduledoc false
     def accept?(_), do: true
-  end
 
-  # The storage of the host compiled below
-  defmodule Storage do
-    @moduledoc false
-    use AshStorage.Test.StorageResources, host: AshStorage.VariantTransformTest.NeitherHost
+    def transform(source_path, dest_path, _opts) do
+      File.cp!(source_path, dest_path)
+      {:ok, %{}}
+    end
   end
 
   setup do
@@ -129,7 +105,7 @@ defmodule AshStorage.VariantTransformTest do
 
     assert {:ok, %{variant_status: :ready}} = generate(source, Informed)
 
-    assert_received {:transform, 4, given}
+    assert_received {:transform, given}
 
     assert given == %{
              filename: "doc.txt",
@@ -138,12 +114,6 @@ defmodule AshStorage.VariantTransformTest do
              metadata: %{"by" => "me"},
              analysis: source.analysis
            }
-  end
-
-  test "a module with both callbacks is called with four arguments" do
-    assert {:ok, _} = generate(source!(), Both)
-    assert_received {:transform, 4}
-    refute_received {:transform, 3}
   end
 
   # POSIX modes; Windows has none
@@ -208,53 +178,12 @@ defmodule AshStorage.VariantTransformTest do
     end
   end
 
-  describe "a variant module with neither transform/3 nor transform/4" do
-    test "fails its generation with an error that names it" do
-      source = source!()
+  test "a variant module without transform/4 fails its variant, and the reason names the function" do
+    source = source!()
 
-      assert {:error, {:transform_failed, message}} = generate(source, Neither)
-      assert message =~ "#{inspect(Neither)} defines neither transform/3 nor transform/4"
-      assert %{variant_status: :failed} = row(source)
-    end
+    assert_raise UndefinedFunctionError, fn -> generate(source, ThreeArguments) end
 
-    test "warns when its host compiles" do
-      module = Module.concat(__MODULE__, NeitherHost)
-
-      output =
-        capture_io(:stderr, fn ->
-          Code.compile_string("""
-          defmodule #{inspect(module)} do
-            use Ash.Resource,
-              domain: AshStorage.Test.OpenDomain,
-              data_layer: Ash.DataLayer.Ets,
-              extensions: [AshStorage]
-
-            ets do
-              private? true
-            end
-
-            storage do
-              service :test
-              attachment_resource #{inspect(Storage.Attachment)}
-
-              has_one_attached :document do
-                variant :broken, #{inspect(Neither)}, generate: :eager
-              end
-            end
-
-            attributes do
-              uuid_primary_key :id
-            end
-          end
-          """)
-        end)
-
-      assert {:error, %Spark.Error.DslError{message: message}} =
-               AshStorage.Verifiers.ValidateVariantModules.verify(module.spark_dsl_config())
-
-      assert message =~ "The variant :broken of :document"
-      assert message =~ "#{inspect(Neither)}, which defines neither transform/3 nor transform/4"
-      assert output =~ "defines neither transform/3 nor transform/4"
-    end
+    assert %{variant_status: :failed, ash_storage: state} = row(source)
+    assert state["variant"]["error"] =~ "#{inspect(ThreeArguments)}.transform/4 is undefined"
   end
 end

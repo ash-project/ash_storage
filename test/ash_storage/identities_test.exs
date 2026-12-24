@@ -285,7 +285,7 @@ defmodule AshStorage.IdentitiesTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(source, dest, _opts) do
+    def transform(source, dest, _opts, _source) do
       send(self(), :transformed)
       File.cp!(source, dest)
       {:ok, %{}}

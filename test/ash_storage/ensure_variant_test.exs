@@ -22,7 +22,8 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(_source_path, _dest_path, _opts), do: {:error, "the image is too large"}
+    def transform(_source_path, _dest_path, _opts, _source),
+      do: {:error, "the image is too large"}
   end
 
   # A transform that fails with an exception it returns, as image libraries do
@@ -34,7 +35,7 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(_source_path, _dest_path, _opts),
+    def transform(_source_path, _dest_path, _opts, _source),
       do: {:error, %RuntimeError{message: "the decoder gave up"}}
   end
 
@@ -47,7 +48,8 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(_source_path, _dest_path, _opts), do: {:error, String.duplicate("e", 2000)}
+    def transform(_source_path, _dest_path, _opts, _source),
+      do: {:error, String.duplicate("e", 2000)}
   end
 
   # Blob rows that no call that authorizes may write, the library's
@@ -77,7 +79,7 @@ defmodule AshStorage.EnsureVariantTest do
     def accept?(content_type), do: String.starts_with?(content_type, "text/")
 
     @impl true
-    def transform(source, dest, _opts) do
+    def transform(source, dest, _opts, _source) do
       File.write!(dest, String.upcase(File.read!(source)))
       {:ok, %{}}
     end

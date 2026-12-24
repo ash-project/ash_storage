@@ -55,7 +55,7 @@ defmodule AshStorage.UploadBeforeTransactionPgTest do
     def accept?(_content_type), do: true
 
     @impl true
-    def transform(source, dest, _opts) do
+    def transform(source, dest, _opts, _source) do
       blob = AshStorage.UploadBeforeTransactionPgTest.Probe.Blob
       send(self(), {:variant, Ash.DataLayer.in_transaction?(blob)})
       File.cp!(source, dest)

@@ -14,7 +14,7 @@ defmodule MyApp.Thumbnail do
   def accept?(content_type), do: String.starts_with?(content_type, "image/")
 
   @impl true
-  def transform(source_path, dest_path, opts) do
+  def transform(source_path, dest_path, opts, _source) do
     width = Keyword.get(opts, :width, 200)
     height = Keyword.get(opts, :height, 200)
     # Use any image library — this example uses the `image` package
@@ -28,9 +28,9 @@ end
 ```
 
 - `accept?/1` receives the source blob's content type. Return `false` to skip this variant for incompatible files.
-- `transform/3` receives the source file path, the destination path to write to, and any opts from the DSL. Return `{:ok, metadata}` or `{:error, reason}`.
+- `transform/4` receives the source file path, the destination path to write to, any opts from the DSL, and what is known of the source. Return `{:ok, metadata}` or `{:error, reason}`.
 
-A transform that needs to know the source defines `transform/4` instead, whose fourth argument is a map of the source blob's `:filename`, `:content_type`, `:byte_size`, `:metadata` and `:analysis`. Where a module defines both, `transform/4` is called. `:analysis` holds the results of the analyzers that have run by the time the variant is generated: an eager variant sees the eager analyzers' results, and no `analyze: :oban` analyzer's; an `:oban` variant, or one generated on demand, sees an `analyze: :oban` analyzer's only if its job has finished. See `c:AshStorage.Variant.transform/4`.
+The fourth argument is a map of the source blob's `:filename`, `:content_type`, `:byte_size`, `:metadata` and `:analysis`. `:analysis` holds the results of the analyzers that have run by the time the variant is generated: an eager variant sees the eager analyzers' results, and no `analyze: :oban` analyzer's; an `:oban` variant, or one generated on demand, sees an `analyze: :oban` analyzer's only if its job has finished. See `c:AshStorage.Variant.transform/4`.
 
 ```elixir
 @impl true
@@ -40,8 +40,6 @@ def transform(source_path, dest_path, opts, source) do
   {:ok, %{content_type: "image/webp", filename: Path.rootname(source.filename) <> ".webp"}}
 end
 ```
-
-A host that declares a variant module with neither `transform/3` nor `transform/4` gets a compile warning, and the variant's generation fails.
 
 The metadata map a transform returns can include:
 

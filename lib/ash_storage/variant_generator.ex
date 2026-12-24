@@ -733,7 +733,7 @@ defmodule AshStorage.VariantGenerator do
       File.write!(source_path, source_data)
 
       with {:ok, metadata} <-
-             transformed(call_transform(module, source_path, dest_path, opts, source_blob)),
+             transformed(module.transform(source_path, dest_path, opts, source_info(source_blob))),
            {:ok, metadata} <- transformed(checked(module, metadata)) do
         variant_data = File.read!(dest_path)
         {:ok, metadata, variant_data}
@@ -747,23 +747,7 @@ defmodule AshStorage.VariantGenerator do
   defp transformed({:error, reason}), do: {:error, {:transform_failed, error_text(reason)}}
   defp transformed(result), do: result
 
-  # `transform/4` where the module has it, with what is known of the source
-  defp call_transform(module, source_path, dest_path, opts, source_blob) do
-    Code.ensure_loaded(module)
-
-    cond do
-      function_exported?(module, :transform, 4) ->
-        module.transform(source_path, dest_path, opts, source_info(source_blob))
-
-      function_exported?(module, :transform, 3) ->
-        module.transform(source_path, dest_path, opts)
-
-      true ->
-        {:error,
-         "the variant module #{inspect(module)} defines neither transform/3 nor transform/4"}
-    end
-  end
-
+  # What `transform/4` is told of the source
   defp source_info(source_blob) do
     Map.take(source_blob, [:filename, :content_type, :byte_size, :metadata, :analysis])
   end

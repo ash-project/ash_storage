@@ -37,8 +37,8 @@ errors their documentation describes:
   `storage_blob_resource/1`. Of the attachment definitions they return,
   the fields `name`, `type`, `service`, `dependent`, `max_size` and
   `content_types`, and the `name` of each of `variants` and `analyzers`
-- `AshStorage.Analyzer` and `AshStorage.Variant`, with `accept?/1`,
-  `transform/3` and `transform/4`
+- `AshStorage.Analyzer` and `AshStorage.Variant`, with `accept?/1`
+  and `transform/4`
 - `AshStorage.Service`, `AshStorage.Service.Context` and its `new/2`,
   `AshStorage.Service.Source` with `new/2`, `stream/1`, `binary/1` and
   `checksum/2`, `AshStorage.Service.UrlOptions` with
@@ -165,7 +165,7 @@ their documentation describes:
 |---|---|
 | `AshStorage.Service` | `capabilities/1`, `upload/3`, `stream/3`, `head/2`, `delete/2`; optional `url/3` and `direct_upload/3` |
 | `AshStorage.Analyzer` | `accept?/1`, `analyze/2` |
-| `AshStorage.Variant` | `accept?/1`; optional `transform/3` and `transform/4` |
+| `AshStorage.Variant` | `accept?/1`, `transform/4` |
 
 A 1.x release may add an optional callback. To `AshStorage.Service` it
 does so with a default that `use AshStorage.Service` gives, so a service

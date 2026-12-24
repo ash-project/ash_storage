@@ -7,7 +7,7 @@ defmodule Demo.Variants.Uppercase do
   def accept?(_), do: false
 
   @impl true
-  def transform(source_path, dest_path, _opts) do
+  def transform(source_path, dest_path, _opts, _source) do
     content = File.read!(source_path)
     File.write!(dest_path, String.upcase(content))
     {:ok, %{content_type: "text/plain"}}
@@ -23,7 +23,7 @@ defmodule Demo.Variants.Reversed do
   def accept?(_), do: false
 
   @impl true
-  def transform(source_path, dest_path, _opts) do
+  def transform(source_path, dest_path, _opts, _source) do
     content = File.read!(source_path)
     File.write!(dest_path, String.reverse(content))
     {:ok, %{content_type: "text/plain"}}
@@ -39,7 +39,7 @@ defmodule Demo.Variants.Excerpt do
   def accept?(_), do: false
 
   @impl true
-  def transform(source_path, dest_path, opts) do
+  def transform(source_path, dest_path, opts, _source) do
     max_chars = Keyword.get(opts, :max_chars, 100)
     content = File.read!(source_path)
     excerpt = String.slice(content, 0, max_chars)

@@ -22,6 +22,8 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
 - **`blob_resource` of a host.** Delete the `blob_resource` line from each
   host's `storage` section. The host uses the blob resource its
   `attachment_resource` names.
+- **`transform/4`.** Add a fourth parameter to each variant module's
+  `transform`: `def transform(source_path, dest_path, opts, _source)`.
 
 ## Serving plugs now download by default
 
@@ -150,8 +152,8 @@ polymorphic attachment resource.
 
 `AshStorage.Transformer` was unused, so it was removed until a clear use case
 for it is established. To produce a variant, implement 
-`AshStorage.Variant`: its `transform/3` takes the same arguments and returns 
-`{:ok, metadata}` instead of `:ok`, and it has an `accept?/1` callback for the 
+`AshStorage.Variant`: its `transform/4` takes the same arguments and what is
+known of the source, and returns `{:ok, metadata}` instead of `:ok`. It has an `accept?/1` callback for the 
 content types it handles.
 
 AshStorage.Operations.attach_many/1 was removed because its implementation
@@ -3016,10 +3018,8 @@ What changed:
   `:failed` with the reason. A `nil` counts as not returned, and the
   default applies: the source's content type, and
   `<variant>_<filename>`.
-- `transform/3` is optional now, and so is the new `transform/4`, which
-  also receives the source blob's filename, content type, size, metadata
-  and analysis. A variant module defines one of them; a host that declares
-  a module with neither gets a compile warning.
+- `transform/4` replaces `transform/3`. Its fourth argument is a map of the
+  source blob's filename, content type, size, metadata and analysis.
 
 Who this affects: variant modules that return a content type that is not
 a media type, such as `"jpeg"` or `"image/*"`, or a filename with a path

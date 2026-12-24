@@ -12,7 +12,7 @@ defmodule AshStorage.VariantTest do
     def accept?(_), do: true
 
     @impl true
-    def transform(source_path, dest_path, _opts) do
+    def transform(source_path, dest_path, _opts, _source) do
       File.cp!(source_path, dest_path)
       {:ok, %{content_type: "text/plain", pages: 3, info: %{dpi: 72}}}
     end
@@ -27,7 +27,7 @@ defmodule AshStorage.VariantTest do
     def accept?(_), do: true
 
     @impl true
-    def transform(source_path, dest_path, _opts) do
+    def transform(source_path, dest_path, _opts, _source) do
       send(Process.get(:hold_for), {:transforming, self()})
 
       receive do

@@ -25,9 +25,9 @@ defmodule AshStorage.Plug.BlobsVariantTest do
     def accept?(content_type), do: AshStorage.Test.UppercaseVariant.accept?(content_type)
 
     @impl true
-    def transform(source, dest, opts) do
+    def transform(source, dest, opts, info) do
       send(self(), :transformed)
-      AshStorage.Test.UppercaseVariant.transform(source, dest, opts)
+      AshStorage.Test.UppercaseVariant.transform(source, dest, opts, info)
     end
   end
 

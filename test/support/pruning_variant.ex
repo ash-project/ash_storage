@@ -9,7 +9,7 @@ defmodule AshStorage.Test.PruningVariant do
   def accept?(_content_type), do: true
 
   @impl true
-  def transform(source_path, dest_path, _opts) do
+  def transform(source_path, dest_path, _opts, _source) do
     if blob_resource = Process.delete(:prune_in_transform) do
       send(self(), {:pruned, AshStorage.Operations.prune_variants(blob_resource)})
     end
