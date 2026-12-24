@@ -113,60 +113,51 @@ defmodule AshStorage.Service.Mirror do
     end
   end
 
-  @doc false
-  # What is wrong with the Mirror declared as `name` with `opts`, given the
-  # declared names and the module each is defined with (`nil` when unknown)
-  @spec problems(atom(), keyword(), [atom()], (atom() -> module() | nil)) :: [String.t()]
-  def problems(name, opts, declared, module_of) do
+  @impl true
+  def validate_options(%Context{service: name, service_opts: opts}, definitions) do
     primary = Keyword.get(opts, :primary)
     mirrors = Keyword.get(opts, :mirrors, [])
 
     cond do
       Keyword.has_key?(opts, :services) ->
-        [
-          "the Mirror #{inspect(name)} lists its children under `:services`; name them " <>
-            "instead, `primary: :name, mirrors: [:other]`"
-        ]
+        {:error,
+         "lists its children under `:services`; name them instead, " <>
+           "`primary: :name, mirrors: [:other]`"}
 
-      not is_atom(primary) or is_nil(primary) or not is_list(mirrors) or
-          not Enum.all?(mirrors, &is_atom/1) ->
-        [
-          "the Mirror #{inspect(name)} needs `primary:` with the name of a declared service, " <>
-            "and `mirrors:` with a list of names"
-        ]
+      is_nil(primary) or not names?(opts) ->
+        {:error,
+         "needs `primary:` with the name of a declared service, " <>
+           "and `mirrors:` with a list of names"}
 
       true ->
         children = [primary | mirrors]
 
         twice =
-          for {child, count} <- Enum.frequencies(children), count > 1 do
-            "the Mirror #{inspect(name)} names #{inspect(child)} more than once"
-          end
+          for {child, count} <- Enum.frequencies(children),
+              count > 1,
+              do: "names #{inspect(child)} more than once"
 
-        Enum.flat_map(Enum.uniq(children), &child_problems(name, &1, declared, module_of)) ++
-          twice
+        case Enum.flat_map(Enum.uniq(children), &child_problems(name, &1, definitions)) ++ twice do
+          [] -> :ok
+          problems -> {:error, problems}
+        end
     end
   end
 
-  defp child_problems(name, name, _declared, _module_of),
-    do: ["the Mirror #{inspect(name)} names itself as a child"]
+  defp child_problems(name, name, _definitions), do: ["names itself as a child"]
 
-  defp child_problems(name, child, declared, module_of) do
-    cond do
-      child not in declared ->
+  defp child_problems(_name, child, definitions) do
+    case definitions do
+      %{^child => {__MODULE__, _opts}} ->
         [
-          "the Mirror #{inspect(name)} names #{inspect(child)}, which the blob resource " <>
-            "does not declare"
+          "names #{inspect(child)}, which is a Mirror; a Mirror's children cannot be Mirrors"
         ]
 
-      module_of.(child) == __MODULE__ ->
-        [
-          "the Mirror #{inspect(name)} names #{inspect(child)}, which is a Mirror; a Mirror's " <>
-            "children cannot be Mirrors"
-        ]
-
-      true ->
+      %{^child => _definition} ->
         []
+
+      _ ->
+        ["names #{inspect(child)}, which the blob resource does not declare"]
     end
   end
 
@@ -175,7 +166,7 @@ defmodule AshStorage.Service.Mirror do
   # every child can do it: a read can fall through to any. A URL is the
   # primary's. A child that is a Mirror, which is refused, grants nothing
   # here, so that a Mirror naming itself is not asked again; nor do children
-  # not given as names, which `problems/4` reports.
+  # not given as names, which `validate_options/2` reports.
   @impl true
   def capabilities(%Context{service_opts: opts} = ctx) do
     with true <- names?(opts),

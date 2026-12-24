@@ -1,6 +1,7 @@
 defmodule AshStorage.Service.AzureBlobTest do
   use ExUnit.Case, async: true
 
+  import AshStorage.Test.CompileError, only: [compile_services: 2, validate_services: 2]
   import AshStorage.Test.Helpers, only: [source: 1, source: 2, read: 3, url!: 3, url!: 4]
 
   alias AshStorage.Error.Invalid
@@ -993,6 +994,56 @@ defmodule AshStorage.Service.AzureBlobTest do
       # a DELETE, which Req does not retry
       assert {:error, %AshStorage.Error.Unavailable{operation: :delete, reason: :econnrefused}} =
                AzureBlob.delete("k", http_context("http://127.0.0.1:#{port}"))
+    end
+  end
+
+  describe "options that are refused" do
+    for {option, value, message} <- [
+          {:read_pool_size, -1,
+           ":m is defined with `:read_pool_size` that is not a positive integer"}
+        ] do
+      test "`#{inspect(option)}` #{inspect(value)}, in the services section" do
+        module = Module.concat(__MODULE__, "Section#{unquote(Macro.camelize("#{option}"))}")
+        opts = [{unquote(option), unquote(value)}, account: "a"]
+
+        {message, output} =
+          compile_services(module, "service :m, {AshStorage.Service.AzureBlob, #{inspect(opts)}}")
+
+        assert message =~ unquote(message)
+        assert output =~ unquote(message)
+      end
+    end
+
+    for option <- [:read_pool_size, :read_pool_timeout] do
+      test "`#{inspect(option)}` that is not a positive integer, by validate!/1" do
+        module = Module.concat(__MODULE__, "Boot#{unquote(Macro.camelize("#{option}"))}")
+        compile_services(module, "service :configured")
+        validate = &validate_services(module, configured: {AzureBlob, [{unquote(option), &1}]})
+
+        message = validate.("pool-option-value")
+
+        assert message =~
+                 ":configured is defined with `#{inspect(unquote(option))}` that is not a " <>
+                   "positive integer"
+
+        refute message =~ "pool-option-value"
+        assert validate.(3) == :ok
+      end
+    end
+
+    for {option, value} <- [
+          decode_body: false,
+          direct_upload_expires_in: 60
+        ] do
+      test "`#{inspect(option)}`, which the service no longer reads, by validate!/1" do
+        module = Module.concat(__MODULE__, "Boot#{unquote(Macro.camelize("#{option}"))}")
+        compile_services(module, "service :configured")
+        opts = [{:bucket, "b"}, {unquote(option), unquote(value)}]
+
+        assert validate_services(module, configured: {AzureBlob, opts}) =~
+                 ":configured is defined with `#{inspect(unquote(option))}`, " <>
+                   "which AshStorage.Service.AzureBlob no longer reads"
+      end
     end
   end
 
