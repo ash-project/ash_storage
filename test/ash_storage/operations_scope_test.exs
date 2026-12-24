@@ -31,6 +31,11 @@ defmodule AshStorage.OperationsScopeTest do
     %{tenant: tenant, scopes: scopes, post: Ash.create!(Post, %{slug: "scoped"}, tenant: tenant)}
   end
 
+  defp attached!(post, name, content, scope) do
+    {:ok, %{blob: blob}} = Operations.attach(post, name, content, filename: content, scope: scope)
+    blob
+  end
+
   defp seen?(ctx, tenant), do: ctx.actor == @actor and ctx.tenant == tenant
 
   for kind <- [:struct, :map] do
@@ -58,15 +63,33 @@ defmodule AshStorage.OperationsScopeTest do
         assert seen?(Capture.captured_context(blob.key), tenant)
       end
 
-      test "detach/3, detach_all/3 and purge/3", %{scopes: scopes, post: post} do
+      test "detach/3, detach_all/3 and purge/3", %{
+        scopes: scopes,
+        tenant: tenant,
+        post: post
+      } do
         scope = scopes[@kind]
-        {:ok, %{blob: one}} = Operations.attach(post, :files, "1", filename: "1", scope: scope)
-        {:ok, _} = Operations.attach(post, :files, "2", filename: "2", scope: scope)
-        {:ok, _} = Operations.attach(post, :doc, "d", filename: "d", scope: scope)
+        [one, two, three] = for n <- ["1", "2", "3"], do: attached!(post, :files, n, scope)
+        doc = attached!(post, :doc, "d", scope)
+
+        attached = fn name ->
+          post |> Ash.load!(name, tenant: tenant) |> Map.fetch!(name) |> List.wrap()
+        end
 
         assert {:ok, [_]} = Operations.detach(post, :files, blob_id: one.id, scope: scope)
-        assert {:ok, [_]} = Operations.detach_all(post, :files, scope: scope)
+
+        assert Enum.sort(Enum.map(attached.(:files), & &1.blob_id)) ==
+                 Enum.sort([two.id, three.id])
+
+        assert {:ok, [_, _]} = Operations.detach_all(post, :files, scope: scope)
+        assert attached.(:files) == []
+
+        for blob <- [one, two, three],
+            do: assert({:ok, %{state: :stored}} = Ash.get(Blob, blob.id, tenant: tenant))
+
         assert {:ok, [_]} = Operations.purge(post, :doc, scope: scope)
+        assert attached.(:doc) == []
+        assert {:error, _} = Ash.get(Blob, doc.id, tenant: tenant)
       end
 
       test "download/2 and stream_download/2", %{scopes: scopes, tenant: tenant, post: post} do

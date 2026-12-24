@@ -211,8 +211,8 @@ defmodule AshStorage.PruneVariantsTest do
     assert Operations.prune_variants(@blob, dry_run?: true) ==
              {:ok, %{stale: 1, purged: 0, restored: 0, errors: []}}
 
-    refute gone?(older)
-    assert older.variant_status == :ready
+    assert {:ok, %{state: :stored, variant_status: :ready}} =
+             Ash.get(@blob, older.id, action: :read_blobs, authorize?: false)
   end
 
   test ":limit bounds the stale variants taken, past any number of current ones" do

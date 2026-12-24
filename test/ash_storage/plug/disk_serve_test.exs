@@ -327,7 +327,9 @@ defmodule AshStorage.Plug.DiskServeTest do
       for value <- [etag(), "W/" <> etag(), ~s("other", ) <> etag(), "*"],
           method <- [:get, :head],
           conn <- on_both_mounts(method, [{"if-none-match", value}]) do
-        assert {conn.status, conn.resp_body} == {304, ""}
+        assert conn.status == 304
+        # the test adapter leaves the body out for a HEAD
+        if method == :get, do: assert(conn.resp_body == "")
         assert header(conn, "etag") == etag()
         assert header(conn, "last-modified") == @last_modified
         assert header(conn, "x-content-type-options") == "nosniff"

@@ -229,8 +229,61 @@ defmodule AshStorage.IdentitiesPgTest do
     test "an attach to a has_one of #{inspect(host)} replaces the file without the lock" do
       post = Ash.Seed.seed!(unquote(host), %{title: "t"})
 
-      assert {:ok, _} = attach(post, :cover_image, "one")
-      assert {:ok, _} = attach(post, :cover_image, "two")
+      assert {:ok, %{blob: old}} = attach(post, :cover_image, "one")
+
+      {{:ok, %{blob: new}}, locks} =
+        with_record_locks(fn -> attach(post, :cover_image, "two") end)
+
+      assert locks == []
+
+      assert [row] = attachment_rows(new, post)
+      assert row.blob_id == new.id
+      assert Store.list_keys() == [new.key]
+      assert {:error, _} = Ash.get(old.__struct__, old.id, action: :read_blobs)
+    end
+  end
+
+  test "an attach to a has_one of a host that can be read again locks its record" do
+    post = post!(PgPost)
+    assert {:ok, _} = attach(post, :cover_image, "one")
+
+    assert {{:ok, _}, [_ | _]} =
+             with_record_locks(fn -> attach(post, :cover_image, "two") end)
+  end
+
+  defp attachment_rows(blob, post) do
+    [attachment] = AshStorage.BlobResource.Info.attachment_resources(blob.__struct__)
+
+    attachment
+    |> Ash.Query.filter(post_id == ^post.id)
+    |> Ash.read!(action: :read_attachments, authorize?: false)
+  end
+
+  # The result of `fun`, and the queries it ran in this process that lock
+  # rows of `posts`
+  defp with_record_locks(fun) do
+    handler = {__MODULE__, make_ref()}
+    event = [:ash_storage, :test_repo, :query]
+    :ok = :telemetry.attach(handler, event, &__MODULE__.report_lock/4, self())
+
+    try do
+      result = fun.()
+      {result, received_locks()}
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
+  def report_lock(_event, _measurements, %{query: query}, test) do
+    if self() == test and query =~ ~s(FROM "posts") and query =~ "FOR UPDATE",
+      do: send(test, {:record_lock, query})
+  end
+
+  defp received_locks do
+    receive do
+      {:record_lock, query} -> [query | received_locks()]
+    after
+      0 -> []
     end
   end
 

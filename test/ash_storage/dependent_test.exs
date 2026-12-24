@@ -59,7 +59,9 @@ defmodule AshStorage.DependentTest do
   describe "dependent: :purge (cover_image)" do
     test "destroying record with no attachments succeeds" do
       post = create_post!()
-      Ash.destroy!(post)
+
+      assert :ok = Ash.destroy(post)
+      assert {:error, _} = Ash.get(AshStorage.Test.Post, post.id)
     end
   end
 

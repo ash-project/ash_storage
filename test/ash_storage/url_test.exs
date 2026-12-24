@@ -127,17 +127,21 @@ defmodule AshStorage.UrlTest do
     test "source blob URL is distinct from variant URLs" do
       post = create_variant_post!()
 
-      {:ok, _} =
+      {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(post, :document, "hello",
           filename: "test.txt",
           content_type: "text/plain"
         )
 
       post = Ash.load!(post, [:document_eager_uppercase_url, document: [:url]])
+      variants = Ash.load!(blob, :variants).variants
+      variant = Enum.find(variants, &(&1.variant_name == "eager_uppercase"))
 
       # Attachment url is the source blob URL
       # Variant url is a different blob's URL
-      assert post.document.url != post.document_eager_uppercase_url
+      assert variant.key != blob.key
+      assert post.document.url == "http://test.local/storage/#{blob.key}"
+      assert post.document_eager_uppercase_url == "http://test.local/storage/#{variant.key}"
     end
   end
 
