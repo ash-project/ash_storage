@@ -34,6 +34,23 @@ defmodule AshStorage.PurgePgTest do
       defaults: [:read, create: [:title]]
   end
 
+  # A blob resource without a trigger, so that a purge runs in the call
+  defmodule Untriggered do
+    @moduledoc false
+    use AshStorage.Test.StorageResources,
+      data_layer: :postgres,
+      host: AshStorage.PurgePgTest.UntriggeredPost
+  end
+
+  defmodule UntriggeredPost do
+    @moduledoc false
+    use AshStorage.Test.PgHost, storage: AshStorage.PurgePgTest.Untriggered
+
+    storage do
+      has_many_attached(:documents, dependent: :purge)
+    end
+  end
+
   @disk_root Path.join(System.tmp_dir!(), "ash_storage_service_opts_test")
 
   describe "the service a row names" do
@@ -146,6 +163,79 @@ defmodule AshStorage.PurgePgTest do
 
       assert AshStorage.Service.Test.exists?(blob.key)
       assert {:ok, _} = Ash.get(PgBlob, blob.id)
+    end
+  end
+
+  # The `:failing_delete` service returns an error from `delete/2`
+  describe "a service that refuses the delete" do
+    alias AshStorage.Operations
+    alias AshStorage.Service.Test, as: Store
+
+    setup do
+      post = Ash.create!(UntriggeredPost, %{title: "refused"})
+      {:ok, %{blob: refused}} = Operations.attach(post, :documents, "1", filename: "1.txt")
+      {:ok, %{blob: other}} = Operations.attach(post, :documents, "2", filename: "2.txt")
+      Ash.Seed.update!(refused, %{service_name: "failing_delete"})
+      %{post: post, refused: refused, other: other}
+    end
+
+    defp assert_only_refused_left(refused, other, log) do
+      assert log =~ "could not purge the blob #{inspect(refused.id)}"
+      refute log =~ "could not purge the blob #{inspect(other.id)}"
+
+      assert Ash.get!(Untriggered.Blob, refused.id).state == :purging
+      assert Store.exists?(refused.key)
+      assert {:error, _} = Ash.get(Untriggered.Blob, other.id)
+      refute Store.exists?(other.key)
+    end
+
+    test "purge/3 returns, removes the other blobs, and leaves the refused one marked",
+         %{post: post, refused: refused, other: other} do
+      log =
+        capture_log(fn ->
+          assert {:ok, [_, _]} = Operations.purge(post, :documents, all: true)
+        end)
+
+      assert Ash.load!(post, :documents).documents == []
+      assert_only_refused_left(refused, other, log)
+    end
+
+    test "the destroy of a host with `dependent: :purge` succeeds, and does the same",
+         %{post: post, refused: refused, other: other} do
+      log = capture_log(fn -> assert :ok = Ash.destroy(post) end)
+
+      assert {:error, _} = Ash.get(UntriggeredPost, post.id)
+      assert_only_refused_left(refused, other, log)
+    end
+
+    test "purge_marked/2 leaves a blob marked whose variant's file is refused, with every row" do
+      post = create_post!()
+
+      {:ok, %{blob: source}} =
+        Operations.attach(post, :cover_image, "x", filename: "x.txt", content_type: "text/plain")
+
+      [variant | _] = Ash.load!(source, :variants).variants
+      {:ok, [_]} = Operations.detach(post, :cover_image)
+      Ash.Seed.update!(source, %{state: :purging})
+      variant = Ash.Seed.update!(variant, %{service_name: "failing_delete"})
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{purged: 0, restored: 0, errors: [{id, _reason}]}} =
+                   Operations.purge_marked(PgBlob)
+
+          assert id == source.id
+        end)
+
+      assert log =~ "could not purge the blob #{inspect(source.id)}"
+      assert log =~ variant.key
+
+      assert Ash.get!(PgBlob, source.id).state == :purging
+
+      for blob <- [source, variant] do
+        assert {:ok, _} = Ash.get(PgBlob, blob.id)
+        assert Store.exists?(blob.key)
+      end
     end
   end
 
