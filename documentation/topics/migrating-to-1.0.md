@@ -61,6 +61,12 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   extension now decides the content type before `?filename=`; if a `path`
   function ends keys in the extension of another type than the file's,
   change it, and sign the URLs of the files it has already named.
+- **`Cache-Control` from `Plug.DiskServe`.** An unsigned mount now sends
+  `Cache-Control: public` with each file. If shared caches must not keep the
+  files, for example because a plug in front of the mount checks who may
+  fetch them, set `cache_control: "private, no-cache"` on the mount. Remove a
+  plug of yours that set `Cache-Control` in front of the mount, and set
+  `cache_control:` on the mount instead.
 
 ## Serving plugs now download by default
 
@@ -3851,7 +3857,8 @@ key could read the file under it, whatever its URL said. Check your logs
 for requests to the mount without a `token` parameter.
 
 What to do: fix the option. The options are `:root`, `:secret`,
-`:max_lifetime_seconds`, `:inline` and `:content_type_fallback`.
+`:max_lifetime_seconds`, `:inline`, `:content_type_fallback` and
+`:cache_control`.
 
 ```elixir
 # before: unsigned, since :secrets is not an option

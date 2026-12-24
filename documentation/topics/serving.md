@@ -363,6 +363,34 @@ A file copied to another disk keeps its `ETag` only when the copy keeps the
 file's time, as `cp -p` and `rsync -t` do. Otherwise a cache fetches it once
 more.
 
+## Caching files on Disk
+
+`AshStorage.Plug.DiskServe` sends a `Cache-Control` with every file:
+
+| Mount | Default | Who may keep the file |
+|---|---|---|
+| unsigned | `public` | browsers and shared caches such as a CDN, for as long as they find fit |
+| with a `:secret` | `private, no-cache` | the browser, which asks again with the `ETag` each time |
+
+`:cache_control` on the mount replaces it. A file under a generated key never
+changes, since a new file gets a new key, so caches can keep public files for good:
+
+```elixir
+forward "/files", AshStorage.Plug.DiskServe,
+  root: "priv/storage",
+  inline: :images,
+  cache_control: "public, max-age=31536000, immutable"
+```
+
+A cache goes on serving what it kept after the file is purged, for up to
+that long. An error such as `404` never carries the option's value.
+
+> #### An unsigned mount behind your own checks {: .warning}
+>
+> If a plug in front of an unsigned mount decides who may fetch a file, set
+> `cache_control: "private, no-cache"`. With the default, a shared cache may keep
+> the file and give it to anyone.
+
 ## Keys from the request
 
 `Plug.DiskServe` takes the storage key from the request path and answers
@@ -571,8 +599,9 @@ that host, and point the service's `base_url` at it. The plugs do not check the
 request host.
 
 Further headers, such as `Content-Security-Policy: sandbox`, 
-`Cross-Origin-Resource-Policy` or a different `Cache-Control`, can be set by 
-your own plug placed before the mount.
+`Cross-Origin-Resource-Policy`, can be set by your own plug placed before the
+mount. `Cache-Control` cannot: the plugs set it. For Disk, use the mount's
+`:cache_control`.
 
 ## One mount per policy
 

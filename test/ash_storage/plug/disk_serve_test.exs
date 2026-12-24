@@ -431,6 +431,71 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
   end
 
+  describe "Cache-Control" do
+    @secret "test-secret-32bytes!!!!!!!!!!!!!!"
+
+    # An answer of each status that carries the file or names it
+    defp cached(path, opts) do
+      %{status: 200} = whole = call(path, opts)
+
+      ranged = fn range ->
+        conn = %{conn(:get, path) | req_headers: [{"range", range}]}
+        DiskServe.call(conn, DiskServe.init([root: @root] ++ opts))
+      end
+
+      %{status: 206} = part = ranged.("bytes=0-1")
+      %{status: 416} = none = ranged.("bytes=99-")
+
+      conn = %{conn(:get, path) | req_headers: [{"if-none-match", "*"}]}
+      %{status: 304} = same = DiskServe.call(conn, DiskServe.init([root: @root] ++ opts))
+
+      {for(conn <- [whole, part, same], do: header(conn, "cache-control")), none}
+    end
+
+    test "is public on an unsigned mount and private on a signed one" do
+      assert {["public", "public", "public"], _} = cached("/hello.txt", [])
+
+      private = "private, no-cache"
+      signed = signed_path("hello.txt", @secret)
+      assert {[^private, ^private, ^private], _} = cached(signed, secret: @secret)
+    end
+
+    test "is the option's value where there is one" do
+      value = "public, max-age=31536000, immutable"
+
+      for {path, opts} <- [
+            {"/hello.txt", []},
+            {signed_path("hello.txt", @secret), [secret: @secret]}
+          ] do
+        assert {[^value, ^value, ^value], _} = cached(path, [cache_control: value] ++ opts)
+      end
+    end
+
+    test "is not sent with an answer that is not the file" do
+      # what a connection has before any plug
+      default = header(conn(:get, "/"), "cache-control")
+      opts = [cache_control: "public, max-age=60"]
+      {_, range_not_satisfiable} = cached("/hello.txt", opts)
+
+      for {conn, status} <- [
+            {call("/hello.txt", [secret: @secret] ++ opts), 403},
+            {call("/nonexistent.txt", opts), 404},
+            {request(:post, "/hello.txt", opts), 405},
+            {range_not_satisfiable, 416}
+          ] do
+        assert {conn.status, header(conn, "cache-control")} == {status, default}
+      end
+    end
+
+    test "init/1 refuses a value that is not a header value" do
+      for value <- [nil, "", :public, "public\r\nx: y", " public"] do
+        assert_raise ArgumentError, ~r/invalid :cache_control option/, fn ->
+          DiskServe.init(root: @root, cache_control: value)
+        end
+      end
+    end
+  end
+
   describe "keys that could reach outside the root" do
     setup do
       # root/ is the mount; secret.txt sits next to it.

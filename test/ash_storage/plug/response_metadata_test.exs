@@ -96,6 +96,16 @@ defmodule AshStorage.Plug.ResponseMetadataTest do
     end
   end
 
+  describe "header_value?/1" do
+    test "is printable ASCII without a space at either end" do
+      for value <- ["public", "x", "public, max-age=31536000, immutable"],
+          do: assert(ResponseMetadata.header_value?(value), value)
+
+      for value <- [nil, "", " ", :public, " public", "public ", "a\r\nb: c", "a\n", "a\tb", "é"],
+          do: refute(ResponseMetadata.header_value?(value), inspect(value))
+    end
+  end
+
   describe "disposition/3" do
     test "is inline only for allowlisted types and never when attachment is requested" do
       images = ResponseMetadata.inline_types!(:images)
