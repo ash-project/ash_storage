@@ -55,6 +55,12 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   given out valid. Mounts do not change. A service that still has `:secret` is
   reported when the blob resource compiles and by
   `AshStorage.Services.validate!/1`, and raises when it is used.
+- **Unsigned Disk URLs.** The URL of a new file is `<base_url>/<key>`, and its
+  download is named after the key. To name a download, add `?filename=` to
+  the URL yourself, or sign the URLs. On an unsigned mount the key's
+  extension now decides the content type before `?filename=`; if a `path`
+  function ends keys in the extension of another type than the file's,
+  change it, and sign the URLs of the files it has already named.
 
 ## Serving plugs now download by default
 
@@ -305,7 +311,8 @@ such as keys with a tenant prefix or from a `path` function, can be served. A
 URL of the old shape gets `404`. The URL calculations now pass the blob's
 filename and content type as the context's `:filename` and `:content_type`, and
 no longer set the undocumented `:original_filename` service option, which the
-Disk service no longer reads. The plug also resolves keys with the Disk service's
+Disk service no longer reads. (A key that ends in a known extension gets no
+`?filename=`; see "Procedures".) The plug also resolves keys with the Disk service's
 rules, so a symbolic link under the root that leads outside it, or that has an
 absolute target, is no longer served and gets `404`.
 

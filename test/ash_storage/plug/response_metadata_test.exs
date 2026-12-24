@@ -56,6 +56,17 @@ defmodule AshStorage.Plug.ResponseMetadataTest do
       assert ResponseMetadata.content_type(key: "abc.png", filename: "noext") == "image/png"
     end
 
+    test "prefers the key over a requested filename" do
+      type = &ResponseMetadata.content_type(key: &1, requested_filename: &2, fallback: "x/y")
+
+      assert type.("abc.png", "evil.html") == "image/png"
+      assert type.("abc", "photo.jpg") == "image/jpeg"
+      # an extension that says nothing about the type
+      assert type.("abc.v2", "photo.jpg") == "image/jpeg"
+      assert type.("abc.bin", "photo.jpg") == "image/jpeg"
+      assert type.("abc", "noext") == "x/y"
+    end
+
     test "prefers a declared type, ignoring generic and malformed ones" do
       assert ResponseMetadata.content_type(
                declared: "Image/PNG; charset=binary",

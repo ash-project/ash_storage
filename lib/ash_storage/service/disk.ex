@@ -12,11 +12,13 @@ defmodule AshStorage.Service.Disk do
   default they are sent as downloads; see the plug's `:inline` option and
   [Serving files](serving.md).
 
-  Without a `:url_secret`, `url/3` returns `<base_url>/<key>`. When a filename is
-  known, from the `AshStorage.Service.UrlOptions` (the URL calculations give
-  the blob's filename) or else the `:filename` option, it is added as a
-  `filename` query parameter, which the plug uses for the download name and
-  to guess the content type.
+  Without a `:url_secret`, `url/3` returns `<base_url>/<key>`. The key
+  of a new file ends in the extension of its content type, which the plug
+  goes by. For a key without a known extension, such as that of a file stored
+  before keys had one, the filename is added as a `filename` query parameter
+  when it is known, from the `AshStorage.Service.UrlOptions` (the URL
+  calculations give the blob's filename) or else the `:filename` option; the
+  plug guesses the content type from it and names the download after it.
 
   With a `:url_secret`, `url/3` returns `<base_url>/<key>?token=…`. The token
   covers the key, its expiry and, when they are
@@ -129,8 +131,8 @@ defmodule AshStorage.Service.Disk do
 
   `:url` with a `:base_url`. `:url_disposition` with a `:base_url` and a
   `:url_secret`: only the token can carry the disposition and the content type
-  to `AshStorage.Plug.DiskServe`. An unsigned URL carries the filename alone,
-  and the `:inline` option of the plug decides there.
+  to `AshStorage.Plug.DiskServe`. An unsigned URL carries the filename at
+  most, and the `:inline` option of the plug decides there.
   """
 
   use AshStorage.Service
@@ -662,8 +664,9 @@ defmodule AshStorage.Service.Disk do
     case Keyword.get(opts, :url_secret) do
       nil ->
         # A query parameter, not a path segment: a segment after the key could
-        # not be told apart from a key that contains `/`.
-        if filename,
+        # not be told apart from a key that contains `/`. A key that tells
+        # its type gets none, so that a cache sees one URL for the file.
+        if filename && is_nil(AshStorage.Plug.ResponseMetadata.path_type(key)),
           do: plain_url <> "?" <> URI.encode_query([{"filename", filename}]),
           else: plain_url
 

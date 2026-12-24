@@ -92,8 +92,9 @@ checksum has no `ETag`.
 `Plug.DiskServe` serves by storage key and does not look up the blob. The
 blob's recorded `content_type` and `filename` are used only where they
 reach the plug in the request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
-signed token when it has a `:url_secret` (see [Signed URLs](#signed-urls)) and the 
-filename as `?filename=` otherwise.
+signed token when it has a `:url_secret` (see [Signed URLs](#signed-urls)). An
+unsigned URL is `<base_url>/<key>`, and the key's extension gives the type; the
+filename is added as `?filename=` only when the key has no known extension.
 
 ## Serving blobs through the application
 
@@ -408,7 +409,7 @@ gives a type:
 | Mount | Sources, in order |
 |---|---|
 | signed | the token's content type, the extension of the token's filename, the key's extension |
-| unsigned | the extension of `?filename=`, the key's extension |
+| unsigned | the key's extension, the extension of `?filename=` |
 
 When none gives a type, the mount's `:content_type_fallback` is used (default
 `"application/octet-stream"`). A malformed or generic declared type, such as
@@ -416,15 +417,19 @@ When none gives a type, the mount's `:content_type_fallback` is used (default
 
 On a signed mount the issuer chooses these values: `AshStorage.Service.Disk`
 signs the blob's recorded content type and filename, so `:inline` also works
-for generated keys, which have no extension. The recorded type is what the
+for keys that have no extension. The recorded type is what the
 uploader declared; `nosniff` keeps the browser from reading the file as
 anything else, and the mount's `:inline` list still decides what renders.
 
-On an unsigned `Plug.DiskServe` mount the `filename` parameter is chosen by
-whoever makes the request. With an allowlist that only means choosing between a
-download and a type you declared safe. But if you list an active type such as
-`text/html` or `image/svg+xml` in `:inline` on such a mount, every file on it
-can be requested as that type. Sign the URLs of such a mount.
+On an unsigned `Plug.DiskServe` mount the key's extension decides, and a new
+file has the one of its content type (see
+[Extensions](storage-keys.md#extensions)). The `filename` parameter gives a type
+only to a key without a known extension, such as that of a file stored before
+keys had one. Whoever makes the request chooses it. With an allowlist that only means
+choosing between a download and a type you declared safe. But if you list an
+active type such as `text/html` or `image/svg+xml` in `:inline` on such a mount,
+every such file on it can be requested as that type. Sign the URLs of such a
+mount.
 
 ## Request parameters
 
@@ -432,8 +437,10 @@ On an unsigned mount:
 
 - `?disposition=attachment` forces a download. Any other value is ignored.
 - `?filename=` sets the download name, and on `Plug.DiskServe` its extension
-  chooses the content type (see above). The Disk service adds it to every
-  unsigned URL for which it knows the blob's filename.
+  gives the content type of a file whose key has no known extension (see
+  above). The Disk service adds it to the unsigned URLs of such files. Without
+  it the browser names a download after the key: add it to the URL to give a
+  download of a new file another name.
 
 A requester can change these, but cannot make a response render inline. On a
 signed mount both parameters are ignored: the token carries the disposition and
