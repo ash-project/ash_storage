@@ -220,7 +220,10 @@ defmodule AshStorage.UrlTest do
     test "signed Disk variant URLs of a has_many attachment sign each variant blob's metadata",
          %{tmp_dir: tmp_dir} do
       secret = "url-test-secret-32bytes!!!!!!!!!"
-      use_service({AshStorage.Service.Disk, root: tmp_dir, base_url: "/files", secret: secret})
+
+      use_service(
+        {AshStorage.Service.Disk, root: tmp_dir, base_url: "/files", url_secret: secret}
+      )
 
       {post, variants} = variant_post_with_notes!()
 

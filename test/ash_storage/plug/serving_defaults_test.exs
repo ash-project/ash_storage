@@ -68,7 +68,7 @@ defmodule AshStorage.Plug.ServingDefaultsTest do
       Application.put_env(:ash_storage, AshStorage.Test.Blob,
         services: [
           configurable:
-            {AshStorage.Service.Disk, root: @root, base_url: "/files", secret: @secret}
+            {AshStorage.Service.Disk, root: @root, base_url: "/files", url_secret: @secret}
         ]
       )
     end

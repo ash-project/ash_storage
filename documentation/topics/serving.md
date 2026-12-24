@@ -92,7 +92,7 @@ checksum has no `ETag`.
 `Plug.DiskServe` serves by storage key and does not look up the blob. The
 blob's recorded `content_type` and `filename` are used only where they
 reach the plug in the request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
-signed token when it has a `:secret` (see [Signed URLs](#signed-urls)) and the 
+signed token when it has a `:url_secret` (see [Signed URLs](#signed-urls)) and the 
 filename as `?filename=` otherwise.
 
 ## Serving blobs through the application
@@ -262,7 +262,7 @@ A service that cannot redirect as asked is never answered with the
 file instead: the answer is `502`, and the log names the blob's id and
 the capability that is missing or the error, never the URL or the token. A download
 over S3 or Azure without `presigned: true`, or over Disk without
-`:secret`, is such a case, since the object would be served with the
+`:url_secret`, is such a case, since the object would be served with the
 headers stored on it; an allowed type is redirected over any service
 with `:url`, and that origin, the bucket's host or a domain in front of
 it, must then not be one your application trusts.
@@ -275,7 +275,7 @@ The storage origin carries the decision only for a service that grants
   `rscd` and `rsct`), so it is enforced. Azure grants it when it signs the
   URL itself, not when it uses a configured SAS token.
 - A Disk URL leads to `AshStorage.Plug.DiskServe`. When the Disk service
-  signs URLs (has a `:secret`), the disposition, the filename and the
+  signs URLs (has a `:url_secret`), the disposition, the filename and the
   allowed content type travel in the token, and a forced download holds
   there, so inline rendering needs `inline:` on both mounts.
 - A Mirror grants it when its primary does.
@@ -291,14 +291,14 @@ the service gives the shorter of that and its own `:expires_in`, or no
 URL. So a file can be fetched for up to a minute after the token
 expired. Whoever gets the service's URL can use it without the
 application until it expires: the plug is not asked again. S3 and Azure
-with `presigned: true`, and Disk with `:secret`, sign the lifetime into
+with `presigned: true`, and Disk with `:url_secret`, sign the lifetime into
 the URL. Azure with `presigned: true` and a configured SAS token cannot:
 the token lives as it was made, and often covers the whole container, so
 it gives no URL and the redirect is `502`.
 
 A service whose URL is a lasting one, an unsigned URL or a public
 object's, gives that lasting URL to whoever is redirected: S3 and Azure
-without `presigned: true`, and Disk without `:secret`. Whoever has seen
+without `presigned: true`, and Disk without `:url_secret`. Whoever has seen
 it once can fetch the file for as long as it is stored, whatever the
 token said.
 
@@ -444,15 +444,15 @@ RFC 6266.
 ## Signed URLs
 
 A mount with a `:secret` serves only requests with a valid `token` parameter,
-as the Disk service with the same `:secret` builds them, in the URLs of the
+as the Disk service with the same value as its `:url_secret` builds them, in the URLs of the
 URL calculations and of `AshStorage.Operations.blob_url/2`:
 
     /files/covers/3f9a?token=v1.<payload>.<signature>
 
 A file under the root that has no blob row gets such a URL from the
 `url/3` of `AshStorage.Service.Disk`, called with an
-`AshStorage.Service.Context` of the mount's `:root` and `:secret` and the
-mount's path as `:base_url`.
+`AshStorage.Service.Context` of the mount's `:root`, its `:secret` as
+`:url_secret`, and its path as `:base_url`.
 
 The token is signed with HMAC-SHA256 and covers the storage key, the expiry
 and, when the issuer sets them, the disposition, the filename and the content
@@ -472,7 +472,8 @@ reach outside the store gets `404` before the token is checked.
 
 ### Secrets
 
-The `:secret` of a mount and of the Disk service is one of:
+The `:secret` of a mount, and the `:url_secret` and `:upload_secret` of the Disk
+service, are each one of:
 
 - a binary of at least 32 random bytes, for example from
   `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`;
@@ -512,7 +513,7 @@ defmodule MyApp.Secrets do
 end
 ```
 
-Give the Disk service the same MFA or capture. An anonymous function, such as
+Give the Disk service the same MFA or capture as its `:url_secret`. An anonymous function, such as
 `fn -> ... end`, works only where the options are built at runtime.
 
 To rotate a secret without breaking the URLs that are out:

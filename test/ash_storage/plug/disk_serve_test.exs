@@ -159,7 +159,7 @@ defmodule AshStorage.Plug.DiskServeTest do
     end
 
     test "serves a URL from Disk.url/3 with a filename" do
-      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", secret: @secret)
+      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", url_secret: @secret)
 
       conn =
         call(url!(AshStorage.Service.Disk, @hex_key, ctx, filename: "image.svg"), secret: @secret)
@@ -185,7 +185,7 @@ defmodule AshStorage.Plug.DiskServeTest do
 
     test "a requester cannot choose the content type (#68)" do
       File.write!(Path.join(@root, "flatkey"), "<script>alert(1)</script>")
-      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", secret: @secret)
+      ctx = AshStorage.Service.Context.new(root: @root, base_url: "", url_secret: @secret)
       opts = [secret: @secret, inline: ["text/html", "image/png"]]
       "/flatkey?" <> query = url!(AshStorage.Service.Disk, "flatkey", ctx)
 
@@ -329,7 +329,7 @@ defmodule AshStorage.Plug.DiskServeTest do
 
     test "a signed URL from Disk.url/3 is served" do
       root = tenant_root()
-      ctx = AshStorage.Service.Context.new(root: root, base_url: "", secret: @secret)
+      ctx = AshStorage.Service.Context.new(root: root, base_url: "", url_secret: @secret)
 
       conn =
         call(url!(AshStorage.Service.Disk, "tenant1/abc123", ctx), root: root, secret: @secret)
