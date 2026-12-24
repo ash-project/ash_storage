@@ -163,7 +163,7 @@ their documentation describes:
 
 | Behaviour | Callbacks |
 |---|---|
-| `AshStorage.Service` | `capabilities/1`, `upload/3`, `stream/3`, `head/2`, `delete/2`; optional `url/3` and `direct_upload/3` |
+| `AshStorage.Service` | `capabilities/1`, `upload/3`, `stream/3`, `head/2`, `delete/2`; optional `url/3`, `direct_upload/3` and `validate_options/2` |
 | `AshStorage.Analyzer` | `accept?/1`, `analyze/2` |
 | `AshStorage.Variant` | `accept?/1`, `transform/4` |
 

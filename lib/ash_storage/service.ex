@@ -294,5 +294,48 @@ defmodule AshStorage.Service do
   @callback head(key(), Context.t()) ::
               {:ok, head()} | {:error, AshStorage.Error.t()}
 
-  @optional_callbacks direct_upload: 3, url: 3
+  @doc """
+  Checks the options the service is defined with.
+
+  Optional. `AshStorage.Services.validate!/1` calls it for each service of a
+  blob resource, so that a wrong option fails the boot and not the first
+  upload, and the compiler calls it for each service defined in a
+  `services` section, where a problem is a compile warning. It is not
+  called when a service is used: an option that is wrong then is an error
+  of the callback that reads it. Nor is it called for a definition that is
+  not a `{module, options}` tuple with a keyword list, or whose module
+  cannot be loaded.
+
+  `context` is the one `c:capabilities/1` gets there: `:service` is the
+  name, `:blob_resource` the blob resource, and `:service_opts` the
+  options without `:tenant_opts`. There is no blob, actor or tenant.
+
+  `definitions` holds every service the blob resource declares, this one
+  included, by name: `{module, options}` as it is written, with
+  `:tenant_opts` where it has them, or `nil` for one without a definition,
+  or with one that is not well formed. At the boot these are the
+  definitions in effect, where the configuration wins over the section.
+  The compiler knows the section only, so there `nil` can be a service the
+  configuration defines. Options that come from the tenant are not known in
+  either place: look for `:tenant_opts` in this service's entry of
+  `definitions` before calling an option missing.
+
+  Return `:ok`, or `{:error, message}` or `{:error, messages}`, a list that
+  is not empty. A message goes on after the service's name, as in
+  `{:error, "needs a :bucket"}`, which the boot reports as
+  `MyApp.Storage.Blob: :primary needs a :bucket`. Put no option value in
+  one: it ends in the boot's error or the compiler's output, and the other
+  services' options in `definitions` can hold credentials.
+
+  Call no service and open no connection. A callback that raises, exits,
+  throws or returns something else is reported as a problem of the
+  service, by what it did and, for an exception, by the exception's name;
+  its message is left out, since it can show an option.
+  """
+  @callback validate_options(
+              Context.t(),
+              definitions :: %{atom() => {module(), keyword()} | nil}
+            ) :: :ok | {:error, String.t() | [String.t(), ...]}
+
+  @optional_callbacks direct_upload: 3, url: 3, validate_options: 2
 end
