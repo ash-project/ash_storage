@@ -260,7 +260,7 @@ defmodule AshStorage.Plug.Blobs do
   defp serve(conn, opts) do
     with {:ok, token} <- token(conn.path_info),
          {:ok, claims} <- verify(token, opts),
-         scope = %Scope{tenant: claims["n"], authorize?: false},
+         scope = Scope.unauthorized(%Scope{tenant: claims["n"]}),
          {:ok, source} <- read(claims, scope, opts),
          {:ok, blob} <- variant(source, claims, scope, opts),
          {:ok, service} <- service(blob, scope) do

@@ -204,6 +204,9 @@ Before it deletes a blob, the library checks whether another attachment still
 uses it; that check counts every row in the caller's tenant, whatever the
 caller may read.
 
+This also works in a domain with `authorize :always`: such checks run there
+without authorization, and `authorize?: false` from a caller is still refused.
+
 ## Generated actions
 
 On the host resource, AshStorage generates the update actions `attach_<name>`,

@@ -106,12 +106,29 @@ defmodule AshStorage.Pipeline.Scope do
   def put_new_tenant(%__MODULE__{} = scope, _tenant), do: scope
 
   @doc """
+  The scope of calls that no policy decides, such as whether another row
+  references a blob. A domain with `authorize :always` refuses
+  `authorize?: false` unless the call has Ash's own private `internal?`. A
+  caller's `authorize?: false` comes in as a field of the scope and does not
+  get it, so such a domain still refuses the caller.
+  """
+  @spec unauthorized(t()) :: t()
+  def unauthorized(%__MODULE__{context: context} = scope) do
+    context = context || %{}
+    private = Map.put(context[:private] || %{}, :internal?, true)
+    %{scope | authorize?: false, context: Map.put(context, :private, private)}
+  end
+
+  @doc """
   Options for `Ash.read/2`, `Ash.create/3` and the like. `actor`, `tenant`
   and `context` are always present; `authorize?` and `tracer` only when set.
-  The context marks the call as the library's own (see `context/1`).
+  The context marks the call as the library's own (see `context/1`). With
+  `authorize?: false` in `extra` the scope is `unauthorized/1`.
   """
   @spec to_opts(t(), keyword()) :: keyword()
   def to_opts(%__MODULE__{} = scope, extra \\ []) do
+    scope = if extra[:authorize?] == false, do: unauthorized(scope), else: scope
+
     [actor: scope.actor, tenant: scope.tenant, context: context(scope)]
     |> put_set(:authorize?, scope.authorize?)
     |> put_set(:tracer, scope.tracer)
