@@ -19,7 +19,7 @@ defmodule Demo.Page do
     has_one_attached :cover_image do
       analyzer Demo.Analyzers.FileInfo
 
-      analyzer Demo.Analyzers.ImageDimensions, analyze: :oban
+      analyzer AshStorage.Analyzers.ImageDimensions, analyze: :oban
     end
 
     has_many_attached :documents do
