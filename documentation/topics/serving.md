@@ -1,25 +1,256 @@
 # Serving files
 
-This guide covers where the URLs of attachments point, the plugs that
-serve stored files over HTTP, the response headers they send, and how to
-choose what may render in the browser.
+Once a file is attached, a browser needs a URL for it, and something has to
+answer at that URL. This guide starts with public files on the local disk, then
+adds signed URLs for private files, and then shows how to serve files through
+your application.
+
+| You want to | Read |
+|---|---|
+| show public files that are stored on Disk | [Public files on Disk](#public-files-on-disk) |
+| give out URLs that expire, for files on Disk | [Signed URLs](#signed-urls) |
+| let S3 or Azure send the files | [Files on S3 and Azure](#files-on-s3-and-azure) |
+| keep the storage service out of sight, or make variants on the first request | [Serving blobs through the application](#serving-blobs-through-the-application) |
+
+## Public files on Disk
+
+`AshStorage.Plug.DiskServe` sends the files that `AshStorage.Service.Disk`
+stores. You need two things: a `base_url` on the service, which its URLs start
+with, and the plug mounted at that path.
+
+```elixir
+# in the blob resource
+services do
+  service :local, {AshStorage.Service.Disk, root: "priv/storage", base_url: "/files"}
+end
+```
+
+```elixir
+# in the router
+forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage"
+```
+
+The `root` is the same directory in both places. A relative one is looked up
+from the directory the application was started in, so use an absolute path in a
+release. In a Phoenix router, put the `forward` outside of `scope "/", MyAppWeb`,
+which would add `MyAppWeb` to the name of the plug.
+
+Now load the attachment's URL and put it in a page:
+
+```elixir
+post = Ash.load!(post, :cover_image_url)
+post.cover_image_url
+#=> "/files/3f9a….jpg"
+```
+
+```heex
+<img src={@post.cover_image_url} />
+```
+
+Set `base_url` to a full URL, such as `"https://example.com/files"`, when the
+URLs are used outside of your site, in emails for example.
+
+These URLs are public. Anyone who has one can fetch the file for as long as it
+is stored. For files that not everyone may see, use [signed URLs](#signed-urls).
+
+### Showing files in the browser
+
+An `<img>` tag shows an image whatever the mount says. A link is different: by
+default, every file that is opened from a link is downloaded. List the content
+types that the browser may show instead with `:inline`:
+
+```elixir
+forward "/files", AshStorage.Plug.DiskServe,
+  root: "priv/storage",
+  inline: :images
+```
+
+| `:inline` | Types the browser may show |
+|---|---|
+| `:none` (default) | none |
+| `:images` | PNG, JPEG, GIF and WebP |
+| `:documents` | the images, and PDF |
+| `["image/png", "text/plain"]` | the types in the list |
+
+> #### Leave SVG and HTML out {: .warning}
+>
+> SVG, HTML and XML files can run scripts, with access to the cookies and pages
+> of the site that serves them. List them only for files that you wrote yourself.
+> A PDF opens in the browser's viewer and cannot do that, so `:documents` has it.
+
+### What `DiskServe` sends
+
+| Header | Value |
+|---|---|
+| `Content-Type` | the type of the key's extension, such as `image/jpeg` for `.jpg`. `text/*` types have `charset=utf-8` |
+| `Content-Disposition` | `inline` for a type in `:inline`, otherwise `attachment` |
+| `Cache-Control` | `public`, or the mount's `:cache_control` |
+| `ETag`, `Last-Modified` | from the time the file was written and its size |
+| `Accept-Ranges` | `bytes` |
+| `X-Content-Type-Options` | `nosniff`, on every response |
+
+| Status | When |
+|---|---|
+| `200` | the file |
+| `206` | the part that a `Range` header asks for, so video players can seek |
+| `304` | the browser has the file already |
+| `403` | the mount has a `:secret`, and the URL's token is missing or not valid |
+| `404` | there is no such file |
+| `405` | the method is not `GET` or `HEAD` |
+| `416` | the `Range` starts after the end of the file |
+
+New files get a key that ends in the extension of their content type, so you do
+not need to tell the plug which type a file has. See
+[Keys without an extension](#keys-without-an-extension) for the files that do
+not.
+
+### Caching
+
+`Cache-Control: public` lets browsers and shared caches, such as a CDN, keep a
+file, but does not say for how long. A new file always gets a new key, so the
+file behind a URL never changes, and you can let caches keep it for good:
+
+```elixir
+forward "/files", AshStorage.Plug.DiskServe,
+  root: "priv/storage",
+  inline: :images,
+  cache_control: "public, max-age=31536000, immutable"
+```
+
+A cache that kept a file goes on serving it after you purge the file.
+
+> #### Checks in front of the mount {: .warning}
+>
+> If a plug in front of the mount decides who may fetch a file, set
+> `cache_control: "private, no-cache"`. Otherwise a shared cache may keep the
+> file and give it to anyone.
+
+## Signed URLs
+
+For private files, sign the URLs. A signed URL works until it expires, and
+nobody can change it to reach another file. Give the service a `:url_secret`,
+and the mount the same value as its `:secret`:
+
+```elixir
+# in the blob resource
+services do
+  service :documents,
+          {AshStorage.Service.Disk,
+           root: "priv/documents",
+           base_url: "/documents",
+           url_secret: {MyApp.Secrets, :documents, []},
+           expires_in: 600}
+end
+```
+
+```elixir
+# in the router
+forward "/documents", AshStorage.Plug.DiskServe,
+  root: "priv/documents",
+  secret: {MyApp.Secrets, :documents, []},
+  inline: :documents
+```
+
+```elixir
+defmodule MyApp.Secrets do
+  def documents, do: Application.fetch_env!(:my_app, :documents_secret)
+end
+```
+
+```elixir
+# config/runtime.exs
+config :my_app, :documents_secret, System.fetch_env!("DOCUMENTS_SECRET")
+```
+
+You load the URLs as before. They now carry a token:
+
+```elixir
+contract = Ash.load!(contract, :scan_url, actor: current_user)
+contract.scan_url
+#=> "/documents/3f9a….pdf?token=v1…."
+```
+
+Your policies decide who gets a URL, when it is loaded; see
+[Reads](authorization.md#reads). After that the mount does not ask who is
+fetching: whoever has the URL can use it until it expires. Keep `:expires_in`
+short. It is in seconds, and an hour by default.
+
+The mount sends what is in the tables above, with these differences:
+
+- A request without a valid token gets `403`. That covers a token that has
+  expired, was changed, was signed with another secret, or is for another file.
+- `Cache-Control` is `private, no-cache`: only the browser keeps the file, and
+  it asks again each time. `:cache_control` replaces this too.
+- The token carries the blob's content type and filename. The file is sent with
+  that type, and a download has the name it was attached with.
+
+### Secrets
+
+A `:secret` or `:url_secret` is one of:
+
+- a string of at least 32 random bytes, for example from
+  `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`;
+- a list of such strings, to [change the secret](#changing-a-secret);
+- a `{module, function, args}` tuple, or a function without arguments, that
+  returns one of these. It is called each time a URL is signed or checked.
+
+Use a tuple in a Phoenix router, as above. The options of `forward` are
+evaluated when the router is compiled, so `System.get_env/1` there reads the
+variable at build time, and `fn -> … end` does not compile. A capture such as
+`&MyApp.Secrets.documents/0` works as well.
+
+> #### A secret that is `nil` turns signing off {: .warning}
+>
+> With `secret: nil` a mount is unsigned, and serves every file under its root to
+> anyone. That is what `secret: System.get_env("DOCUMENTS_SECRET")` gives when the
+> variable is not set. A tuple or a function that returns `nil` is safe: a request
+> with a token raises, and one without a token gets `403`.
+
+## Files on S3 and Azure
+
+S3 and Azure Blob Storage send the files themselves, so you do not mount a plug.
+The URLs you load point at the service.
+
+For public files, the bucket or container has to allow public reads. Set
+`:public_base_url` when a CDN or a custom domain is in front of it; the name of
+the bucket or container is not added to it:
+
+```elixir
+service :images,
+        {AshStorage.Service.S3,
+         bucket: "my-images",
+         region: "eu-west-1",
+         public_base_url: "https://images.example.com",
+         cache_control: "public, max-age=31536000, immutable"}
+```
+
+For private files, set `presigned: true`, and the URLs are signed and expire:
+
+```elixir
+service :documents,
+        {AshStorage.Service.S3,
+         bucket: "my-documents",
+         region: "eu-west-1",
+         presigned: true,
+         expires_in: 600}
+```
+
+`AshStorage.Service.AzureBlob` takes `:public_base_url`, `:cache_control`,
+`:presigned` and `:expires_in` as well. Without `:expires_in`, a signed URL is
+valid for a day on S3 and for an hour on Azure.
+
+The service sends each file with the content type and the `:cache_control` that
+were stored with it. A new `:cache_control` applies to the files that you upload
+from then on. No `:inline` list applies here, so the browser shows every type it
+can. To make a link a download, see [Download links](#download-links).
 
 ## Two ways to serve
 
-The URL calculations, `<name>_url`, `<name>_urls` and the attachment
-resource's `url`, point either at the service or at the application:
-
-- **Through the service**, `serve_through :service`, the default: the URL
-  the blob's service makes, such as a presigned S3 or Azure URL or a URL of
-  `AshStorage.Plug.DiskServe` for Disk with `:base_url`. The browser
-  fetches the file from there.
-- **Through the application**, `serve_through :app`: a signed URL under
-  the blob resource's `base_url`, which `AshStorage.Plug.Blobs` answers by
-  reading the blob's row and streaming the file from its service. See
-  [Serving blobs through the application](#serving-blobs-through-the-application).
-
-Declare [`serve_through`](../dsls/DSL-AshStorage.md#storage-serve_through) in the `storage` section for every attachment of a resource,
-and on an attachment to override the section:
+So far every URL has pointed at the storage service. The alternative is a URL
+that points at your application, which reads the file from the service and sends
+it on. Choose with
+[`serve_through`](../dsls/DSL-AshStorage.md#storage-serve_through), for all
+attachments of a resource or for one of them:
 
 ```elixir
 storage do
@@ -30,585 +261,412 @@ storage do
 end
 ```
 
-| Declared | The blob's service grants `:url` | The calculations return |
-|---|---|---|
-| `:app` | either | the application URL |
-| `:service`, or nothing | yes | the service's URL |
-| `:service`, or nothing | no | the application URL when the blob resource has a `base_url`; else the calculation fails with `AshStorage.Error.Unsupported` |
+| `serve_through` | The URL points at |
+|---|---|
+| `:service` (default) | the storage service, or `DiskServe` for files on Disk |
+| `:app` | `AshStorage.Plug.Blobs` in your application |
 
-So a service that makes no URLs, such as Disk without `:base_url` or a
-custom service that does not grant `:url`, is served through the
-application once the blob resource has a `base_url` and the plug is
-mounted, with no `serve_through`. An application URL needs the blob
-resource's `base_url` and `signing_secret`; without either, the
-calculation fails with `AshStorage.Error.Invalid`, for every record it is
-loaded on. An application URL from a calculation carries no
-disposition, so the mount's `:inline` list decides, and it is valid for
-the blob resource's `app_url_lifetime`. For a download link or another
-lifetime, call `AshStorage.Operations.blob_url/2` with
-`serve_through: :app`: it takes a blob, does not read the attachment's
-`serve_through`, and without the option returns the service's URL where
-the service makes one.
+The default suits most applications: S3 and Azure send the files without yours,
+and `DiskServe` sends a file without reading it into memory. Serve through the
+application when:
 
-How to choose. Through the service, a download does not pass through
-the application. Through the application, the browser sees only the
-application's host, a service without URLs can serve, and the response
-headers come from the blob's row and the mount, not from the service;
-each download passes through the application and, on S3 and Azure,
-holds a connection of the service's read pool while it lasts (see
-[Serving blobs through the application](#serving-blobs-through-the-application)).
-Either way, a URL is not checked against who fetches it (see
-[Reads](authorization.md#reads)).
+- the browser should see only your host, not the storage service's;
+- you want `:inline` and the filename to work the same on every service;
+- a [variant](variants.md#on-demand) should be made on the first request.
 
-Variant URLs, `<name>_<variant>_url` and `<name>_<variant>_urls`, point
-where the attachment's URLs point, by the same table. Through the
-application they lead to the variant, which the first request to it
-generates (see
-[Variants through the application](#variants-through-the-application));
-at the service they are `nil` until the variant is ready. Loading them
-generates nothing; see [Variants](variants.md#loading-variant-urls).
+A service that makes no URLs, such as Disk without a `base_url`, is served
+through the application without `serve_through :app`, once the blob resource is
+set up as in the next section. Until the blob resource has a `base_url`, loading
+the URL fails with `AshStorage.Error.Unsupported`.
 
-Rows of files uploaded directly before 1.0 can hold a `byte_size` that the
-client declared and nothing checked. One such row recorded `0`, from an
-upload that declared no size: `Plug.Blobs` serves it as an empty file,
-`200` with `Content-Length: 0`. The plug sends the row's size as
-`Content-Length`, so any such file is cut at that size when it is
-longer, its response fails part-way when it is shorter, and an empty one
-gets `502`; the plug logs each with the blob's id. Check such rows
-before serving them through the application. Correcting such a row
-does not change its `ETag`, which is the row's checksum when it has one
-and does not depend on the size: a client that kept a copy and asks
-again with that `ETag` in `If-None-Match` gets `304`. A row without a
-checksum has no `ETag`.
-
-## The plugs
-
-- `AshStorage.Plug.DiskServe` serves files written by `AshStorage.Service.Disk`, using `send_file`.
-- `AshStorage.Plug.Blobs` serves a blob, found by its row, at a signed URL
-  from the URL calculations or `AshStorage.Operations.blob_url/2`, or
-  redirects to the service's URL for it. See
-  [Serving blobs through the application](#serving-blobs-through-the-application).
-
-`Plug.DiskServe` serves by storage key and does not look up the blob. The
-blob's recorded `content_type` and `filename` are used only where they
-reach the plug in the request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
-signed token when it has a `:url_secret` (see [Signed URLs](#signed-urls)). An
-unsigned URL is `<base_url>/<key>`, and the key's extension gives the type; the
-filename is added as `?filename=` only when the key has no known extension.
+The URLs of an attachment's variants point to the same place as the
+attachment's. See [Loading variant URLs](variants.md#loading-variant-urls).
 
 ## Serving blobs through the application
 
-`AshStorage.Plug.Blobs` serves the blobs of one blob resource. Mount it,
-and give the blob resource a `signing_secret` and the same path as its
-`base_url`:
+`AshStorage.Plug.Blobs` serves the files of one blob resource, from any service.
+Give the blob resource a `signing_secret`, which signs the URLs, and the path of
+the mount as its `base_url`:
 
 ```elixir
-# router
-forward "/storage/blobs", AshStorage.Plug.Blobs,
-  blob_resource: MyApp.Storage.Blob,
-  inline: ["image/png", "image/jpeg", "application/pdf"]
-
-# blob resource
+# in the blob resource
 blob do
-  signing_secret fn -> Application.fetch_env!(:my_app, :blob_signing_secret) end
+  signing_secret {MyApp.Secrets, :blob_signing_secret, []}
   base_url "/storage/blobs"
   app_url_lifetime {10, :minute}
 end
 ```
 
-`base_url` is a path, or an absolute URL such as
-`"https://files.example.com/storage/blobs"` when the plug answers on
-another host. A `base_url` in the application's configuration for the
-blob resource wins over the one in the section, so that the host can
-differ between environments:
+```elixir
+# in the router
+forward "/storage/blobs", AshStorage.Plug.Blobs,
+  blob_resource: MyApp.Storage.Blob,
+  inline: :images
+```
+
+The URLs of attachments with `serve_through :app` now lead there:
 
 ```elixir
+user = Ash.load!(user, :avatar_url)
+user.avatar_url
+#=> "/storage/blobs/v1.…/me.png"
+```
+
+Without a `base_url` or a `signing_secret`, loading the URL fails with
+`AshStorage.Error.Invalid`.
+
+As with signed URLs, your policies apply when the URL is loaded, and whoever has
+the URL can use it until it expires. That is `app_url_lifetime`, an hour by
+default. To also check who is fetching, put a plug of yours in front of the
+mount.
+
+For a single URL, call `AshStorage.Operations.blob_url/2`. It takes the blob,
+does not look at the attachment's `serve_through`, and can set another lifetime:
+
+```elixir
+user = Ash.load!(user, avatar: :blob)
+
+{:ok, url} =
+  AshStorage.Operations.blob_url(user.avatar.blob, serve_through: :app, expires_in: 60)
+```
+
+When the host differs between environments, set the `base_url` in the
+configuration, where it wins over the one in the resource. The blob resource needs
+`otp_app: :my_app` for this:
+
+```elixir
+# config/runtime.exs
 config :my_app, MyApp.Storage.Blob, base_url: "https://files.example.com/storage/blobs"
 ```
 
-The plug needs the `signing_secret`: without one `init/1` raises, which
-under a Phoenix router is on each request to the mount. It does not need
-`base_url`, which only the URLs use.
-`AshStorage.Operations.blob_url/2` makes a URL:
+### Mounting before `Plug.Head`
+
+A Phoenix endpoint runs `Plug.Head` before the router, and it turns every `HEAD`
+request into a `GET`. The mount above then reads the whole file from the service
+to answer a `HEAD`, and the server throws the body away. If you get many `HEAD`
+requests, from link previews or a CDN for example, mount the plug in the endpoint
+instead, before `Plug.Head`:
 
 ```elixir
-{:ok, url} = AshStorage.Operations.blob_url(blob, serve_through: :app)
-# "/storage/blobs/v1.<payload>.<signature>/report.pdf"
+defmodule MyAppWeb.Files do
+  use Plug.Router
+
+  plug :match
+  plug :dispatch
+
+  forward "/storage/blobs",
+    to: AshStorage.Plug.Blobs,
+    init_opts: [blob_resource: MyApp.Storage.Blob, inline: :images]
+
+  match _, do: conn
+end
 ```
 
-A URL is `<mount>/<token>/<name>`: the token is signed with the
-`signing_secret`, for serving blobs only, and names the blob, its blob
-resource and its tenant, and when asked for one, a disposition. It is
-not encrypted: whoever holds the URL can read what it names, the blob's
-primary key among it. The last segment is the blob's filename, for people and
-logs; the plug does not read it, and a filename of `.` or `..` is `_`
-there. A URL is valid for the blob resource's `app_url_lifetime`, an
-hour by default, unless `:expires_in` says otherwise. A mount's
-`:max_lifetime_seconds` has to allow at least that long, and `init/1`
-raises when it does not, which under a Phoenix router is on each request
-to the mount; a URL made with a longer `:expires_in` gets `403`. The
-token is in the path, not in a query, so that a cache keys on it and a
-relative link beside it keeps it. It also ends up in request logs, for
-as long as it is valid.
+```elixir
+# in the endpoint
+plug MyAppWeb.Files
+plug Plug.MethodOverride
+plug Plug.Head
+```
 
-Whoever holds a URL can fetch the file until it expires: the plug does
-not ask who is fetching. A request:
+There a `HEAD` is answered from the blob's row, without asking the service.
+`DiskServe` reads no file for a `HEAD` wherever you mount it.
 
-| Request | Answer |
+### What `Blobs` sends
+
+The headers come from the blob's row, not from the storage service:
+
+| Header | Value |
 |---|---|
-| a method other than `GET` and `HEAD` | `405` |
-| no token below the mount, or more than a name after it | `404` |
-| a token that does not verify, has expired, was issued for longer than `:max_lifetime_seconds`, or names another blob resource | `403` |
-| a blob that is missing in the token's tenant, or not `:stored` | `404` |
-| a blob whose service cannot be resolved | `502`, logged |
-| an `If-None-Match` that matches the `ETag`, or is `*` | `304` |
-| a `Range` on a `GET` that cannot be satisfied, such as one that starts past the end | `416` with `Content-Range: bytes */<size>` |
-| a service that has no file for the blob | `404`, logged |
-| any other error of the service before the first chunk | `502`, logged |
-| a file that is empty where the row has a size | `502`, logged |
+| `Content-Type` | the blob's content type, with `charset=utf-8`. Without one, the type of the filename's extension |
+| `Content-Disposition` | `inline` for a type in `:inline`, otherwise `attachment`, with the blob's filename |
+| `Content-Length` | the blob's `byte_size` |
+| `Cache-Control` | `private, no-cache`: only the browser keeps the file, and it asks again each time |
+| `ETag` | the blob's checksum, when it has one. There is no `Last-Modified` |
+| `Accept-Ranges` | `bytes`, when the service can read a part of a file, as Disk, S3 and Azure can |
+| `Referrer-Policy` | `no-referrer`, because the URL is the key to the file |
+| `X-Content-Type-Options` | `nosniff`, on every response |
 
-`403`, `404`, `416`, `500`, `502` and `503` carry
-`Cache-Control: no-store` and a body that names only the status; the
-detail of an error is logged. An exception is raised to the server,
-which answers it.
+| Status | When |
+|---|---|
+| `200` | the file |
+| `206` | the part that a `Range` header asks for |
+| `302` | the mount [redirects to the service](#redirecting-to-the-service) |
+| `304` | the browser has the file already |
+| `403` | the token is not valid, has expired, or is for another blob resource |
+| `404` | there is no token, no such blob, or no file for it |
+| `405` | the method is not `GET` or `HEAD` |
+| `416` | the `Range` starts after the end of the file |
+| `500` | a variant could not be generated |
+| `502` | the storage service failed |
+| `503` | the variant is still being generated |
 
-The blob is read as the library reads it, without authorization and
-whatever the blob resource's primary read is.
-
-The headers come from the blob's row, not from the URL: the content
-type, `Content-Disposition` with the filename, `Content-Length` from its
-`byte_size`, `ETag` from its checksum when it has one,
-`X-Content-Type-Options: nosniff` and
-`Cache-Control: private, no-cache`. A browser may keep the file and asks
-again with the `ETag`, which gets `304` while the blob is the same; a
-shared cache does not keep what a signed URL returned. They also carry
-`Referrer-Policy: no-referrer`: the token is in the path, and a document
-shown in the page would otherwise hand its URL to whatever it links to.
-The mount's `:inline` list decides what renders in the page; a URL can
-ask for a download, never for inline. A `HEAD` is answered from the row,
-without asking the service.
-
-When the service grants `:range` and the row has a `byte_size`, the
-response says `Accept-Ranges: bytes`, and one range on a `GET`,
-`bytes=first-last`, `bytes=first-` or `bytes=-length`, is answered with
-`206` and `Content-Range`. Several ranges, a service without `:range`,
-and any range of an empty file get the whole file with `200`. An
-`If-Range` is honoured against the `ETag`; a date never matches, since
-the plug sends no `Last-Modified`. A `HEAD` weighs neither `Range` nor
-`If-Range`: it gets `200` with the whole length. `If-Match` and
-`If-Unmodified-Since` are not weighed.
-
-The body is sent as the service reads it. A failure of the service after
-the first chunk, and a file that ends before the row's `byte_size`, leave
-the response incomplete, so a client gets fewer bytes than
-`Content-Length` announced and never a file that looks complete; the
-second is logged with the blob's id. A file that runs past its
-`byte_size` is cut there and logged. Under Bandit 1.15.0 with curl 8.7.1,
-with a file of three chunks of 64 KiB that failed after two, the
-connection closed at once over HTTP/1.0 and HTTP/1.1: curl reported
-`transfer closed with 65536 bytes remaining to read`, and Req, over
-HTTP/1.1, returned `%Req.TransportError{reason: :closed}`. Over HTTP/2
-the stream was neither ended nor reset, and curl reported
-`Transferred a partial file` only when the connection closed, 60 seconds
-later in the run. A file that ended after two chunks gave the same. This
-was not run behind Cowboy.
-
-On S3 and Azure each download holds one connection of the service's read
-pool until the client has the file, and for as long as the server waits
-on a client that stopped reading: whoever holds valid URLs can hold the
-pool. With `:read_pool_size` downloads open, further reads of that
-service wait `:read_pool_timeout` and fail with
-`AshStorage.Error.Unavailable`: the plug answers `502`, and whole reads
-such as analyses and variants fail too. Raise `:read_pool_size`, or keep
-`app_url_lifetime` short, or redirect.
+A response from `403` up, other than `405`, has `Cache-Control: no-store` and a
+body that names only the status. When the service fails or has no file for a
+blob, the details are in your log, with the blob's id.
 
 ### Redirecting to the service
 
-With `:redirect`, a `GET` for a blob whose row names one of the listed
-services gets `302` to the service's URL, and the browser fetches the
-file from the service:
+You can keep the application's URLs without sending the files through the
+application. List services in `:redirect`, and the plug checks the token and then
+sends the browser on to the service's URL:
 
 ```elixir
 forward "/storage/blobs", AshStorage.Plug.Blobs,
   blob_resource: MyApp.Storage.Blob,
   inline: :images,
-  redirect: [:primary]
+  redirect: [:documents]
 ```
 
-A blob of another service is sent as above. `init/1` raises for a name
-the blob resource does not declare; it does not ask what the service
-grants, since `config/runtime.exs` may change its definition.
+The mount still decides whether a file is shown or downloaded, and what the
+download is called. The service's URL has to carry that decision, and only a
+signed URL can:
 
-The URL is the token's, carried on: the plug reads the row, checks the
-token and decides the disposition as it does for a file it sends, from
-the row's content type and filename, the mount's `:inline` and a
-download the token asks for, and passes the decision to the service's
-`url/3` as an `AshStorage.Service.UrlOptions`. A redirected file does not
-pass through the application, and holds no connection of the read pool.
+| Service | Types in `:inline` | Downloads |
+|---|---|---|
+| S3 or Azure with `presigned: true` | `302` | `302` |
+| Disk with `:base_url` and `:url_secret` | `302` | `302` |
+| S3, Azure or Disk with unsigned URLs | `302` | `502` |
+| Azure with `presigned: true` and a configured SAS token | `502` | `502` |
+| a service that makes no URLs | `502` | `502` |
 
-| Request | Answer |
-|---|---|
-| a blob of a listed service | `302` to the service's URL |
-| a download, and a service that does not grant `:url_disposition` | `502`, logged |
-| a type in `:inline`, and a service that does not grant `:url_disposition` | `302`; the service sends the file with the headers stored on it |
-| a service that does not grant `:url` | `502`, logged |
-| a service that gives no URL within the limit, as Azure with a configured SAS token | `502`, logged |
-| a service whose `url/3` gives an error, or something other than a URL | `502`, logged |
-| a service that has no file for the blob | `404`, logged |
-| an `If-None-Match` that matches the `ETag`, or is `*` | `304`, before any redirect |
-| a `HEAD` | `200` from the row, as above, without a redirect |
-| a `Range` | `302`; the service answers the range, and the plug sends no `416` |
+A file that the service cannot send as asked is not sent some other way: the
+answer is `502`, and the log says what the service lacks. For Disk, the
+redirect leads to a `DiskServe` mount, so give that mount the same `:inline`
+list. A Mirror redirects as its primary does.
 
-A service that cannot redirect as asked is never answered with the
-file instead: the answer is `502`, and the log names the blob's id and
-the capability that is missing or the error, never the URL or the token. A download
-over S3 or Azure without `presigned: true`, or over Disk without
-`:url_secret`, is such a case, since the object would be served with the
-headers stored on it; an allowed type is redirected over any service
-with `:url`, and that origin, the bucket's host or a domain in front of
-it, must then not be one your application trusts.
+A few things to know before you turn it on:
 
-The storage origin carries the decision only for a service that grants
-`:url_disposition`:
-
-- S3 and Azure with `presigned: true` sign it into the URL (S3's
-  `response-content-disposition` and `response-content-type`, Azure's
-  `rscd` and `rsct`), so it is enforced. Azure grants it when it signs the
-  URL itself, not when it uses a configured SAS token.
-- A Disk URL leads to `AshStorage.Plug.DiskServe`. When the Disk service
-  signs URLs (has a `:url_secret`), the disposition, the filename and the
-  allowed content type travel in the token, and a forced download holds
-  there, so inline rendering needs `inline:` on both mounts.
-- A Mirror grants it when its primary does.
-
-The redirect carries `Cache-Control: no-store`,
-`Referrer-Policy: no-referrer` and no `ETag`, so that no cache keeps the
-service's URL in place of the application's.
-
-A service's URL that expires does not outlive the token, but it lives at
-least 60 seconds: the plug passes what is left of the token, or 60
-seconds when less is left, as the `expires_in` of the URL options, and
-the service gives the shorter of that and its own `:expires_in`, or no
-URL. So a file can be fetched for up to a minute after the token
-expired. Whoever gets the service's URL can use it without the
-application until it expires: the plug is not asked again. S3 and Azure
-with `presigned: true`, and Disk with `:url_secret`, sign the lifetime into
-the URL. Azure with `presigned: true` and a configured SAS token cannot:
-the token lives as it was made, and often covers the whole container, so
-it gives no URL and the redirect is `502`.
-
-A service whose URL is a lasting one, an unsigned URL or a public
-object's, gives that lasting URL to whoever is redirected: S3 and Azure
-without `presigned: true`, and Disk without `:url_secret`. Whoever has seen
-it once can fetch the file for as long as it is stored, whatever the
-token said.
-
-For a variant, the plug finds, waits for or generates the variant as
-below, and redirects by the variant's row.
-
-A page that fetches the URL by script, rather than in a link or an
-`<img>`, follows the redirect to the storage origin, which must then
-allow the page's origin with CORS.
+- A signed service URL lives as long as the rest of the token, or the service's
+  `:expires_in` when that is shorter. When the token has less than a minute left
+  it lives a minute, so a file can be fetched for a short time after the token
+  expired.
+- An unsigned service URL does not expire. Whoever is redirected to it can go on
+  using it for as long as the file is stored.
+- A script that fetches the file, rather than a link or an `<img>`, follows the
+  redirect to the service. The service must then allow your site with CORS.
 
 ### Variants through the application
 
-A URL can name a variant of a blob: its token names the source blob,
-and the host resource, the attachment and the variant that declare it.
-The variant URL calculations give such URLs where the attachment's URLs
-go through the application, valid for the blob resource's
-`app_url_lifetime`. For such a URL the plug reads the source blob as
-above, then:
-
-| Step | Answer |
-|---|---|
-| the host, the attachment or the variant is not declared any more | `404` |
-| the source's service cannot be resolved | `502`, logged, as for the blob |
-| the variant does not accept the source's content type | `404` |
-| the variant is ready | the variant's file, with the headers of the variant's row, as above |
-| the variant failed and is not due again, or is not applicable to the source | `404` |
-| another call is generating it | the request waits, reading the row every 250 ms, for up to `:variant_wait_seconds` (15 by default); then `503` with `Retry-After: 5` |
-| no call has generated it | the request generates it, then sends it; a source whose service has no file for it is `404`, logged, as for the blob, another failure `500`, logged, and the variant is `:failed` |
-
-The declaration is looked up among the hosts of the blob resource's
-attachment resources, by name; no atom is made from the token. A wait
-holds no lock and no transaction open. A variant that becomes ready
-during the wait is sent; one that fails is `404`; one whose row goes
-away is generated by the request, within the same wait. A source that
-goes while the request waits or generates is `404`, as a missing blob
-is. A failed variant
-is tried again by a request once the blob resource's `variant_timeout`
-has passed since the failure. A `HEAD` runs the same steps, since it has
-to report the variant's length. The variant is generated as the
-library's calls run, in the token's tenant and without an actor, whatever
-its `generate` mode: for `:eager` and `:oban` the request normally finds
-it ready, and when a job has not run yet the request generates it and
-the job finds nothing to do.
-
-The first request for each variant runs the transformation in the
-request's process, and the client waits for it. A transformation that
-takes long belongs in `generate: :eager` or `generate: :oban`. When that
-process dies before the variant is ready, as when the server stops it
-because the client left, the variant is given up, and the next request
-generates it at once.
-
-## Conditional and range requests on Disk
-
-`AshStorage.Plug.DiskServe` sends an `ETag`, made from the time the file was
-written and its size, and a `Last-Modified`. A browser or a CDN that kept the
-file asks again with them and gets `304` without the file. One range on a `GET`
-gets `206`, so that a video can be sought and a download resumed; the rules are
-those of `Plug.Blobs` above. The plug's moduledoc lists them.
-
-A file copied to another disk keeps its `ETag` only when the copy keeps the
-file's time, as `cp -p` and `rsync -t` do. Otherwise a cache fetches it once
-more.
-
-## Caching files on Disk
-
-`AshStorage.Plug.DiskServe` sends a `Cache-Control` with every file:
-
-| Mount | Default | Who may keep the file |
-|---|---|---|
-| unsigned | `public` | browsers and shared caches such as a CDN, for as long as they find fit |
-| with a `:secret` | `private, no-cache` | the browser, which asks again with the `ETag` each time |
-
-`:cache_control` on the mount replaces it. A file under a generated key never
-changes, since a new file gets a new key, so caches can keep public files for good:
+A URL can also name a [variant](variants.md) of a file. The first request
+generates the variant, stores it and sends it; later requests get the stored
+file. This is how variants with `generate: :on_demand` are made, and it also
+fills in `:eager` and `:oban` variants that are not ready yet.
 
 ```elixir
-forward "/files", AshStorage.Plug.DiskServe,
-  root: "priv/storage",
-  inline: :images,
-  cache_control: "public, max-age=31536000, immutable"
-```
-
-A cache goes on serving what it kept after the file is purged, for up to
-that long. An error such as `404` never carries the option's value.
-
-A service that stores files elsewhere sends what was stored with the file: set
-`:cache_control` on a service of `AshStorage.Service.S3` or
-`AshStorage.Service.AzureBlob`, and it goes with every file uploaded from then
-on. Files that were stored before keep what they have.
-
-> #### An unsigned mount behind your own checks {: .warning}
->
-> If a plug in front of an unsigned mount decides who may fetch a file, set
-> `cache_control: "private, no-cache"`. With the default, a shared cache may keep
-> the file and give it to anyone.
-
-## Keys from the request
-
-`Plug.DiskServe` takes the storage key from the request path and answers
-`404`, without reading a file, for a key that could reach outside the store: an empty
-key, one with a control character, one that starts with `/` or `\`, and one
-with a `..` segment. See [Storage keys](storage-keys.md).
-
-## Defaults
-
-`AshStorage.Plug.DiskServe` and `AshStorage.Plug.Blobs`
-apply these defaults to the file response:
-
-- send `X-Content-Type-Options: nosniff` on every response, so the browser uses the declared type;
-- send every file with `Content-Disposition: attachment` unless its content type is allowed to render inline (by default none is);
-- answer only `GET` and `HEAD`, and `405 Method Not Allowed` otherwise. Answer CORS preflight requests before the mount if you need them.
-
-A redirect of `Plug.Blobs` carries `nosniff` too, but the file is served
-by the storage service; see
-[Redirecting to the service](#redirecting-to-the-service) for where the
-disposition is enforced.
-
-## Allowing inline rendering
-
-The `:inline` option on the mount lists the content types that may render in the browser:
-
-```elixir
-# Nothing renders inline (the default)
-forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", inline: :none
-
-# image/png, image/jpeg, image/gif and image/webp
-forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", inline: :images
-
-# The images above and application/pdf
-forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", inline: :documents
-
-# An explicit list
-forward "/files", AshStorage.Plug.DiskServe, root: "priv/storage", inline: ["image/png", "text/plain"]
-```
-
-> #### SVG and PDF are not the same risk {: .warning}
->
-> `image/svg+xml`, `text/html` and XML types are documents: they can run script 
-> in the origin that serves them, with access to that origin's cookies and 
-> pages. They are in no built-in set.
->
-> List them only for content you fully control. A PDF opens in the browser's 
-> own viewer and runs no script in your origin, which is why `:documents` 
-> includes it.
-
-## How the content type is chosen
-
-`Plug.Blobs` takes the content type from the blob's row, else from the
-extension of its filename. `Plug.DiskServe` uses the first of these that
-gives a type:
-
-| Mount | Sources, in order |
-|---|---|
-| signed | the token's content type, the extension of the token's filename, the key's extension |
-| unsigned | the key's extension, the extension of `?filename=` |
-
-When none gives a type, the mount's `:content_type_fallback` is used (default
-`"application/octet-stream"`). A malformed or generic declared type, such as
-`application/octet-stream`, is skipped.
-
-On a signed mount the issuer chooses these values: `AshStorage.Service.Disk`
-signs the blob's recorded content type and filename, so `:inline` also works
-for keys that have no extension. The recorded type is what the
-uploader declared; `nosniff` keeps the browser from reading the file as
-anything else, and the mount's `:inline` list still decides what renders.
-
-On an unsigned `Plug.DiskServe` mount the key's extension decides, and a new
-file has the one of its content type (see
-[Extensions](storage-keys.md#extensions)). The `filename` parameter gives a type
-only to a key without a known extension, such as that of a file stored before
-keys had one. Whoever makes the request chooses it. With an allowlist that only means
-choosing between a download and a type you declared safe. But if you list an
-active type such as `text/html` or `image/svg+xml` in `:inline` on such a mount,
-every such file on it can be requested as that type. Sign the URLs of such a
-mount.
-
-## Request parameters
-
-On an unsigned mount:
-
-- `?disposition=attachment` forces a download. Any other value is ignored.
-- `?filename=` sets the download name, and on `Plug.DiskServe` its extension
-  gives the content type of a file whose key has no known extension (see
-  above). The Disk service adds it to the unsigned URLs of such files. Without
-  it the browser names a download after the key: add it to the URL to give a
-  download of a new file another name.
-
-A requester can change these, but cannot make a response render inline. On a
-signed mount both parameters are ignored: the token carries the disposition and
-the filename. In both cases quotes, backslashes, control characters and path
-separators are removed from the filename, and non-ASCII names are encoded per
-RFC 6266.
-
-## Signed URLs
-
-A mount with a `:secret` serves only requests with a valid `token` parameter,
-as the Disk service with the same value as its `:url_secret` builds them, in the URLs of the
-URL calculations and of `AshStorage.Operations.blob_url/2`:
-
-    /files/covers/3f9a?token=v1.<payload>.<signature>
-
-A file under the root that has no blob row gets such a URL from the
-`url/3` of `AshStorage.Service.Disk`, called with an
-`AshStorage.Service.Context` of the mount's `:root`, its `:secret` as
-`:url_secret`, and its path as `:base_url`.
-
-The token is signed with HMAC-SHA256 and covers the storage key, the expiry
-and, when the issuer sets them, the disposition, the filename and the content
-type. The mount answers `403 Forbidden`, and tells nothing more, when the token
-is missing, malformed, signed with another secret, made for another purpose or
-another key, or expired, or when any part of it was changed. A key that could
-reach outside the store gets `404` before the token is checked.
-
-- The mount and the service that signs its URLs must have the same secret.
-- A token is not bound to a mount: it is valid on every mount that shares the
-  secret. Give mounts with different policies different secrets.
-- The token is a bearer credential in the query string. Anyone who has the URL
-  can use it until it expires, and query strings end up in logs and browser
-  history. Keep `expires_in` short.
-- The token is signed, not encrypted: anyone who has the URL can read the
-  key, the filename and the content type in it.
-
-### Secrets
-
-The `:secret` of a mount, and the `:url_secret` and `:upload_secret` of the Disk
-service, are each one of:
-
-- a binary of at least 32 random bytes, for example from
-  `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`;
-- a list of binaries: URLs are signed with the first and accepted with any;
-- a zero-arity function or a `{module, function, args}` tuple that returns one
-  of the above. It is called on every request and every signed URL.
-
-A mount checks the shape of `:secret` in its `init/1` and raises
-`ArgumentError` for anything else. `Plug.Builder` and `Plug.Router` call
-`init/1` when they are compiled; a Phoenix router's `forward` calls it on every
-request. A function or MFA is not called by `init/1`. It is called when a
-request carries a token, and if it returns anything else, such as `nil` from an
-unset environment variable, that request raises. A request without a token gets
-`403` without calling it. Either way the mount does not become unsigned.
-
-Only leaving out `:secret`, or a `:secret` that is `nil`, makes a mount
-unsigned. So when the variable is not set,
-`secret: System.get_env("STORAGE_SECRET")` leaves the mount unsigned, and it
-serves every file without a token. Use a function or an MFA for a value read at
-runtime: it raises instead.
-
-In a Phoenix router the options of `forward` are evaluated when the router is
-compiled. A literal or `System.get_env/1` there is fixed at compile time, and
-an anonymous function does not compile, because the options must be stored in
-the compiled router. Read the secret at runtime with an MFA or a remote
-function capture such as `&MyApp.Secrets.storage/0`, which both work there:
-
-```elixir
-forward "/files", AshStorage.Plug.DiskServe,
-  root: "priv/storage",
-  secret: {MyApp.Secrets, :storage, []}
-```
-
-```elixir
-defmodule MyApp.Secrets do
-  def storage, do: Application.fetch_env!(:my_app, :storage_secret)
+storage do
+  has_one_attached :avatar do
+    serve_through :app
+    variant :thumbnail, MyApp.Thumbnail, generate: :on_demand
+  end
 end
 ```
 
-Give the Disk service the same MFA or capture as its `:url_secret`. An anonymous function, such as
-`fn -> ... end`, works only where the options are built at runtime.
+```elixir
+user = Ash.load!(user, :avatar_thumbnail_url)
+```
 
-To rotate a secret without breaking the URLs that are out:
+The first request runs the transformation while the client waits, so use
+`generate: :eager` or `generate: :oban` for one that takes long.
 
-1. add the new secret after the old one, `[old, new]`, on every mount, so both
-   are accepted;
-2. put the new one first, `[new, old]`, on the mounts and on the service, so
-   new URLs are signed with it;
-3. remove the old one once the longest `expires_in` has passed.
+A second request for the same variant waits for the first, for up to 15 seconds.
+Set `:variant_wait_seconds` on the mount to change that. After it the answer is
+`503`, with a `Retry-After` of 5 seconds.
+
+The answer is `404` when:
+
+- the variant does not accept the file's content type, or its transform does not
+  apply to the file;
+- the variant, the attachment or the resource is not declared any more;
+- generating it failed before. A request tries again once the blob resource's
+  `variant_timeout`, 15 minutes by default, has passed since the failure. The
+  request that ran into the failure got `500`, or `404` when the original file
+  was missing.
+
+## Download links
+
+Sometimes a link should download a file even though its type is in `:inline`. On
+an unsigned `DiskServe` mount, add `disposition=attachment` to the query of the
+URL. The browser names the download after the key, unless you add a `filename`:
+
+```elixir
+query = URI.encode_query(disposition: "attachment", filename: "holiday.jpg")
+
+post.cover_image_url
+|> URI.new!()
+|> URI.append_query(query)
+|> URI.to_string()
+```
+
+For any other URL, ask for one that forces the download. It has the blob's
+filename:
+
+```elixir
+post = Ash.load!(post, cover_image: :blob)
+{:ok, url} = AshStorage.Operations.blob_url(post.cover_image.blob, disposition: :attachment)
+```
+
+Pass `serve_through: :app` as well for a URL of `AshStorage.Plug.Blobs`. A service
+URL has to be signed for this, as in
+[Redirecting to the service](#redirecting-to-the-service). Otherwise the result is
+`AshStorage.Error.Unsupported`.
+
+Neither way works in the other direction: no URL can make the browser show a type
+that is not in the mount's `:inline`.
+
+## Edge cases
+
+The rest of this guide is for when something above does not fit. Most
+applications do not need it.
+
+### Keys without an extension
+
+A key has no extension when its file was attached as `application/octet-stream`,
+without a content type or with one that the `MIME` library does not know, or when
+it was stored before keys had extensions; see
+[Extensions](storage-keys.md#extensions). On an unsigned `DiskServe` mount, the
+type of such a file then comes from the `filename` in the query, which the Disk
+service adds to its URLs for these files:
+
+    /files/3f9a…?filename=notes.txt
+
+If that gives no type either, the file is sent as `application/octet-stream`, or
+as the mount's `:content_type_fallback`.
+
+Anyone can change the `filename` in the query, and so choose the type of these
+files. That is harmless with the built-in `:inline` sets. If you list a type that
+runs scripts, such as `text/html`, sign the URLs. A signed mount ignores
+`filename` and `disposition` in the query. It takes the type from the token, and
+goes by the key only when the token has none.
+
+### Conditional and range requests
+
+Both plugs answer `If-None-Match`, and a `Range` with one range on a `GET`. Some
+requests get the whole file with `200` instead of a part: a `Range` with several
+ranges or in another unit than bytes, any range of an empty file, and an
+`If-Range` that is a date or another `ETag`. `DiskServe` also answers
+`If-Modified-Since`, when there is no `If-None-Match`. Neither plug looks at
+`If-Match` or `If-Unmodified-Since`.
+
+`DiskServe` makes the `ETag` from the time and the size of the file. When you
+copy the files to another disk, keep their times, with `cp -p` or `rsync -t`.
+Otherwise browsers and caches fetch every file once more.
+
+### Changing a secret
+
+To change a secret without breaking the URLs that are in use:
+
+1. Add the new secret after the old one, `[old, new]`, on every mount, so that
+   both are accepted.
+2. Put the new one first, `[new, old]`, on the mounts and the service, so that
+   new URLs are signed with it.
+3. Remove the old one once the last URL it signed has expired.
+
+A blob resource's `signing_secret` takes a list in the same way. It also signs
+[blob ids](direct-uploads.md#signed-blob-ids), so keep the old one for at least
+the blob resource's `grace_period`.
 
 ### Limiting lifetime
 
-`max_lifetime_seconds` on a mount rejects a URL that was issued for a longer
-lifetime, however much time it has left:
+`:max_lifetime_seconds` on a mount refuses URLs that were made to last longer
+than you allow, however much time they have left:
 
 ```elixir
-forward "/files", AshStorage.Plug.DiskServe,
-  root: "priv/storage",
-  secret: {MyApp.Secrets, :storage, []},
+forward "/documents", AshStorage.Plug.DiskServe,
+  root: "priv/documents",
+  secret: {MyApp.Secrets, :documents, []},
   max_lifetime_seconds: 600
 ```
 
-It compares the token's issue time with its expiry, so clocks that differ
-between the instance that signed the URL and the one that serves it do not
-affect it. Keep the service's `expires_in` at or below the mount's maximum, or
-every URL it signs is rejected.
+They get `403`. Keep the service's `:expires_in` at or below the limit, or the
+mount refuses every URL the service makes. `AshStorage.Plug.Blobs` takes the
+option too, and raises when it is less than the blob resource's
+`app_url_lifetime`.
 
-## Serve user content from a separate origin
+### Serve user content from a separate origin
 
-The defaults stop a browser from running an uploaded file as a page of your 
-application. They are one layer. Where you can, serve uploaded files from an 
-origin that holds no session: a separate domain (for example 
-`example-usercontent.com` beside `example.com`) is best, because a subdomain
-is still the same site for cookies. A file that does get rendered there has nothing to steal. Mount the plug in an endpoint or router that only answers on 
-that host, and point the service's `base_url` at it. The plugs do not check the 
-request host.
+A file's content type is what its uploader said it is. `nosniff` keeps the browser
+from guessing another, and `:inline` keeps it from running a file as a page of your
+site. For a second layer of protection, serve uploaded files from a host that has
+no session, so that a file that does run has nothing to steal. A separate domain,
+such as `example-usercontent.com` beside `example.com`, is best: for cookies, a
+subdomain is still the same site.
 
-Further headers, such as `Content-Security-Policy: sandbox`, 
-`Cross-Origin-Resource-Policy`, can be set by your own plug placed before the
-mount. `Cache-Control` cannot: the plugs set it. For Disk, use the mount's
-`:cache_control`.
+Mount the plug in an endpoint or a router that answers only on that host, and use
+the host in the `base_url`. The plugs do not check the host of a request.
 
-## One mount per policy
+The same goes for S3 and Azure: do not put a custom domain in front of a bucket
+of user content if your application trusts that domain.
 
-A mount's policy applies to every file reachable through it. Give content with 
-different needs different mounts, and, for the Disk service, different roots.
+To send more headers, such as `Content-Security-Policy: sandbox`, set them in a
+plug in front of the mount. A header from the tables above cannot be changed that
+way. The plugs send no CORS headers and answer `OPTIONS` with `405`, so when
+scripts of another site fetch the files, put a CORS plug in front too.
+
+### One mount per policy
+
+The options of a mount apply to every file it can reach. When some files need
+other options, give them another mount and, on Disk, another service with another
+`root`. Give each signed mount a different secret as well: a token is valid on
+every mount with the same secret.
+
+### What a URL reveals
+
+A token is signed, but not encrypted. Whoever has the URL can read what is in it:
+the key, the filename and the content type for a signed Disk URL, and the blob's
+primary key, its tenant and the name of the blob resource for a URL of
+`AshStorage.Plug.Blobs`. URLs also end up in logs and in the browser's history,
+and work there until they expire.
+
+### Files without a blob
+
+`DiskServe` looks at the disk, not at your database, so it also serves a file
+under the `root` that was not attached. On a signed mount you have to make the URL
+yourself:
+
+```elixir
+context =
+  AshStorage.Service.Context.new(
+    base_url: "/documents",
+    url_secret: {MyApp.Secrets, :documents, []}
+  )
+
+{:ok, url} =
+  AshStorage.Service.Disk.url("reports/2024.pdf", context, %AshStorage.Service.UrlOptions{})
+```
+
+Both kinds of mount answer `404` for a path that could lead outside of the
+`root`. See [Keys in requests](storage-keys.md#keys-in-requests).
+
+### Many downloads from S3 and Azure at once
+
+A file that `AshStorage.Plug.Blobs` sends from S3 or Azure takes one connection of
+the service's read pool until the client has the whole file. The pool has 50
+connections by default. When all are in use, a read waits for 5 seconds and then
+fails, and the plug answers `502`. Analyzers and variants read from the same pool.
+
+If slow clients use up the pool, raise the service's `:read_pool_size`, or
+[redirect to the service](#redirecting-to-the-service), which takes no
+connection. A client that takes no data for 60 seconds loses the connection, and
+that download fails.
+
+### Downloads that break off
+
+`AshStorage.Plug.Blobs` sends a file while it reads it. If the service fails in
+the middle, the status has already been sent, so the response ends early instead:
+the client gets fewer bytes than `Content-Length` said, and can tell that the file
+is not complete.
+
+The plug goes by the `byte_size` in the blob's row. When the stored file has
+another size, the plug writes the blob's id to the log. A file that is shorter
+breaks off as above, one that is longer is cut at `byte_size`, and one that is
+empty gets `502`.
+
+### Options that are wrong
+
+Both plugs raise an `ArgumentError` for an option they do not know, so a typo
+such as `secrets:` does not leave a mount unsigned. `AshStorage.Plug.Blobs` also
+raises for a blob resource without a `signing_secret`, and for a name in
+`:redirect` that the blob resource does not declare. A Phoenix router checks the
+options on each request, so you see the error on the first request, not when you
+compile.
