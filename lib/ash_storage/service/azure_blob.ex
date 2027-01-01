@@ -113,8 +113,10 @@ if Code.ensure_loaded?(Req) do
     `:url_disposition` with `presigned: true` and no configured SAS token,
     so that the service signs each URL: the disposition, the filename and
     the content type of the `AshStorage.Service.UrlOptions` go into the SAS
-    as `rscd` and `rsct`, which Azure returns as the response's headers. A
-    configured SAS token cannot carry them, and an unsigned URL neither.
+    as `rscd` and `rsct`, which Azure returns as the response's headers.
+    `rscd` is what `AshStorage.Service.UrlOptions.content_disposition/1`
+    gives, as `AshStorage.Plug.Blobs` sends it. A configured SAS token
+    cannot carry them, and an unsigned URL neither.
     Missing credentials for a SAS URL are `AshStorage.Error.Invalid`.
 
     ## Reads
@@ -776,20 +778,37 @@ if Code.ensure_loaded?(Req) do
       |> maybe_put("rsct", Keyword.get(opts, :content_type))
     end
 
+    # A configured `:content_disposition` is sent as it is written. A
+    # disposition, from the URL options or the service's options, is built
+    # as `AshStorage.Plug.Blobs` and S3 build it, so that a file downloads
+    # under the same name whichever way it is served
     defp content_disposition(opts) do
       Keyword.get(opts, :content_disposition) ||
         case Keyword.get(opts, :disposition) do
-          nil -> nil
-          disposition -> build_content_disposition(disposition, Keyword.get(opts, :filename))
+          nil ->
+            nil
+
+          disposition ->
+            AshStorage.Service.UrlOptions.content_disposition(%AshStorage.Service.UrlOptions{
+              disposition: disposition_type(disposition),
+              filename: opts |> Keyword.get(:filename) |> filename()
+            })
         end
     end
 
-    defp build_content_disposition(disposition, nil), do: to_string(disposition)
+    defp disposition_type(disposition) when disposition in [:inline, "inline"], do: :inline
 
-    defp build_content_disposition(disposition, filename) do
-      escaped_filename = filename |> to_string() |> String.replace("\"", "\\\"")
-      ~s(#{disposition}; filename="#{escaped_filename}")
+    defp disposition_type(disposition) when disposition in [:attachment, "attachment"],
+      do: :attachment
+
+    defp disposition_type(other) do
+      raise ArgumentError,
+            "AshStorage.Service.AzureBlob: :disposition must be :inline or :attachment, " <>
+              "got: #{inspect(other)}"
     end
+
+    defp filename(nil), do: nil
+    defp filename(filename), do: to_string(filename)
 
     defp put_response_header_params(query, response_headers) do
       Enum.reduce(response_headers, query, fn {name, value}, acc ->
