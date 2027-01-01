@@ -26,6 +26,37 @@ end
 - `accept?/1` receives the blob's content type. Return `false` to skip analysis for that file.
 - `analyze/2` receives the file path and any opts from the DSL. Return `{:ok, result_map}` or `{:error, reason}`.
 
+## Built-in image dimensions analyzer
+
+To extract image dimensions without maintaining image-header parsers, add the
+optional [FormatParser](https://hex.pm/packages/format_parser) package to your
+application's dependencies:
+
+```elixir
+{:format_parser, "~> 2.14"}
+```
+
+Then declare the analyzer on an attachment:
+
+```elixir
+has_one_attached :cover_image do
+  analyzer AshStorage.Analyzers.ImageDimensions
+end
+```
+
+The analyzer supports PNG, JPEG, GIF and BMP through their actual file
+contents, rather than trusting their filenames. The result is a small
+string-keyed map such as
+`%{"format" => "png", "width" => 1920, "height" => 1080}`. Other MIME types
+are skipped. The analyzer returns an error when the format is unknown or
+dimensions are unavailable. It reads at most 20 MiB by default; adjust the
+limit with `analyzer {AshStorage.Analyzers.ImageDimensions, max_bytes: 10 * 1024 * 1024}`.
+
+This only extracts metadata; it does not establish that an image is safe or
+valid for decoding. It does not expose the parser's raw embedded metadata
+(for example, EXIF location information) in the blob's public analysis.
+Applications that do not install FormatParser do not have to include it.
+
 ## Adding analyzers to attachments
 
 Declare analyzers inside `has_one_attached` or `has_many_attached` blocks:

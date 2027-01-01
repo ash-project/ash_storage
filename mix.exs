@@ -193,6 +193,7 @@ defmodule AshStorage.MixProject do
       {:spark, "~> 2.2 and >= 2.2.10"},
       {:igniter, "~> 0.5", optional: true},
       {:jason, "~> 1.2"},
+      {:format_parser, "~> 2.14", optional: true},
       {:plug, "~> 1.14", optional: true},
       {:plug_crypto, "~> 1.2 or ~> 2.0", optional: true},
       {:mime, "~> 2.0", optional: true},

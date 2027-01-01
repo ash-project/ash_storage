@@ -18,7 +18,7 @@ defmodule Demo.Post do
 
     has_one_attached :cover_image do
       analyzer Demo.Analyzers.FileInfo
-      analyzer Demo.Analyzers.ImageDimensions
+      analyzer AshStorage.Analyzers.ImageDimensions
     end
 
     has_many_attached :documents do
