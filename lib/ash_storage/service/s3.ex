@@ -35,7 +35,10 @@ if Code.ensure_loaded?(ReqS3) do
       environment variable named by `:secret_access_key_env`
     - `:secret_access_key_env` - environment variable to read the secret
       access key from (default: `"AWS_SECRET_ACCESS_KEY"`)
-    - `:endpoint_url` - custom endpoint URL for S3-compatible services (e.g. MinIO, Tigris)
+    - `:endpoint_url` - custom endpoint URL for S3-compatible services (e.g.
+      MinIO, Tigris), for requests and for URLs. Falls back to the environment
+      variable `AWS_ENDPOINT_URL_S3`, and without it to Amazon S3 in the
+      service's region
     - `:public_base_url` - base URL for file URLs, such as a CDN or custom
       domain. The bucket name is not added. Not used for presigned URLs
     - `:prefix` - optional key prefix (e.g. `"uploads/"`)
@@ -457,7 +460,7 @@ if Code.ensure_loaded?(ReqS3) do
 
     # as the S3 library gives the URL of a form
     defp form_url(opts, bucket) do
-      case Keyword.get(opts, :endpoint_url) || System.get_env("AWS_ENDPOINT_URL_S3") do
+      case custom_endpoint_url(opts) do
         nil -> "https://#{bucket}.s3.amazonaws.com"
         endpoint_url -> "#{String.trim_trailing(endpoint_url, "/")}/#{bucket}"
       end
@@ -526,9 +529,19 @@ if Code.ensure_loaded?(ReqS3) do
     # are. The signer decodes the path once and encodes it again.
     defp encode_key(key), do: URI.encode(key, &(&1 == ?/ or URI.char_unreserved?(&1)))
 
+    # The endpoint of requests and plain URLs. `ReqS3` reads the same option
+    # and variable for a presigned URL, and without them names the bucket in
+    # the host.
     defp endpoint_url(opts) do
-      Keyword.get(opts, :endpoint_url) ||
+      custom_endpoint_url(opts) ||
         "https://s3.#{Keyword.get(opts, :region, "us-east-1")}.amazonaws.com"
+    end
+
+    defp custom_endpoint_url(opts) do
+      case Keyword.get(opts, :endpoint_url) || System.get_env("AWS_ENDPOINT_URL_S3") do
+        "" -> nil
+        endpoint_url -> endpoint_url
+      end
     end
 
     defp prefixed_key(key, %AshStorage.Service.Context{} = ctx) do

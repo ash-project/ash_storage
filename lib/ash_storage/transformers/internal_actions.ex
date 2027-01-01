@@ -101,10 +101,10 @@ defmodule AshStorage.Transformers.InternalActions do
 
   @doc """
   Refuses an AshOban trigger named after one of `names` that runs another
-  action. AshStorage enqueues its jobs on the triggers of these names, and
-  each must run the action of its name. A trigger named after, or running,
-  `:run_pending_variants`, which `:generate_variant` replaced, is refused
-  with the trigger to write instead.
+  action: each must run the action of its name. AshStorage enqueues its jobs
+  on the triggers of these names but `:sweep_blob`, which only its schedule
+  runs. A trigger named after, or running, `:run_pending_variants`, which
+  `:generate_variant` replaced, is refused with the trigger to write instead.
   """
   def check_trigger_names(dsl_state, names) do
     module = Transformer.get_persisted(dsl_state, :module)
@@ -143,15 +143,24 @@ defmodule AshStorage.Transformers.InternalActions do
   end
 
   defp wrong_action(module, trigger, names) do
-    listed = names |> Enum.sort() |> Enum.map(&"`#{inspect(&1)}`")
-
     error(module, [:oban, :triggers, trigger.name], """
     The AshOban trigger `#{inspect(trigger.name)}` on #{inspect(module)} runs \
-    `#{inspect(trigger.action)}`. AshStorage enqueues its jobs on the triggers named \
-    #{Enum.join(Enum.drop(listed, -1), ", ")} and #{List.last(listed)}, and each must run \
-    the action of its name. Set `action #{inspect(trigger.name)}` on this trigger, or give \
-    the trigger another name.
+    `#{inspect(trigger.action)}`. #{name_reason(trigger.name, names)} Set \
+    `action #{inspect(trigger.name)}` on this trigger, or give the trigger another name.
     """)
+  end
+
+  defp name_reason(:sweep_blob, _names) do
+    "This name is for the trigger that sweeps unattached blobs on its schedule, which must " <>
+      "run the action of its name."
+  end
+
+  defp name_reason(_name, names) do
+    listed = (names -- [:sweep_blob]) |> Enum.sort() |> Enum.map(&"`#{inspect(&1)}`")
+
+    "AshStorage enqueues its jobs on the triggers named " <>
+      "#{Enum.join(Enum.drop(listed, -1), ", ")} and #{List.last(listed)}, and each must run " <>
+      "the action of its name."
   end
 
   @doc """

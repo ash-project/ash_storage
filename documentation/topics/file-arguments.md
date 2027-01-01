@@ -64,6 +64,10 @@ Post
 
 When the argument is `nil`, the change is skipped and no file is attached.
 
+An argument holds one file: `attach_file/2` on an argument of type `{:array, :file}` is
+reported when the resource compiles. To attach several files, call
+`AshStorage.Operations.attach/4` for each of them.
+
 ## How it works
 
 `attach_file/2` runs in two phases:

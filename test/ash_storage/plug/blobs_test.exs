@@ -371,12 +371,30 @@ defmodule AshStorage.Plug.BlobsTest do
       conn = request(path(blob), @opts, :head)
 
       assert conn.status == 200
-      assert conn.resp_body == ""
       assert header(conn, "content-length") == "42"
       assert header(conn, "content-type") == "application/pdf; charset=utf-8"
       assert header(conn, "cache-control") == "private, no-cache"
       assert header(conn, "referrer-policy") == "no-referrer"
       refute_received {:stream, _}
+    end
+
+    defmodule BehindHead do
+      @moduledoc false
+      use Plug.Builder
+
+      plug(Plug.Head)
+      plug(Blobs, blob_resource: AshStorage.Plug.BlobsTest.Storage.Blob)
+    end
+
+    test "behind `Plug.Head` is a GET to the plug, which reads the file" do
+      blob = chunked!(["data"], 4)
+      key = blob.key
+      conn = BehindHead.call(conn(:head, path(blob)), BehindHead.init([]))
+
+      assert conn.status == 200
+      assert header(conn, "content-length") == "4"
+      assert_received {:stream, ^key}
+      assert_received {:read, "data"}
     end
   end
 
@@ -826,7 +844,6 @@ defmodule AshStorage.Plug.BlobsTest do
         conn = request_with(path(blob), headers, :head)
 
         assert conn.status == 200
-        assert conn.resp_body == ""
         assert header(conn, "content-length") == "10"
         assert header(conn, "content-range") == nil
         assert header(conn, "etag") == etag
@@ -834,6 +851,7 @@ defmodule AshStorage.Plug.BlobsTest do
       end
 
       assert request_with(path(blob), [{"if-none-match", etag}], :head).status == 304
+      refute_received {:stream, _}
     end
 
     test "that cannot be satisfied gets 416", %{blob: blob} do

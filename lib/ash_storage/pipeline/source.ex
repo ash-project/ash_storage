@@ -106,28 +106,28 @@ defmodule AshStorage.Pipeline.Source do
 
   @doc """
   Calls `fun` with a local path holding the source's bytes: the input's own
-  file when it has one, otherwise a temporary file removed afterwards.
+  file when it has one, otherwise a temporary file that only the
+  application's user can reach, removed afterwards.
   """
   @spec with_local_path(t(), (String.t() -> result)) :: result when result: term()
   def with_local_path(%__MODULE__{path: path}, fun) when is_binary(path), do: fun.(path)
 
   # sobelow_skip ["Traversal.FileModule"]
   def with_local_path(%__MODULE__{data: data}, fun) do
-    path = Path.join(System.tmp_dir!(), "ash_storage_analyze_#{AshStorage.generate_key()}")
-    File.write!(path, data)
-
-    try do
+    AshStorage.Pipeline.Temp.with_directory(fn directory ->
+      path = Path.join(directory, "source")
+      File.write!(path, data)
       fun.(path)
-    after
-      File.rm(path)
-    end
+    end)
   end
 
   defp read(%Ash.Type.File{} = file) do
     {:ok, device} = Ash.Type.File.open(file, [:read, :binary])
     data = IO.binread(device, :eof)
     File.close(device)
-    data
+
+    # an empty file has nothing before its end
+    if data == :eof, do: "", else: data
   end
 
   defp read(%File.Stream{} = stream), do: Enum.into(stream, <<>>, &IO.iodata_to_binary/1)

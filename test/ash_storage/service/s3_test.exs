@@ -8,7 +8,8 @@ defmodule AshStorage.Service.S3Test do
   alias AshStorage.Service.{Context, S3}
   alias AshStorage.Test.{Blob, ConfigurablePost}
 
-  @env ~w(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY S3_TEST_ACCESS_KEY_ID S3_TEST_SECRET_ACCESS_KEY)
+  @env ~w(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3
+          S3_TEST_ACCESS_KEY_ID S3_TEST_SECRET_ACCESS_KEY)
 
   setup do
     saved = Map.new(@env, &{&1, System.get_env(&1)})
@@ -332,6 +333,51 @@ defmodule AshStorage.Service.S3Test do
                S3.direct_upload("k", s3_ctx(direct_upload_method: :post), sha256_request)
 
       refute fields["policy"] |> Base.decode64!() =~ @sha256
+    end
+  end
+
+  describe "AWS_ENDPOINT_URL_S3" do
+    alias AshStorage.DirectUpload.Request
+    alias AshStorage.Service.UrlOptions
+    alias AshStorage.Test.FixedHttpServer
+
+    test "is the endpoint of every request and every URL of a service without :endpoint_url" do
+      endpoint = FixedHttpServer.start(200, [], "")
+      System.put_env("AWS_ENDPOINT_URL_S3", endpoint)
+
+      assert {:ok, %{}} = S3.upload("k", source("data"), s3_ctx([]))
+      assert {:ok, ""} = read(S3, "k", s3_ctx([]))
+      assert {:ok, _} = S3.head("k", s3_ctx([]))
+      assert :ok = S3.delete("k", s3_ctx([]))
+
+      for method <- ~w(PUT GET HEAD DELETE) do
+        request = "#{method} /test-bucket/k HTTP"
+        assert_receive {:fixed_http_request, ^request <> _}
+      end
+
+      object = endpoint <> "/test-bucket/k"
+      assert {:ok, ^object} = S3.url("k", s3_ctx([]), %UrlOptions{})
+
+      assert {:ok, presigned} = S3.url("k", s3_ctx(presigned: true), %UrlOptions{})
+      assert {:ok, %{method: :put, url: target}} = S3.direct_upload("k", s3_ctx([]), %Request{})
+      for url <- [presigned, target], do: assert(String.starts_with?(url, object <> "?"))
+
+      form = endpoint <> "/test-bucket"
+
+      assert {:ok, %{method: :post, url: ^form}} =
+               S3.direct_upload("k", s3_ctx(direct_upload_method: :post), %Request{})
+    end
+
+    test "gives way to :endpoint_url, and is not read when empty" do
+      System.put_env("AWS_ENDPOINT_URL_S3", "http://from-env.test")
+
+      assert S3.url("k", s3_ctx(endpoint_url: "http://option.test"), %UrlOptions{}) ==
+               {:ok, "http://option.test/test-bucket/k"}
+
+      System.put_env("AWS_ENDPOINT_URL_S3", "")
+
+      assert S3.url("k", s3_ctx([]), %UrlOptions{}) ==
+               {:ok, "https://s3.us-east-1.amazonaws.com/test-bucket/k"}
     end
   end
 

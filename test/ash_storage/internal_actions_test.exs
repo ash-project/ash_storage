@@ -297,7 +297,21 @@ defmodule AshStorage.InternalActionsTest do
   end
 
   describe "an AshOban trigger named after a generated action" do
-    for name <- [:generate_variant, :purge_blob, :run_pending_analyzers, :sweep_blob] do
+    enqueued =
+      "AshStorage enqueues its jobs on the triggers named `:generate_variant`, " <>
+        "`:purge_blob` and `:run_pending_analyzers`, and each must run the action of its name."
+
+    # no job is enqueued on it
+    scheduled =
+      "This name is for the trigger that sweeps unattached blobs on its schedule, which must " <>
+        "run the action of its name."
+
+    for {name, reason} <- [
+          generate_variant: enqueued,
+          purge_blob: enqueued,
+          run_pending_analyzers: enqueued,
+          sweep_blob: scheduled
+        ] do
       test "#{inspect(name)}, on another action, does not compile" do
         name = unquote(name)
         module = Module.concat(__MODULE__, Macro.camelize("misnamed_#{name}_blob"))
@@ -313,10 +327,8 @@ defmodule AshStorage.InternalActionsTest do
 
         assert error.message ==
                  "The AshOban trigger `#{inspect(name)}` on #{inspect(module)} runs `:touch`. " <>
-                   "AshStorage enqueues its jobs on the triggers named `:generate_variant`, " <>
-                   "`:purge_blob`, `:run_pending_analyzers` and `:sweep_blob`, and " <>
-                   "each must run " <>
-                   "the action of its name. Set `action #{inspect(name)}` on this trigger, or " <>
+                   unquote(reason) <>
+                   " Set `action #{inspect(name)}` on this trigger, or " <>
                    "give the trigger another name.\n"
       end
     end

@@ -49,8 +49,13 @@ if Code.ensure_loaded?(Req) do
       `AshStorage.Error.Unsupported` with the reason
       `:expires_in_with_sas_token` and no URL. Without an `expires_in` it
       returns the blob's URL with the configured token.
-    - `:content_type` - the content type of the blobs `upload/3` stores; a
-      direct upload's target names the type the upload declares instead
+    - `:content_type` - the content type `upload/3` stores a file with when
+      its source has none. A file attached without a type has
+      `application/octet-stream`, and is stored with that. A direct
+      upload's target names the type the upload declares. With
+      `presigned: true` the option is also the content type of the response
+      to a URL, unless the disposition of the
+      `AshStorage.Service.UrlOptions` brings another
     - `:service_version` - Azure Storage service version for SAS generation
       (default: `"2020-12-06"`)
     - `:signed_protocol` - SAS protocol restriction. Defaults to `"https"`, or
@@ -185,7 +190,7 @@ if Code.ensure_loaded?(Req) do
           ctx
           |> base_headers()
           |> Map.put("x-ms-blob-type", "BlockBlob")
-          |> maybe_put("content-type", Keyword.get(ctx.service_opts, :content_type))
+          |> maybe_put("content-type", content_type(source, ctx))
           |> Map.put("content-md5", md5)
           # Persist MD5 as a blob property so that `head/2` reports it
           |> Map.put("x-ms-blob-content-md5", md5)
@@ -206,6 +211,11 @@ if Code.ensure_loaded?(Req) do
         end
       end
     end
+
+    # Azure stores the blob with the type of the request, and as
+    # `application/octet-stream` without one
+    defp content_type(%{content_type: type}, _ctx) when is_binary(type) and type != "", do: type
+    defp content_type(_source, ctx), do: Keyword.get(ctx.service_opts, :content_type)
 
     # The body is read as the stream is consumed, one chunk for each demand.
     # A range is Azure's `x-ms-range` header.

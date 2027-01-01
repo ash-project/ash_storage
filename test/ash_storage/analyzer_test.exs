@@ -40,6 +40,22 @@ defmodule AshStorage.AnalyzerTest do
     def analyze(_path, _opts), do: {:ok, %{width: 1, nested: %{depth: [%{at: 2}]}}}
   end
 
+  # Sends the path it is given, and the mode of the path's directory, to the
+  # process that runs it
+  defmodule PlaceAnalyzer do
+    @moduledoc false
+    @behaviour AshStorage.Analyzer
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def analyze(path, _opts) do
+      send(self(), {:analyzed, path, File.stat!(Path.dirname(path)).mode})
+      {:ok, %{}}
+    end
+  end
+
   # A polymorphic attachment resource for the hosts of this file
   defmodule Storage do
     @moduledoc false
@@ -83,6 +99,10 @@ defmodule AshStorage.AnalyzerTest do
       has_one_attached :long_reason do
         analyzer(AshStorage.AnalyzerTest.LongReasonAnalyzer)
       end
+
+      has_one_attached :placed do
+        analyzer(AshStorage.AnalyzerTest.PlaceAnalyzer)
+      end
     end
 
     attributes do
@@ -98,6 +118,17 @@ defmodule AshStorage.AnalyzerTest do
     AshStorage.Test.AnalyzablePost
     |> Ash.Changeset.for_create(:create, %{title: title})
     |> Ash.create!()
+  end
+
+  # POSIX modes; Windows has none
+  if match?({:unix, _}, :os.type()) do
+    test "an analyzer gets a path that only the application's user can reach, removed afterwards" do
+      {:ok, _} = Operations.attach(Ash.create!(FailurePost), :placed, "hello", filename: "a.txt")
+
+      assert_received {:analyzed, path, mode}
+      assert Bitwise.band(mode, 0o777) == 0o700
+      refute File.exists?(Path.dirname(path))
+    end
   end
 
   describe "eager analyzers" do

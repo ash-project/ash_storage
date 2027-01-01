@@ -3,6 +3,19 @@
 This guide lists the changes on the way to 1.0 that need action, newest last.
 [What is stable in 1.x](stability.md) lists what 1.x releases keep.
 
+## Procedures
+
+- **S3 endpoint.** If `AWS_ENDPOINT_URL_S3` is set and the service has no
+  `:endpoint_url`, requests now go to that endpoint, as presigned URLs
+  already did. Set `:endpoint_url` to choose another.
+- **Azure content type.** If an Azure service sets `content_type:`, each file
+  is now stored with the type it was attached with, which is
+  `application/octet-stream` when none was given, and the option applies only
+  to an upload with no type at all. Nothing to change unless one type for
+  every file was meant; then give that type when attaching.
+- **`expires_in`.** `blob_url/2` with `:expires_in` now also limits a signed
+  service URL. Remove the option where the service's lifetime was meant.
+
 ## Serving plugs now download by default
 
 What changed in `AshStorage.Plug.DiskServe`:
@@ -1460,10 +1473,11 @@ This affects blob resources with AshOban, and hosts with `analyze: :oban`
 analyzers or `generate: :oban` variants.
 
 What changed: AshStorage enqueues its jobs on the triggers named
-`:purge_blob` and `:run_pending_analyzers`, as before, on
+`:purge_blob` and `:run_pending_analyzers`, as before, and on
 `:generate_variant`, which replaces `:run_pending_variants` (see
-[One job per variant, on the trigger `:generate_variant`](#one-job-per-variant-on-the-trigger-generate_variant)),
-and on the new `:sweep_blob` (see
+[One job per variant, on the trigger `:generate_variant`](#one-job-per-variant-on-the-trigger-generate_variant)).
+The new `:sweep_blob` runs on the schedule you give it, and AshStorage
+enqueues no job on it (see
 [Unattached blobs are swept after a grace period](#unattached-blobs-are-swept-after-a-grace-period)).
 The names are now documented, and each of these triggers must run the
 action of its name. Other triggers on these actions, under other names, are
@@ -1473,7 +1487,7 @@ yours: AshStorage does not enqueue on them.
   compile:
 
   ```text
-  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:generate_variant`, `:purge_blob`, `:run_pending_analyzers` and `:sweep_blob`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
+  The AshOban trigger `:purge_blob` on MyApp.StorageBlob runs `:touch`. AshStorage enqueues its jobs on the triggers named `:generate_variant`, `:purge_blob` and `:run_pending_analyzers`, and each must run the action of its name. Set `action :purge_blob` on this trigger, or give the trigger another name.
   ```
 
 - The trigger named `:purge_blob` must have a `where`. The `:purge_blob`
