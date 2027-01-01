@@ -373,11 +373,8 @@ defmodule AshStorage.Test.BrokenServices do
     @moduledoc false
     # Not broken: keeps a state for each file and reads a file only with it,
     # as a service that keeps a key for each file does. A key without a file
-    # is NotFound with or without the state. It does not grant :serve_by_key
+    # is NotFound with or without the state
     use AshStorage.Test.DelegatingService
-
-    @impl true
-    def capabilities(ctx), do: Store.capabilities(ctx) -- [:serve_by_key]
 
     @impl true
     def upload(key, source, ctx) do
@@ -403,20 +400,6 @@ defmodule AshStorage.Test.BrokenServices do
     defp state(key, ctx, operation),
       do:
         {:error, %AshStorage.Error.Invalid{service: ctx.service, operation: operation, key: key}}
-  end
-
-  defmodule NeedsStateByKey do
-    @moduledoc false
-    # Reads a file only with its state, as NeedsState, but grants
-    # :serve_by_key, which promises a read by key alone
-    use AshStorage.Test.DelegatingService
-
-    @impl true
-    defdelegate upload(key, source, ctx), to: AshStorage.Test.BrokenServices.NeedsState
-    @impl true
-    defdelegate stream(key, ctx, opts), to: AshStorage.Test.BrokenServices.NeedsState
-    @impl true
-    defdelegate head(key, ctx), to: AshStorage.Test.BrokenServices.NeedsState
   end
 
   defmodule UntypedTarget do

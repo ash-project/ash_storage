@@ -95,9 +95,7 @@ defmodule AshStorage.Service.Conformance do
   the state its upload returned, after a round trip through JSON, as the
   library hands it on. A missing key is asked for without a state, so a
   service that needs its state to read must still answer `NotFound` for a
-  key it does not hold. A service that grants `:serve_by_key` is read back
-  without its state in the round-trip check, as the serving plugs read
-  it.
+  key it does not hold.
 
   An error result must be one of the structs of `AshStorage.Error`; any
   other is a failure. The checks clean up the files they write. They
@@ -265,11 +263,10 @@ defmodule AshStorage.Service.Conformance do
   @doc false
   def round_trip(module, ctx) do
     bodies = ["", "small", :binary.copy("0123456789abcdef", 16_384)]
-    by_key? = :serve_by_key in module.capabilities(ctx)
 
     all(for(key <- @keys, body <- bodies, do: {key, body}), fn {key, body} ->
       with {:ok, ctx} <- stored(module.upload(key, Source.new(body), ctx), ctx),
-           {:ok, chunks} <- read_back(module, key, ctx, by_key?) do
+           {:ok, chunks} <- read(module, key, ctx, []) do
         _ = module.delete(key, ctx)
 
         cond do
@@ -322,24 +319,6 @@ defmodule AshStorage.Service.Conformance do
 
       true ->
         :ok
-    end
-  end
-
-  # A service that grants :serve_by_key is read without its state, as the
-  # serving plugs read it: they have a key and no row
-  defp read_back(module, key, ctx, false), do: read(module, key, ctx, [])
-
-  defp read_back(module, key, ctx, true) do
-    case read(module, key, %{ctx | state: nil}, []) do
-      {:ok, _} = ok ->
-        ok
-
-      {:error, description} ->
-        _ = module.delete(key, ctx)
-
-        {:error,
-         "#{description}; it grants :serve_by_key, so it must read a file " <>
-           "without its state"}
     end
   end
 

@@ -29,11 +29,10 @@ defmodule AshStorage.Service.Test do
   `:direct_upload`: `direct_upload/3` returns a URL under `:base_url`, which
   nothing receives, and records what the request declared; a test sends the
   bytes to the target with `put_direct/2`, which holds them to it.
-  `:logical_checksum`, `:range` and `:serve_by_key`. `:url` and
-  `:url_disposition`: `url/3`
+  `:logical_checksum` and `:range`. `:url` and `:url_disposition`: `url/3`
   returns `<base_url>/<key>`, and with a disposition in the URL options
   adds it, the filename and the content type to the query, for a test to
-  read.
+  read; with an `expires_in` in the URL options, it adds that too.
   """
 
   use AshStorage.Service
@@ -92,7 +91,7 @@ defmodule AshStorage.Service.Test do
 
   @impl true
   def capabilities(_ctx),
-    do: [:direct_upload, :logical_checksum, :range, :serve_by_key, :url, :url_disposition]
+    do: [:direct_upload, :logical_checksum, :range, :url, :url_disposition]
 
   @impl true
   def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
@@ -191,18 +190,27 @@ defmodule AshStorage.Service.Test do
     {:ok, "#{base_url}/#{key}" <> response_query(options)}
   end
 
-  defp response_query(%{disposition: nil}), do: ""
-
+  # The URL carries what it was asked for: the response's headers when a
+  # disposition is given, and the limit on its life when one is given
   defp response_query(options) do
     query =
-      [
-        {"disposition", Atom.to_string(options.disposition)},
-        {"filename", options.filename},
-        {"content_type", options.content_type}
-      ]
+      case options.disposition do
+        nil ->
+          []
+
+        disposition ->
+          [
+            {"disposition", Atom.to_string(disposition)},
+            {"filename", options.filename},
+            {"content_type", options.content_type}
+          ]
+      end
+
+    query =
+      (query ++ [{"expires_in", options.expires_in}])
       |> Enum.reject(&is_nil(elem(&1, 1)))
 
-    "?" <> URI.encode_query(query)
+    if query == [], do: "", else: "?" <> URI.encode_query(query)
   end
 
   # The target names what the request declared, as headers a client sends,

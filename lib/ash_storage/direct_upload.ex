@@ -20,9 +20,10 @@ defmodule AshStorage.DirectUpload do
   `:expires_at`, and the attach has to happen before
   `:signed_blob_id_expires_at`.
 
-  The blob is not in it. Server code that needs the blob row can verify the
-  id with `AshStorage.Token.verify/3` and the blob resource's
-  `signing_secret`, and read the blob whose key is in its `b` claim.
+  The blob is not in it. Server code that needs the blob row reads it once
+  the action with `AshStorage.Changes.Builtins.attach_blob/2` has attached
+  it, by loading the attachment with its blob;
+  `AshStorage.Operations.blob_url/2` gives its URL.
 
   Everything in it is meant for the client, and it encodes to JSON as it is:
 

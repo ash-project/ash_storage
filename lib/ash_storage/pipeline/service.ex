@@ -126,13 +126,28 @@ defmodule AshStorage.Pipeline.Service do
 
   @doc """
   The URL of `key` from `module.url/3`, for a service that grants `:url`;
-  for any other `AshStorage.Error.Unsupported`.
+  for any other `AshStorage.Error.Unsupported`. A result other than
+  `{:ok, binary}` or `{:error, error}` is `{:error, %ArgumentError{}}`
+  naming the module, and not the result, which can hold a signed URL.
   """
   @spec url(module(), String.t(), Context.t(), AshStorage.Service.UrlOptions.t()) ::
           {:ok, String.t()} | {:error, term()}
   def url(module, key, %Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
     with :ok <- check_grant(module, ctx, :url, :url) do
-      module.url(key, ctx, options)
+      case module.url(key, ctx, options) do
+        {:ok, url} = ok when is_binary(url) ->
+          ok
+
+        {:error, _} = error ->
+          error
+
+        _other ->
+          {:error,
+           ArgumentError.exception(
+             "#{inspect(module)}.url/3 must return {:ok, url} with a binary URL, " <>
+               "or {:error, error}"
+           )}
+      end
     end
   end
 

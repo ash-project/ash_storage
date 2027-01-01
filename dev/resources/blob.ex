@@ -12,6 +12,8 @@ defmodule Demo.Blob do
   end
 
   blob do
+    signing_secret "dev-signing-secret-for-blob-urls!"
+    base_url "/blobs"
   end
 
   services do
