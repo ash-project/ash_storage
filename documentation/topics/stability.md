@@ -80,14 +80,14 @@ table lists them:
 
 | Extension | Section or entity | Options |
 |---|---|---|
-| `AshStorage` | `storage` | `service`, `serve_through`, `blob_resource`, `attachment_resource` |
+| [`AshStorage`](../dsls/DSL-AshStorage.md) | `storage` | `service`, `serve_through`, `blob_resource`, `attachment_resource` |
 | | `has_one_attached` | `name`, `service`, `serve_through`, `dependent`, `path`, `max_size`, `content_types` |
 | | `has_many_attached` | the options of `has_one_attached`, and `sort` |
 | | `analyzer`, in either | `name`, `module`, `analyze` |
 | | `variant`, in either | `name`, `module`, `generate`, `version` |
-| `AshStorage.BlobResource` | `blob` | `grace_period`, `variant_timeout`, `signing_secret`, `base_url`, `app_url_lifetime` |
+| [`AshStorage.BlobResource`](../dsls/DSL-AshStorage.BlobResource.md) | `blob` | `grace_period`, `variant_timeout`, `signing_secret`, `base_url`, `app_url_lifetime` |
 | | `services`, and `service` in it | `name`, `definition` |
-| `AshStorage.AttachmentResource` | `attachment` | `blob_resource` |
+| [`AshStorage.AttachmentResource`](../dsls/DSL-AshStorage.AttachmentResource.md) | `attachment` | `blob_resource` |
 | | `belongs_to_resource` | `name`, `resource`, `attribute_type` |
 | | `host` | `record_type`, `resource` |
 

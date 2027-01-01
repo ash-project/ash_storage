@@ -134,7 +134,7 @@ for it is established. To produce a variant, implement
 `{:ok, metadata}` instead of `:ok`, and it has an `accept?/1` callback for the 
 content types it handles.
 
-`AshStorage.Operations.attach_many/1` was removed because its implementation
+AshStorage.Operations.attach_many/1 was removed because its implementation
 did not actually match the stated semantics, i.e. it simply called `attach/4`
 on each item individually, rather than actually optimizing for a bulk import.
 We may add this API back once proper bulk import semantics can be established.
