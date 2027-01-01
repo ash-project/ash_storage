@@ -140,7 +140,7 @@ defmodule AshStorage.BlobUrlTest do
       assert claims["t"] == "text/csv"
     end
 
-    test "gives the service the row's filename and content type in its context" do
+    test "gives the service the row's filename and content type in its URL options" do
       blob =
         blob!(Storage.Blob, %{
           service_name: "capturing",
@@ -150,8 +150,8 @@ defmodule AshStorage.BlobUrlTest do
 
       assert {:ok, _url} = Operations.blob_url(blob, serve_through: :service)
 
-      ctx = Process.get({AshStorage.Test.ContextCapturingService, :url, blob.key})
-      assert {ctx.filename, ctx.content_type} == {"a.txt", "text/csv"}
+      options = AshStorage.Test.ContextCapturingService.captured_url_options(blob.key)
+      assert {options.filename, options.content_type} == {"a.txt", "text/csv"}
     end
 
     test "without it is the service's URL when the service grants :url, else the application's" do

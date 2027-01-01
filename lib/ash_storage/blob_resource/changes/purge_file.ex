@@ -1,41 +1,40 @@
 defmodule AshStorage.BlobResource.Changes.PurgeFile do
-  @moduledoc """
-  A change that deletes the file from storage when a blob is destroyed.
-
-  This is used by the `:purge_blob` action on blob resources. It takes the
-  lock on the blob's row and refuses a blob that an attachment row of any of
-  the blob resource's attachment resources still references. Otherwise it
-  destroys the blob's variants, whose rows reference it, and once the rows
-  are gone it deletes the variants' files and then the blob's file, each
-  through the service its row names. A purge that a host's action runs hands
-  over the host's attachment target in the private context, which the
-  service's context then carries.
-
-  The files are deleted inside the action's transaction, so if a row can't be
-  destroyed every file is kept, and if a file can't be deleted the destroy is
-  rolled back. Where the data layer has no transactions nothing can be rolled
-  back, so each file is deleted before its row instead, and a file that can't
-  be deleted fails the purge with its row still there. Services treat
-  deleting a missing file as success, so a purge that fails after some files
-  are gone can be retried.
-
-  A blob that is no longer `:purging` once its row is locked is refused
-  with `Ash.Error.Changes.StaleRecord`, and its row and file are left as
-  they are, when the action runs as the job of the blob resource's AshOban
-  trigger named `:purge_blob`, or when it was given the blob as `:purging`:
-  the blob was put back meanwhile, as an attach puts back a variant that
-  `AshStorage.Operations.prune_variants/2` marked. The job reads the row
-  again before the action runs, so the blob it hands over is never older
-  than the row. Called any other way, a blob given as `:stored` is purged.
-
-  A blob that a row references is refused with
-  `AshStorage.Error.PurgeRefused`, reason `:in_use`, and a file that cannot
-  be deleted with reason `:file_not_deleted`. A blob in `:purging` that is
-  refused because a row references it goes back
-  to `:stored` once the action's transaction has ended, with a warning in the
-  log. Inside a transaction someone else opened it stays `:purging`, and the
-  next purge outside one puts it back.
-  """
+  @moduledoc false
+  # A change that deletes the file from storage when a blob is destroyed.
+  #
+  # This is used by the `:purge_blob` action on blob resources. It takes the
+  # lock on the blob's row and refuses a blob that an attachment row of any of
+  # the blob resource's attachment resources still references. Otherwise it
+  # destroys the blob's variants, whose rows reference it, and once the rows
+  # are gone it deletes the variants' files and then the blob's file, each
+  # through the service its row names. A purge that a host's action runs hands
+  # over the host's attachment target in the private context, which the
+  # service's context then carries.
+  #
+  # The files are deleted inside the action's transaction, so if a row can't be
+  # destroyed every file is kept, and if a file can't be deleted the destroy is
+  # rolled back. Where the data layer has no transactions nothing can be rolled
+  # back, so each file is deleted before its row instead, and a file that can't
+  # be deleted fails the purge with its row still there. Services treat
+  # deleting a missing file as success, so a purge that fails after some files
+  # are gone can be retried.
+  #
+  # A blob that is no longer `:purging` once its row is locked is refused
+  # with `Ash.Error.Changes.StaleRecord`, and its row and file are left as
+  # they are, when the action runs as the job of the blob resource's AshOban
+  # trigger named `:purge_blob`, or when it was given the blob as `:purging`:
+  # the blob was put back meanwhile, as an attach puts back a variant that
+  # `AshStorage.Operations.prune_variants/2` marked. The job reads the row
+  # again before the action runs, so the blob it hands over is never older
+  # than the row. Called any other way, a blob given as `:stored` is purged.
+  #
+  # A blob that a row references is refused with
+  # `AshStorage.Error.PurgeRefused`, reason `:in_use`, and a file that cannot
+  # be deleted with reason `:file_not_deleted`. A blob in `:purging` that is
+  # refused because a row references it goes back
+  # to `:stored` once the action's transaction has ended, with a warning in the
+  # log. Inside a transaction someone else opened it stays `:purging`, and the
+  # next purge outside one puts it back.
   use Ash.Resource.Change
 
   alias AshStorage.Pipeline.{Hooks, Lock, Purge, Scope, Triggers}

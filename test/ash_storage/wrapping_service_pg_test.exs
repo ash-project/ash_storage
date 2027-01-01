@@ -1,8 +1,8 @@
 defmodule AshStorage.WrappingServicePgTest do
   # A service that wraps another one and keeps a secret for each file in its
   # state, through every path of the library: attach, download, variants,
-  # analyzers, Plug.Blobs, direct uploads, replace, purge and sweep, and
-  # nested with Mirrors
+  # analyzers, Plug.Blobs, direct uploads, replace, purge, sweep and prune,
+  # and nested with Mirrors
   use AshStorage.RepoCase, async: false
 
   import AshStorage.Test.Helpers, only: [drain: 2, update_with_blob: 3]
@@ -85,6 +85,7 @@ defmodule AshStorage.WrappingServicePgTest do
         analyzer(:later_peek, AshStorage.WrappingServicePgTest.Peek, analyze: :oban)
         variant(:eager, AshStorage.Test.UppercaseVariant, generate: :eager)
         variant(:later, {AshStorage.Test.UppercaseVariant, suffix: "!"}, generate: :oban)
+        variant(:on_request, {AshStorage.Test.UppercaseVariant, suffix: "?"})
       end
 
       has_one_attached(:bare)
@@ -140,7 +141,7 @@ defmodule AshStorage.WrappingServicePgTest do
 
   defp stored?(key, store \\ @plain_store), do: Store.exists?(key, name: store)
 
-  defp request(url, headers \\ [], method \\ :get) do
+  defp request(url, headers \\ [], method \\ :get, opts \\ []) do
     "/blobs" <> path = url
 
     conn =
@@ -148,7 +149,7 @@ defmodule AshStorage.WrappingServicePgTest do
         Plug.Conn.put_req_header(c, k, v)
       end)
 
-    AshStorage.Plug.Blobs.call(conn, AshStorage.Plug.Blobs.init(blob_resource: Blob))
+    AshStorage.Plug.Blobs.call(conn, AshStorage.Plug.Blobs.init([blob_resource: Blob] ++ opts))
   end
 
   defp header(conn, name), do: conn |> Plug.Conn.get_resp_header(name) |> List.first()
@@ -233,6 +234,43 @@ defmodule AshStorage.WrappingServicePgTest do
     assert header(conn, "content-range") == "bytes 2-5/#{byte_size(@plain)}"
   end
 
+  test "a variant is generated on the first request, through the wrapper" do
+    post = post()
+    {:ok, %{blob: blob}} = attach(post)
+    refute Map.has_key?(variants(blob), "on_request")
+
+    conn = request(url(post, :doc_on_request))
+    assert conn.status == 200
+    assert conn.resp_body == String.upcase(@plain) <> "?"
+
+    variant = variants(blob)["on_request"]
+    assert variant.service_name == "wrapped"
+    assert %{"pad" => _} = State.service(variant)
+    assert String.starts_with?(stored(variant.key), WrappingService.header())
+    refute stored(variant.key) =~ "PLAIN TEXT"
+
+    # the second request reads what the first one stored
+    conn = request(url(post, :doc_on_request), [{"range", "bytes=2-5"}])
+    assert conn.status == 206
+    assert conn.resp_body == "FILE"
+  end
+
+  test "a mount that redirects the wrapper's blobs answers `502`" do
+    post = post()
+    {:ok, %{blob: blob}} = attach(post)
+
+    {conn, log} =
+      with_log(fn -> request(url(post, :doc), [], :get, redirect: [:wrapped]) end)
+
+    # the wrapper grants no :url, so there is nothing to redirect to, and
+    # no byte of the file is sent
+    assert conn.status == 502
+    refute conn.resp_body =~ @plain
+    assert log =~ inspect(blob.id)
+    assert log =~ "redirected to its service :wrapped, which does not grant :url"
+    refute log =~ "0123456789abcdef"
+  end
+
   test "a direct upload is refused and leaves no row" do
     assert {:error, %AshStorage.Error.Unsupported{capability: :direct_upload}} =
              Operations.prepare_direct_upload(Post, :doc,
@@ -270,6 +308,23 @@ defmodule AshStorage.WrappingServicePgTest do
     drain(Blob, :purge_blob)
     refute stored?(third.key)
     assert Store.list_keys(name: @plain_store) == []
+  end
+
+  test "a prune removes a stale variant and its file" do
+    post = post()
+    {:ok, %{blob: blob}} = attach(post)
+    %{"eager" => eager} = variants(blob)
+    assert stored?(eager.key)
+
+    # a variant made by an older definition of :eager
+    Ash.Seed.update!(eager, %{variant_digest: "v1:older"})
+
+    assert {:ok, %{stale: 1}} = Operations.prune_variants(Blob)
+    assert %{success: 1} = drain(Blob, :purge_blob)
+
+    refute Map.has_key?(variants(blob), "eager")
+    refute stored?(eager.key)
+    assert Operations.download(reread(blob)) == {:ok, @plain}
   end
 
   test "a blob attached by its signed id reads the same" do

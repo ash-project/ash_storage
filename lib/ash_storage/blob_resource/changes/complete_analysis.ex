@@ -1,20 +1,19 @@
 defmodule AshStorage.BlobResource.Changes.CompleteAnalysis do
-  @moduledoc """
-  The change of the `:complete_analysis` action: records one analyzer's
-  outcome on the blob.
-
-  It reads the blob's row again under the lock on it, inside the action's
-  transaction, sets the analyzer's entry to the `status` argument with the
-  `error` argument, if any, puts the `result` argument of a `"complete"`
-  outcome, with string keys, under the analyzer's name in `analysis`, and
-  clears `pending_analyzers` once no entry is pending. Two completions that start from
-  one stale copy of the blob therefore both land. On a data layer without row
-  locks (ETS, Mnesia) the read and the write are not guarded.
-
-  An `analyzer` the blob has no entry for, or a status that is not one an
-  outcome has, is an `Ash.Error.Changes.InvalidArgument`, and nothing is
-  written.
-  """
+  @moduledoc false
+  # The change of the `:complete_analysis` action: records one analyzer's
+  # outcome on the blob.
+  #
+  # It reads the blob's row again under the lock on it, inside the action's
+  # transaction, sets the analyzer's entry to the `status` argument with the
+  # `error` argument, if any, puts the `result` argument of a `"complete"`
+  # outcome, with string keys, under the analyzer's name in `analysis`, and
+  # clears `pending_analyzers` once no entry is pending. Two completions that start from
+  # one stale copy of the blob therefore both land. On a data layer without row
+  # locks (ETS, Mnesia) the read and the write are not guarded.
+  #
+  # An `analyzer` the blob has no entry for, or a status that is not one an
+  # outcome has, is an `Ash.Error.Changes.InvalidArgument`, and nothing is
+  # written.
   use Ash.Resource.Change
 
   alias AshStorage.Pipeline.{Lock, Scope, State}
