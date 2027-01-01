@@ -62,7 +62,6 @@ defmodule AshStorage.Test.AnalyzablePost do
 
   storage do
     service(:test)
-    blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.Attachment)
 
     has_one_attached :document do

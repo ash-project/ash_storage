@@ -190,7 +190,6 @@ defmodule AshStorage.ChecksumTest do
 
     storage do
       service(:plain)
-      blob_resource(AshStorage.ChecksumTest.NoChecksumStorage.Blob)
       attachment_resource(AshStorage.ChecksumTest.NoChecksumStorage.Attachment)
 
       has_one_attached :doc do
@@ -345,7 +344,6 @@ defmodule AshStorage.ChecksumTest do
 
     storage do
       service(:reporting)
-      blob_resource(AshStorage.ChecksumTest.ReportingStorage.Blob)
       attachment_resource(AshStorage.ChecksumTest.ReportingStorage.Attachment)
 
       has_one_attached(:doc)

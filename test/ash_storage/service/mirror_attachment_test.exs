@@ -27,7 +27,6 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
 
     storage do
       service(:mirrored)
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.Service.MirrorAttachmentTest.Storage.Attachment)
 
       # `:upper` is generated on demand, which needs the application to
@@ -35,7 +34,7 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
       has_one_attached :doc do
         serve_through(:app)
         analyzer(AshStorage.Test.TestAnalyzer)
-        variant(:upper, AshStorage.Test.UppercaseVariant)
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :on_demand)
         variant(:eager_upper, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
     end

@@ -217,7 +217,7 @@ defmodule AshStorage.InternalActionsTest do
       error =
         oban_host_error(
           :analyzer_post,
-          AshStorage.Test.Blob,
+          AshStorage.Test.Attachment,
           "has_one_attached :cover do\n analyzer AshStorage.Test.TestAnalyzer, analyze: :oban\n end"
         )
 
@@ -247,7 +247,7 @@ defmodule AshStorage.InternalActionsTest do
       error =
         oban_host_error(
           :variant_post,
-          blob,
+          attachment_of(blob),
           "has_many_attached :docs do\n variant :upper, AshStorage.Test.UppercaseVariant, generate: :oban\n end"
         )
 
@@ -273,7 +273,7 @@ defmodule AshStorage.InternalActionsTest do
       error =
         oban_host_error(
           :renamed_post,
-          blob,
+          attachment_of(blob),
           "has_one_attached :cover do\n analyzer AshStorage.Test.TestAnalyzer, analyze: :oban\n end"
         )
 
@@ -457,7 +457,6 @@ defmodule AshStorage.InternalActionsTest do
 
       storage do
         service(:test)
-        blob_resource(AshStorage.InternalActionsTest.Storage.Blob)
         attachment_resource(AshStorage.InternalActionsTest.Storage.Attachment)
 
         has_many_attached(:docs)
@@ -495,13 +494,25 @@ defmodule AshStorage.InternalActionsTest do
 
   # Compiles a host over `blob` with `attachment` in its storage section, and
   # returns the error its compile raises
-  defp oban_host_error(name, blob, attachment) do
+  defp oban_host_error(name, attachment_resource, entries) do
     Module.concat(__MODULE__, Macro.camelize("#{name}"))
-    |> host(attachment,
-      blob: blob,
-      attachment: AshStorage.InternalActionsTest.Storage.Attachment
-    )
+    |> host(entries, attachment: attachment_resource)
     |> compile_error()
+  end
+
+  # Compiles an attachment resource of `blob`, and returns it
+  defp attachment_of(blob) do
+    module = Module.concat(blob, Attachment)
+
+    compile(
+      resource(module, [AshStorage.AttachmentResource], """
+      attachment do
+        blob_resource #{inspect(blob)}
+      end
+      """)
+    )
+
+    module
   end
 
   # Compiles a blob or attachment resource with `actions` in its actions

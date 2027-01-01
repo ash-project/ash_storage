@@ -9,7 +9,7 @@ defmodule AshStorage.Test.UppercaseVariant do
   # An output of "NONAME" also returns a reference, which a variant's row
   # cannot store on Postgres
   @impl true
-  def transform(source_path, dest_path, opts) do
+  def transform(source_path, dest_path, opts, _source) do
     content = File.read!(source_path)
     transformed = String.upcase(content)
 
@@ -32,7 +32,7 @@ defmodule AshStorage.Test.FailingVariant do
   def accept?(_), do: true
 
   @impl true
-  def transform(_source, _dest, _opts), do: {:error, :transform_failed}
+  def transform(_source, _dest, _opts, _info), do: {:error, :transform_failed}
 end
 
 defmodule AshStorage.Test.VariantPost do
@@ -49,7 +49,6 @@ defmodule AshStorage.Test.VariantPost do
   storage do
     # tests redefine `:variant` in the blob resource's configuration
     service(:variant)
-    blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.Attachment)
 
     has_one_attached :document do

@@ -25,9 +25,9 @@ defmodule AshStorage.Plug.BlobsVariantTest do
     def accept?(content_type), do: AshStorage.Test.UppercaseVariant.accept?(content_type)
 
     @impl true
-    def transform(source, dest, opts) do
+    def transform(source, dest, opts, info) do
       send(self(), :transformed)
-      AshStorage.Test.UppercaseVariant.transform(source, dest, opts)
+      AshStorage.Test.UppercaseVariant.transform(source, dest, opts, info)
     end
   end
 
@@ -67,12 +67,11 @@ defmodule AshStorage.Plug.BlobsVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.Plug.BlobsVariantTest.Storage.Blob
       attachment_resource AshStorage.Plug.BlobsVariantTest.Storage.Attachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.Plug.BlobsVariantTest.CountingVariant
-        variant :broken, AshStorage.Test.FailingVariant
+        variant :upper, AshStorage.Plug.BlobsVariantTest.CountingVariant, generate: :on_demand
+        variant :broken, AshStorage.Test.FailingVariant, generate: :on_demand
         variant :eager, AshStorage.Test.UppercaseVariant, generate: :eager
       end
     end
@@ -104,11 +103,10 @@ defmodule AshStorage.Plug.BlobsVariantTest do
     storage do
       service :test
       serve_through :app
-      blob_resource AshStorage.Plug.BlobsVariantTest.TenantStorage.Blob
       attachment_resource AshStorage.Plug.BlobsVariantTest.TenantStorage.Attachment
 
       has_one_attached :doc do
-        variant :upper, AshStorage.Test.UppercaseVariant
+        variant :upper, AshStorage.Test.UppercaseVariant, generate: :on_demand
       end
     end
 

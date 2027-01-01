@@ -90,7 +90,6 @@ and name it on the host:
 ```elixir
 storage do
   service :uploads
-  blob_resource MyApp.StorageBlob
   attachment_resource MyApp.StorageAttachment
 
   has_one_attached :cover_image
@@ -605,12 +604,12 @@ attached any other way does:
 The server never had the bytes of a direct upload, so the eager steps download
 them: once for all eager analyzers, when at least one of them accepts the
 file's content type, and once more for each eager variant. That happens before
-the action's database transaction, but while the action runs. Analyzers are
-eager unless declared otherwise. Files large enough to be worth uploading
-directly are usually too large for that, so for those attachments declare
-`analyze: :oban` and `generate: :oban`, or leave variants on demand on an
-attachment served through the application (`serve_through :app`), where
-the first request to a variant's URL generates it:
+the action's database transaction, but while the action runs. Analyzers and
+variants are eager unless declared otherwise. Files large enough to be worth
+uploading directly are usually too large for that, so for those attachments
+declare `analyze: :oban` and `generate: :oban`, or `generate: :on_demand` on
+an attachment served through the application (`serve_through :app`), where the
+first request to a variant's URL generates it:
 
 ```elixir
 has_one_attached :video do

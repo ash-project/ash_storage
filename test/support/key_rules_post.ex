@@ -13,7 +13,6 @@ defmodule AshStorage.Test.KeyRulesPost do
 
   storage do
     service(:test)
-    blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.PolymorphicAttachment)
 
     has_one_attached(:plain)

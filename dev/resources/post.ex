@@ -13,7 +13,6 @@ defmodule Demo.Post do
   storage do
     service(:s3)
 
-    blob_resource(Demo.Blob)
     attachment_resource(Demo.Attachment)
 
     has_one_attached :cover_image do

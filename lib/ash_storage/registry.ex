@@ -85,8 +85,7 @@ defmodule AshStorage.Registry do
       (named = marker.blob_resource()) != blob_resource ->
         raise ArgumentError,
               "#{inspect(attachment_resource)} belongs to the blob resource #{inspect(named)}, " <>
-                "but was used with the blob resource #{inspect(blob_resource)}. A host's " <>
-                "`blob_resource` has to be the one its `attachment_resource` names."
+                "but was used with the blob resource #{inspect(blob_resource)}."
 
       true ->
         :ok

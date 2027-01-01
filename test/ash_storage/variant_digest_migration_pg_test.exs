@@ -36,7 +36,7 @@ defmodule AshStorage.VariantDigestMigrationPgTest do
     def accept?(_), do: true
 
     @impl true
-    def transform(source_path, dest_path, opts) do
+    def transform(source_path, dest_path, opts, _source) do
       File.write!(dest_path, String.downcase(File.read!(source_path)) <> opts[:suffix])
       {:ok, %{content_type: "text/plain"}}
     end

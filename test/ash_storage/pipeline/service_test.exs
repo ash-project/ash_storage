@@ -28,7 +28,6 @@ defmodule AshStorage.Pipeline.ServiceTest do
     end
 
     storage do
-      blob_resource(AshStorage.Test.Blob)
       attachment_resource(AshStorage.Pipeline.ServiceTest.Storage.Attachment)
 
       has_one_attached(:avatar)

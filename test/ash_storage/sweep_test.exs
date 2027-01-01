@@ -40,7 +40,6 @@ defmodule AshStorage.SweepTest do
 
       storage do
         service(:test)
-        blob_resource(AshStorage.SweepTest.Main.Blob)
         attachment_resource(Module.concat(storage, Attachment))
 
         has_one_attached :cover do

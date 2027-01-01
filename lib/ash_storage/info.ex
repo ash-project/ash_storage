@@ -18,6 +18,27 @@ defmodule AshStorage.Info do
   """
   use Spark.InfoGenerator, extension: AshStorage, sections: [:storage]
 
+  @doc """
+  The blob resource of `resource`, which its attachment resource names, or
+  `:error`. See `storage_blob_resource!/1`.
+  """
+  @spec storage_blob_resource(module() | map()) :: {:ok, module()} | :error
+  def storage_blob_resource(resource) do
+    with {:ok, attachment_resource} <- storage_attachment_resource(resource),
+         do: Spark.Dsl.Extension.fetch_opt(attachment_resource, [:attachment], :blob_resource)
+  end
+
+  @doc """
+  The blob resource of `resource`, which its attachment resource names.
+  Raises where `resource` has no `storage` section.
+  """
+  @spec storage_blob_resource!(module() | map()) :: module()
+  def storage_blob_resource!(resource) do
+    resource
+    |> storage_attachment_resource!()
+    |> Spark.Dsl.Extension.get_opt([:attachment], :blob_resource)
+  end
+
   @typedoc "An attachment's definition; the module documents its stable fields."
   @type attachment :: struct()
 

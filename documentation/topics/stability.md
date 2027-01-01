@@ -33,12 +33,12 @@ errors their documentation describes:
 - `AshStorage.Info`: `attachment/2`, `attachments/1`,
   `has_one_attachments/1`, `has_many_attachments/1`, `max_size/1`,
   `record_type/1`, `service_for_attachment/2`, `serve_through/2`, and the
-  `storage*` functions it generates for the `storage` section. Of the
-  attachment definitions they return, the fields `name`, `type`,
-  `service`, `dependent`, `max_size` and `content_types`, and the `name`
-  of each of `variants` and `analyzers`
-- `AshStorage.Analyzer` and `AshStorage.Variant`, with `accept?/1`,
-  `transform/3` and `transform/4`
+  `storage*` functions for the `storage` section, with
+  `storage_blob_resource/1`. Of the attachment definitions they return,
+  the fields `name`, `type`, `service`, `dependent`, `max_size` and
+  `content_types`, and the `name` of each of `variants` and `analyzers`
+- `AshStorage.Analyzer` and `AshStorage.Variant`, with `accept?/1`
+  and `transform/4`
 - `AshStorage.Service`, `AshStorage.Service.Context` and its `new/2`,
   `AshStorage.Service.Source` with `new/2`, `stream/1`, `binary/1` and
   `checksum/2`, `AshStorage.Service.UrlOptions` with
@@ -80,7 +80,7 @@ table lists them:
 
 | Extension | Section or entity | Options |
 |---|---|---|
-| [`AshStorage`](../dsls/DSL-AshStorage.md) | `storage` | `service`, `serve_through`, `blob_resource`, `attachment_resource` |
+| [`AshStorage`](../dsls/DSL-AshStorage.md) | `storage` | `service`, `serve_through`, `attachment_resource` |
 | | `has_one_attached` | `name`, `service`, `serve_through`, `dependent`, `path`, `max_size`, `content_types` |
 | | `has_many_attached` | the options of `has_one_attached`, and `sort` |
 | | `analyzer`, in either | `name`, `module`, `analyze` |
@@ -165,7 +165,7 @@ their documentation describes:
 |---|---|
 | `AshStorage.Service` | `capabilities/1`, `upload/3`, `stream/3`, `head/2`, `delete/2`; optional `url/3` and `direct_upload/3` |
 | `AshStorage.Analyzer` | `accept?/1`, `analyze/2` |
-| `AshStorage.Variant` | `accept?/1`; optional `transform/3` and `transform/4` |
+| `AshStorage.Variant` | `accept?/1`, `transform/4` |
 
 A 1.x release may add an optional callback. To `AshStorage.Service` it
 does so with a default that `use AshStorage.Service` gives, so a service

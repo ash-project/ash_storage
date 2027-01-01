@@ -36,17 +36,17 @@ defmodule AshStorage.Test.MatrixResources do
     service = Keyword.get(opts, :service, :refusing)
     services = Keyword.get(opts, :services, [])
 
-    {blob, attachment, storage} =
+    {attachment, storage} =
       case Keyword.fetch(opts, :storage) do
         {:ok, {:{}, _, _} = given} ->
           raise ArgumentError,
                 "storage: must be {blob, attachment}, got: #{Macro.to_string(given)}"
 
-        {:ok, {blob, attachment}} ->
-          {Macro.expand(blob, __CALLER__), Macro.expand(attachment, __CALLER__), nil}
+        {:ok, {_blob, attachment}} ->
+          {Macro.expand(attachment, __CALLER__), nil}
 
         :error ->
-          {Module.concat(parent, Blob), Module.concat(parent, Attachment),
+          {Module.concat(parent, Attachment),
            quote do
              use AshStorage.Test.StorageResources,
                domain: unquote(domain),
@@ -87,7 +87,6 @@ defmodule AshStorage.Test.MatrixResources do
 
         storage do
           service(unquote(service))
-          blob_resource(unquote(blob))
           attachment_resource(unquote(attachment))
 
           has_one_attached :doc do
@@ -110,7 +109,7 @@ defmodule AshStorage.Test.MatrixResources do
 
           has_one_attached :lazy do
             serve_through(:app)
-            variant(:upper, AshStorage.Test.UppercaseVariant)
+            variant(:upper, AshStorage.Test.UppercaseVariant, generate: :on_demand)
           end
         end
 

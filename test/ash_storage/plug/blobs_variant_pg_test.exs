@@ -29,7 +29,7 @@ defmodule AshStorage.Plug.BlobsVariantPgTest do
     def accept?(content_type), do: AshStorage.Test.UppercaseVariant.accept?(content_type)
 
     @impl true
-    def transform(source, dest, opts) do
+    def transform(source, dest, opts, info) do
       case :persistent_term.get({__MODULE__, :test}, nil) do
         nil ->
           :ok
@@ -42,7 +42,7 @@ defmodule AshStorage.Plug.BlobsVariantPgTest do
           end
       end
 
-      AshStorage.Test.UppercaseVariant.transform(source, dest, opts)
+      AshStorage.Test.UppercaseVariant.transform(source, dest, opts, info)
     end
   end
 
@@ -55,7 +55,7 @@ defmodule AshStorage.Plug.BlobsVariantPgTest do
       serve_through(:app)
 
       has_one_attached :doc do
-        variant(:upper, AshStorage.Plug.BlobsVariantPgTest.HeldVariant)
+        variant(:upper, AshStorage.Plug.BlobsVariantPgTest.HeldVariant, generate: :on_demand)
       end
     end
   end

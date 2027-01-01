@@ -40,7 +40,6 @@ defmodule AshStorage.ServiceResolutionTest do
       # the name the host gives now; the blobs of these tests were stored
       # while it gave `:old`
       service(:current)
-      blob_resource(AshStorage.ServiceResolutionTest.Storage.Blob)
       attachment_resource(AshStorage.ServiceResolutionTest.Storage.Attachment)
 
       has_one_attached :avatar do

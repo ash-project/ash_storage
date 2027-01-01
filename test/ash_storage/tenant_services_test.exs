@@ -93,7 +93,6 @@ defmodule AshStorage.TenantServicesTest do
 
     storage do
       service(:disk)
-      blob_resource(AshStorage.TenantServicesTest.ContextStorage.Blob)
       attachment_resource(AshStorage.TenantServicesTest.ContextStorage.Attachment)
 
       has_one_attached :cover do
@@ -138,7 +137,6 @@ defmodule AshStorage.TenantServicesTest do
 
     storage do
       service(:disk)
-      blob_resource(AshStorage.TenantServicesTest.AttributeStorage.Blob)
       attachment_resource(AshStorage.TenantServicesTest.AttributeStorage.Attachment)
 
       has_one_attached :cover do

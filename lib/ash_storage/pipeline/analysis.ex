@@ -135,13 +135,28 @@ defmodule AshStorage.Pipeline.Analysis do
     end)
   end
 
-  @doc "Runs one analyzer on a local file."
+  @doc """
+  Runs one analyzer on a local file. One that raises, or returns anything but
+  `{:ok, map}` or `{:error, reason}`, has failed, with the exception's
+  message or what it returned as the reason: a file an analyzer cannot
+  read fails neither the attach nor the job. An exit or a throw does.
+  """
   @spec execute(module(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def execute(module, path, opts) do
     case module.analyze(path, opts) do
-      {:ok, result} -> {:ok, result}
-      {:error, reason} -> {:error, reason}
+      {:ok, result} when is_map(result) ->
+        {:ok, result}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error,
+         "#{inspect(module)}.analyze/2 returned #{inspect(other)}, which is neither " <>
+           "{:ok, map} nor {:error, reason}"}
     end
+  rescue
+    exception -> {:error, Exception.message(exception)}
   end
 
   @doc """

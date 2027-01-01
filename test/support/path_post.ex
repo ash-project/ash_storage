@@ -11,7 +11,6 @@ defmodule AshStorage.Test.PathPost do
 
   storage do
     service(:test)
-    blob_resource(AshStorage.Test.Blob)
     attachment_resource(AshStorage.Test.PathAttachment)
 
     has_one_attached(:avatar) do

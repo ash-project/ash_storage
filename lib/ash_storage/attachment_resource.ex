@@ -69,9 +69,8 @@ defmodule AshStorage.AttachmentResource do
   blobs, so that a blob is kept while any attachment resource still has a row
   for it. Nothing has to be listed on the blob resource or in a domain, and a
   release needs nothing extra: the module is compiled with this resource and
-  goes when it does. A host's `blob_resource` has to be the one its
-  `attachment_resource` names; a host with a mismatched pair does not
-  compile.
+  goes when it does. A host uses the blob resource its attachment resource
+  names.
 
   [Database](database.md) describes each attribute and identity, the primary
   `:read`, and what differs on a data layer without unique indexes (ETS,
