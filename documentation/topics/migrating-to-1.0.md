@@ -3018,7 +3018,7 @@ after the failure in the run. This was not run behind Cowboy.
 On S3 and Azure a download holds one connection of the service's read
 pool (see "S3 and Azure need Req 0.7") until the client has the file,
 and for as long as the server waits on a client that stopped reading;
-[Serving files](serving.md#how-plug-proxy-sends-a-file) says how long
+[Serving files](serving.md#how-plugproxy-sends-a-file) says how long
 that was under Bandit 1.15. With `:read_pool_size` downloads open, the
 next read of that service waits `:read_pool_timeout` and the request
 gets `502`; whole reads such as analyses and variants fail the same way.

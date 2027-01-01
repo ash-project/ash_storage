@@ -84,7 +84,7 @@ checksum has no `ETag`.
 ## The plugs
 
 - `AshStorage.Plug.DiskServe` serves files written by `AshStorage.Service.Disk`, using `send_file`.
-- `AshStorage.Plug.Proxy` reads a file from any service and sends it through your application as it reads it, without `Content-Length`. See [How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file).
+- `AshStorage.Plug.Proxy` reads a file from any service and sends it through your application as it reads it, without `Content-Length`. See [How `Plug.Proxy` sends a file](#how-plugproxy-sends-a-file).
 - `AshStorage.Plug.Redirect` redirects to the service's own URL for the file.
 - `AshStorage.Plug.Blobs` serves a blob, found by its row, at a signed URL
   from the URL calculations or `AshStorage.Operations.blob_url/2`. See
@@ -264,7 +264,7 @@ was not run behind Cowboy.
 
 On S3 and Azure each download holds one connection of the service's read
 pool, as through `Plug.Proxy` (see
-[How `Plug.Proxy` sends a file](#how-plug-proxy-sends-a-file)): whoever
+[How `Plug.Proxy` sends a file](#how-plugproxy-sends-a-file)): whoever
 holds valid URLs can hold the pool. Raise `:read_pool_size`, or keep
 `app_url_lifetime` short.
 
