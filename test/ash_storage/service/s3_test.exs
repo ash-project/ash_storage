@@ -289,6 +289,25 @@ defmodule AshStorage.Service.S3Test do
                Req.Utils.aws_sigv4(fields["policy"], date, "us-east-1", "s3", "s")
     end
 
+    test "a target carries the service's :cache_control, signed" do
+      value = "public, max-age=60"
+
+      assert {:ok, %{url: url, headers: headers}} =
+               S3.direct_upload("k", s3_ctx(cache_control: value), @md5_request)
+
+      assert headers["cache-control"] == value
+      params = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+      assert params["X-Amz-SignedHeaders"] ==
+               "cache-control;content-length;content-md5;content-type;host"
+
+      ctx = s3_ctx(cache_control: value, direct_upload_method: :post)
+      assert {:ok, %{fields: fields}} = S3.direct_upload("k", ctx, @md5_request)
+      assert fields["Cache-Control"] == value
+      policy = fields["policy"] |> Base.decode64!() |> Jason.decode!()
+      assert ["eq", "$Cache-Control", value] in policy["conditions"]
+    end
+
     test "a POST form goes to the endpoint, and limits the size when none is declared" do
       ctx = s3_ctx(direct_upload_method: :post, endpoint_url: "http://localhost:9000")
       request = %{@md5_request | byte_size: nil, content_type: nil}
@@ -492,6 +511,23 @@ defmodule AshStorage.Service.S3Test do
       assert head =~ ~r/\r\nx-amz-checksum-mode: ENABLED(\r\n|$)/i
     end
 
+    test "upload/3 sends the service's :cache_control, and none without it" do
+      ctx = answering(200)
+
+      with_option = %{
+        ctx
+        | service_opts: [cache_control: "public, max-age=60"] ++ ctx.service_opts
+      }
+
+      assert {:ok, %{}} = S3.upload("k", source("data"), with_option)
+      assert_receive {:fixed_http_request, "PUT " <> _ = put}
+      assert put =~ ~r/\r\ncache-control: public, max-age=60\r\n/i
+
+      assert {:ok, %{}} = S3.upload("k", source("data"), ctx)
+      assert_receive {:fixed_http_request, "PUT " <> _ = put}
+      refute put =~ ~r/\r\ncache-control:/i
+    end
+
     # Keys that a URL would read otherwise, and the path each is sent as
     @odd_keys [
       {"a b/#{"été"}.txt", "a%20b/%C3%A9t%C3%A9.txt"},
@@ -674,6 +710,19 @@ defmodule AshStorage.Service.S3Test do
   end
 
   describe "options that are refused" do
+    test "`:cache_control` that is not a header value, by validate!/1" do
+      module = Module.concat(__MODULE__, "BootCacheControl")
+      compile_services(module, "service :configured")
+      validate = &validate_services(module, configured: {S3, [cache_control: &1]})
+
+      for value <- ["", "public\r\nx: y", :public, nil] do
+        assert validate.(value) =~
+                 ":configured is defined with `:cache_control` that is not a header value"
+      end
+
+      assert validate.("public, max-age=31536000, immutable") == :ok
+    end
+
     for {option, value, message} <- [
           {:decode_body, true,
            ":m is defined with `:decode_body`, which AshStorage.Service.S3 no longer reads"},

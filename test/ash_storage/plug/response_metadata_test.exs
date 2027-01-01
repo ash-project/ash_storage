@@ -56,6 +56,17 @@ defmodule AshStorage.Plug.ResponseMetadataTest do
       assert ResponseMetadata.content_type(key: "abc.png", filename: "noext") == "image/png"
     end
 
+    test "prefers the key over a requested filename" do
+      type = &ResponseMetadata.content_type(key: &1, requested_filename: &2, fallback: "x/y")
+
+      assert type.("abc.png", "evil.html") == "image/png"
+      assert type.("abc", "photo.jpg") == "image/jpeg"
+      # an extension that says nothing about the type
+      assert type.("abc.v2", "photo.jpg") == "image/jpeg"
+      assert type.("abc.bin", "photo.jpg") == "image/jpeg"
+      assert type.("abc", "noext") == "x/y"
+    end
+
     test "prefers a declared type, ignoring generic and malformed ones" do
       assert ResponseMetadata.content_type(
                declared: "Image/PNG; charset=binary",
@@ -82,6 +93,16 @@ defmodule AshStorage.Plug.ResponseMetadataTest do
                stored: "binary/octet-stream",
                fallback: "x/y"
              ) == "x/y"
+    end
+  end
+
+  describe "header_value?/1" do
+    test "is printable ASCII without a space at either end" do
+      for value <- ["public", "x", "public, max-age=31536000, immutable"],
+          do: assert(ResponseMetadata.header_value?(value), value)
+
+      for value <- [nil, "", " ", :public, " public", "public ", "a\r\nb: c", "a\n", "a\tb", "é"],
+          do: refute(ResponseMetadata.header_value?(value), inspect(value))
     end
   end
 

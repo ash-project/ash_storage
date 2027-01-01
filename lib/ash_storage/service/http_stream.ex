@@ -31,6 +31,7 @@ if Code.ensure_loaded?(Req) do
     # process would not allow.
 
     alias AshStorage.Error
+    alias AshStorage.Plug.ResponseMetadata
 
     # How long the reader waits for the next demand before it closes the
     # connection, so that a stream left unread does not hold one
@@ -98,6 +99,23 @@ if Code.ensure_loaded?(Req) do
           {:ok, value} <- [Keyword.fetch(service_opts, option)],
           not positive_integer?(value),
           do: "is defined with `#{inspect(option)}` that is not a positive integer"
+    end
+
+    @doc """
+    What a service's `validate_options/2` says of a `:cache_control` that is
+    not a header value.
+    """
+    @spec cache_control_problems(keyword()) :: [String.t()]
+    def cache_control_problems(service_opts) do
+      case Keyword.fetch(service_opts, :cache_control) do
+        {:ok, value} ->
+          if ResponseMetadata.header_value?(value),
+            do: [],
+            else: ["is defined with `:cache_control` that is not a header value"]
+
+        :error ->
+          []
+      end
     end
 
     defp positive_integer?(value), do: is_integer(value) and value > 0

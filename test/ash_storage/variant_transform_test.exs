@@ -5,6 +5,7 @@ defmodule AshStorage.VariantTransformTest do
   require Ash.Query
 
   alias AshStorage.Pipeline.Scope
+  alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.VariantPost
 
   # Sends what `transform/4` was given to the process named by `:test`
@@ -55,6 +56,26 @@ defmodule AshStorage.VariantTransformTest do
     def transform(source_path, dest_path, _opts, _source) do
       File.cp!(source_path, dest_path)
       {:ok, Process.get(:returns)}
+    end
+  end
+
+  # Sends the key of the variant's row to the test, writes what the calling
+  # process's `:output` holds and returns its `:returns`; `:meanwhile` is
+  # called with the row first
+  defmodule Converting do
+    @moduledoc false
+    @behaviour AshStorage.Variant
+
+    @impl true
+    def accept?(_), do: true
+
+    @impl true
+    def transform(_source_path, dest_path, _opts, _source) do
+      row = Process.get(:row).()
+      send(self(), {:claimed_key, row.key})
+      if fun = Process.get(:meanwhile), do: fun.(row)
+      File.write!(dest_path, Process.get(:output, "converted"))
+      {:ok, Process.get(:returns, %{})}
     end
   end
 
@@ -175,6 +196,122 @@ defmodule AshStorage.VariantTransformTest do
 
       assert {:error, _} = generate(source, Returning)
       assert %{variant_status: :failed} = row(source)
+    end
+  end
+
+  describe "the variant's key" do
+    setup do
+      # stores or refuses by the content, and stores some before it raises
+      Application.put_env(:ash_storage, AshStorage.Test.Blob,
+        services: [variant: {AshStorage.Test.RefusingUploadService, []}]
+      )
+
+      on_exit(fn -> Application.delete_env(:ash_storage, AshStorage.Test.Blob) end)
+
+      source = source!()
+      Process.put(:row, fn -> row(source) end)
+      {:ok, source: source, keys: Store.list_keys()}
+    end
+
+    # What `fun` returns, and how often it updated a blob's row
+    defp row_updates(fun) do
+      handler = "variant-transform-test-#{System.unique_integer()}"
+      test = self()
+      domain = Ash.Domain.Info.short_name(AshStorage.Test.Domain)
+
+      :telemetry.attach(
+        handler,
+        [:ash, domain, :update, :start],
+        fn _event, _measurements, metadata, _ ->
+          if self() == test and metadata.resource == AshStorage.Test.Blob,
+            do: send(test, {handler, :update})
+        end,
+        nil
+      )
+
+      try do
+        result = fun.()
+        {result, count(handler, 0)}
+      after
+        :telemetry.detach(handler)
+      end
+    end
+
+    defp count(handler, n) do
+      receive do
+        {^handler, :update} -> count(handler, n + 1)
+      after
+        0 -> n
+      end
+    end
+
+    test "ends in the source's extension, and is written once, for a transform that keeps the type" do
+      for returns <- [%{}, %{content_type: "text/plain"}] do
+        source = source!()
+        Process.put(:row, fn -> row(source) end)
+        Process.put(:returns, returns)
+        assert {{:ok, variant}, 1} = row_updates(fn -> generate(source, Converting) end)
+
+        assert_received {:claimed_key, key}
+        assert variant.key == key
+        assert key =~ ~r/\A[0-9a-f]{56}\.txt\z/
+        assert Store.download(key, []) == {:ok, "converted"}
+      end
+    end
+
+    test "is written again with the extension of the type the transform returns", %{
+      source: source,
+      keys: keys
+    } do
+      Process.put(:returns, %{content_type: "image/webp"})
+      assert {{:ok, variant}, 2} = row_updates(fn -> generate(source, Converting) end)
+
+      assert_received {:claimed_key, claimed}
+      assert Path.extname(claimed) == ".txt"
+      assert variant.key == Path.rootname(claimed) <> ".webp"
+      assert row(source).key == variant.key
+      assert Store.list_keys() -- keys == [variant.key]
+      assert Store.download(variant.key, []) == {:ok, "converted"}
+    end
+
+    test "loses its extension when the returned type has none", %{source: source} do
+      Process.put(:returns, %{content_type: "application/x-unknown"})
+      assert {:ok, variant} = generate(source, Converting)
+      assert variant.key =~ ~r/\A[0-9a-f]{56}\z/
+      assert Store.exists?(variant.key)
+    end
+
+    test "a failed upload leaves no file under either key", %{source: source, keys: keys} do
+      Process.put(:returns, %{content_type: "image/webp"})
+
+      Process.put(:output, "REFUSE")
+      assert {:error, %AshStorage.Error.Denied{key: key}} = generate(source, Converting)
+      assert Path.extname(key) == ".webp"
+      assert Enum.sort(Store.list_keys()) == Enum.sort(keys)
+
+      # stored, then raised
+      Process.put(:output, "RAISE")
+      assert_raise RuntimeError, fn -> generate(source, Converting) end
+      assert Enum.sort(Store.list_keys()) == Enum.sort(keys)
+      assert %{variant_status: :failed} = row(source)
+    end
+
+    test "is left alone, and nothing is uploaded, when another call took the claim over", %{
+      source: source,
+      keys: keys
+    } do
+      Process.put(:returns, %{content_type: "image/webp"})
+
+      Process.put(:meanwhile, fn row ->
+        Ash.Seed.update!(row, %{
+          key: "another.txt",
+          ash_storage: %{"v" => 1, "variant" => %{"claim" => "another"}}
+        })
+      end)
+
+      assert {:error, :claim_lost} = generate(source, Converting)
+      assert Enum.sort(Store.list_keys()) == Enum.sort(keys)
+      assert %{variant_status: :processing, key: "another.txt"} = row(source)
     end
   end
 

@@ -92,8 +92,9 @@ checksum has no `ETag`.
 `Plug.DiskServe` serves by storage key and does not look up the blob. The
 blob's recorded `content_type` and `filename` are used only where they
 reach the plug in the request: `AshStorage.Service.Disk` puts them in the URLs it builds, in the 
-signed token when it has a `:secret` (see [Signed URLs](#signed-urls)) and the 
-filename as `?filename=` otherwise.
+signed token when it has a `:url_secret` (see [Signed URLs](#signed-urls)). An
+unsigned URL is `<base_url>/<key>`, and the key's extension gives the type; the
+filename is added as `?filename=` only when the key has no known extension.
 
 ## Serving blobs through the application
 
@@ -262,7 +263,7 @@ A service that cannot redirect as asked is never answered with the
 file instead: the answer is `502`, and the log names the blob's id and
 the capability that is missing or the error, never the URL or the token. A download
 over S3 or Azure without `presigned: true`, or over Disk without
-`:secret`, is such a case, since the object would be served with the
+`:url_secret`, is such a case, since the object would be served with the
 headers stored on it; an allowed type is redirected over any service
 with `:url`, and that origin, the bucket's host or a domain in front of
 it, must then not be one your application trusts.
@@ -275,7 +276,7 @@ The storage origin carries the decision only for a service that grants
   `rscd` and `rsct`), so it is enforced. Azure grants it when it signs the
   URL itself, not when it uses a configured SAS token.
 - A Disk URL leads to `AshStorage.Plug.DiskServe`. When the Disk service
-  signs URLs (has a `:secret`), the disposition, the filename and the
+  signs URLs (has a `:url_secret`), the disposition, the filename and the
   allowed content type travel in the token, and a forced download holds
   there, so inline rendering needs `inline:` on both mounts.
 - A Mirror grants it when its primary does.
@@ -291,14 +292,14 @@ the service gives the shorter of that and its own `:expires_in`, or no
 URL. So a file can be fetched for up to a minute after the token
 expired. Whoever gets the service's URL can use it without the
 application until it expires: the plug is not asked again. S3 and Azure
-with `presigned: true`, and Disk with `:secret`, sign the lifetime into
+with `presigned: true`, and Disk with `:url_secret`, sign the lifetime into
 the URL. Azure with `presigned: true` and a configured SAS token cannot:
 the token lives as it was made, and often covers the whole container, so
 it gives no URL and the redirect is `502`.
 
 A service whose URL is a lasting one, an unsigned URL or a public
 object's, gives that lasting URL to whoever is redirected: S3 and Azure
-without `presigned: true`, and Disk without `:secret`. Whoever has seen
+without `presigned: true`, and Disk without `:url_secret`. Whoever has seen
 it once can fetch the file for as long as it is stored, whatever the
 token said.
 
@@ -349,6 +350,51 @@ takes long belongs in `generate: :eager` or `generate: :oban`. When that
 process dies before the variant is ready, as when the server stops it
 because the client left, the variant is given up, and the next request
 generates it at once.
+
+## Conditional and range requests on Disk
+
+`AshStorage.Plug.DiskServe` sends an `ETag`, made from the time the file was
+written and its size, and a `Last-Modified`. A browser or a CDN that kept the
+file asks again with them and gets `304` without the file. One range on a `GET`
+gets `206`, so that a video can be sought and a download resumed; the rules are
+those of `Plug.Blobs` above. The plug's moduledoc lists them.
+
+A file copied to another disk keeps its `ETag` only when the copy keeps the
+file's time, as `cp -p` and `rsync -t` do. Otherwise a cache fetches it once
+more.
+
+## Caching files on Disk
+
+`AshStorage.Plug.DiskServe` sends a `Cache-Control` with every file:
+
+| Mount | Default | Who may keep the file |
+|---|---|---|
+| unsigned | `public` | browsers and shared caches such as a CDN, for as long as they find fit |
+| with a `:secret` | `private, no-cache` | the browser, which asks again with the `ETag` each time |
+
+`:cache_control` on the mount replaces it. A file under a generated key never
+changes, since a new file gets a new key, so caches can keep public files for good:
+
+```elixir
+forward "/files", AshStorage.Plug.DiskServe,
+  root: "priv/storage",
+  inline: :images,
+  cache_control: "public, max-age=31536000, immutable"
+```
+
+A cache goes on serving what it kept after the file is purged, for up to
+that long. An error such as `404` never carries the option's value.
+
+A service that stores files elsewhere sends what was stored with the file: set
+`:cache_control` on a service of `AshStorage.Service.S3` or
+`AshStorage.Service.AzureBlob`, and it goes with every file uploaded from then
+on. Files that were stored before keep what they have.
+
+> #### An unsigned mount behind your own checks {: .warning}
+>
+> If a plug in front of an unsigned mount decides who may fetch a file, set
+> `cache_control: "private, no-cache"`. With the default, a shared cache may keep
+> the file and give it to anyone.
 
 ## Keys from the request
 
@@ -408,7 +454,7 @@ gives a type:
 | Mount | Sources, in order |
 |---|---|
 | signed | the token's content type, the extension of the token's filename, the key's extension |
-| unsigned | the extension of `?filename=`, the key's extension |
+| unsigned | the key's extension, the extension of `?filename=` |
 
 When none gives a type, the mount's `:content_type_fallback` is used (default
 `"application/octet-stream"`). A malformed or generic declared type, such as
@@ -416,15 +462,19 @@ When none gives a type, the mount's `:content_type_fallback` is used (default
 
 On a signed mount the issuer chooses these values: `AshStorage.Service.Disk`
 signs the blob's recorded content type and filename, so `:inline` also works
-for generated keys, which have no extension. The recorded type is what the
+for keys that have no extension. The recorded type is what the
 uploader declared; `nosniff` keeps the browser from reading the file as
 anything else, and the mount's `:inline` list still decides what renders.
 
-On an unsigned `Plug.DiskServe` mount the `filename` parameter is chosen by
-whoever makes the request. With an allowlist that only means choosing between a
-download and a type you declared safe. But if you list an active type such as
-`text/html` or `image/svg+xml` in `:inline` on such a mount, every file on it
-can be requested as that type. Sign the URLs of such a mount.
+On an unsigned `Plug.DiskServe` mount the key's extension decides, and a new
+file has the one of its content type (see
+[Extensions](storage-keys.md#extensions)). The `filename` parameter gives a type
+only to a key without a known extension, such as that of a file stored before
+keys had one. Whoever makes the request chooses it. With an allowlist that only means
+choosing between a download and a type you declared safe. But if you list an
+active type such as `text/html` or `image/svg+xml` in `:inline` on such a mount,
+every such file on it can be requested as that type. Sign the URLs of such a
+mount.
 
 ## Request parameters
 
@@ -432,8 +482,10 @@ On an unsigned mount:
 
 - `?disposition=attachment` forces a download. Any other value is ignored.
 - `?filename=` sets the download name, and on `Plug.DiskServe` its extension
-  chooses the content type (see above). The Disk service adds it to every
-  unsigned URL for which it knows the blob's filename.
+  gives the content type of a file whose key has no known extension (see
+  above). The Disk service adds it to the unsigned URLs of such files. Without
+  it the browser names a download after the key: add it to the URL to give a
+  download of a new file another name.
 
 A requester can change these, but cannot make a response render inline. On a
 signed mount both parameters are ignored: the token carries the disposition and
@@ -444,15 +496,15 @@ RFC 6266.
 ## Signed URLs
 
 A mount with a `:secret` serves only requests with a valid `token` parameter,
-as the Disk service with the same `:secret` builds them, in the URLs of the
+as the Disk service with the same value as its `:url_secret` builds them, in the URLs of the
 URL calculations and of `AshStorage.Operations.blob_url/2`:
 
     /files/covers/3f9a?token=v1.<payload>.<signature>
 
 A file under the root that has no blob row gets such a URL from the
 `url/3` of `AshStorage.Service.Disk`, called with an
-`AshStorage.Service.Context` of the mount's `:root` and `:secret` and the
-mount's path as `:base_url`.
+`AshStorage.Service.Context` of the mount's `:root`, its `:secret` as
+`:url_secret`, and its path as `:base_url`.
 
 The token is signed with HMAC-SHA256 and covers the storage key, the expiry
 and, when the issuer sets them, the disposition, the filename and the content
@@ -472,7 +524,8 @@ reach outside the store gets `404` before the token is checked.
 
 ### Secrets
 
-The `:secret` of a mount and of the Disk service is one of:
+The `:secret` of a mount, and the `:url_secret` and `:upload_secret` of the Disk
+service, are each one of:
 
 - a binary of at least 32 random bytes, for example from
   `:crypto.strong_rand_bytes(32) |> Base.url_encode64()`;
@@ -512,7 +565,7 @@ defmodule MyApp.Secrets do
 end
 ```
 
-Give the Disk service the same MFA or capture. An anonymous function, such as
+Give the Disk service the same MFA or capture as its `:url_secret`. An anonymous function, such as
 `fn -> ... end`, works only where the options are built at runtime.
 
 To rotate a secret without breaking the URLs that are out:
@@ -551,8 +604,9 @@ that host, and point the service's `base_url` at it. The plugs do not check the
 request host.
 
 Further headers, such as `Content-Security-Policy: sandbox`, 
-`Cross-Origin-Resource-Policy` or a different `Cache-Control`, can be set by 
-your own plug placed before the mount.
+`Cross-Origin-Resource-Policy`, can be set by your own plug placed before the
+mount. `Cache-Control` cannot: the plugs set it. For Disk, use the mount's
+`:cache_control`.
 
 ## One mount per policy
 

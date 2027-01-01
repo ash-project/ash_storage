@@ -30,7 +30,7 @@ defmodule Demo.Blob do
             {AshStorage.Service.Disk,
              root: "tmp/dev_storage",
              base_url: "/disk_files",
-             secret: "dev-secret-key-for-signed-urls!!"}
+             url_secret: "dev-secret-key-for-signed-urls!!"}
   end
 
   oban do

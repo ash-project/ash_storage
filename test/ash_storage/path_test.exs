@@ -6,7 +6,7 @@ defmodule AshStorage.PathTest do
   alias AshStorage.Info
   alias AshStorage.Operations
 
-  describe "resolve_key/3 with path" do
+  describe "resolve_key/4 with path" do
     test "uses custom path function when provided" do
       path_fn = fn _ctx, changeset ->
         org_id = changeset.context.tenant
@@ -22,7 +22,7 @@ defmodule AshStorage.PathTest do
       changeset = Ash.Changeset.for_create(AshStorage.Test.Post, :create, %{title: "test"})
       changeset = %{changeset | context: %{tenant: "org-123"}}
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset, nil)
       assert String.starts_with?(key, "org-123/")
       refute key == "org-123/"
     end
@@ -36,7 +36,7 @@ defmodule AshStorage.PathTest do
       changeset = Ash.Changeset.for_create(AshStorage.Test.Post, :create, %{title: "test"})
       changeset = %{changeset | tenant: "org-abc"}
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset, nil)
       assert String.starts_with?(key, "org-abc")
     end
 
@@ -51,7 +51,7 @@ defmodule AshStorage.PathTest do
       changeset = Ash.Changeset.for_create(AshStorage.Test.Post, :create, %{title: "test"})
       changeset = %{changeset | tenant: tenant}
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset, nil)
       tenant_id = Ash.ToTenant.to_tenant(tenant, AshStorage.Test.Post)
       assert String.starts_with?(key, "#{tenant_id}/")
       refute key == "#{tenant_id}/"
@@ -62,14 +62,14 @@ defmodule AshStorage.PathTest do
       ctx = AshStorage.Service.Context.new([])
       changeset = Ash.Changeset.for_create(AshStorage.Test.Post, :create, %{title: "test"})
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, changeset, nil)
 
       refute String.contains?(key, "/")
       assert byte_size(key) == 56
     end
   end
 
-  describe "resolve_key/3 without a changeset" do
+  describe "resolve_key/4 without a changeset" do
     test "calls the path function with a nil changeset" do
       attachment_def = %AshStorage.AttachmentDefinition{
         name: :avatar,
@@ -78,7 +78,7 @@ defmodule AshStorage.PathTest do
 
       ctx = AshStorage.Service.Context.new([], tenant: "org-123")
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil, nil)
 
       assert String.starts_with?(key, "org-123/products/")
       refute key == "org-123/products/"
@@ -90,7 +90,7 @@ defmodule AshStorage.PathTest do
       ctx =
         AshStorage.Service.Context.new([], tenant: "org-123", resource: AshStorage.Test.PathPost)
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil, nil)
 
       assert String.starts_with?(key, "org-123/")
       refute key == "org-123/"
@@ -101,7 +101,7 @@ defmodule AshStorage.PathTest do
       attachment_def = %AshStorage.AttachmentDefinition{name: :avatar}
       ctx = AshStorage.Service.Context.new([], tenant: tenant, resource: AshStorage.Test.PathPost)
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil, nil)
 
       tenant_id = Ash.ToTenant.to_tenant(tenant, AshStorage.Test.PathPost)
       assert String.starts_with?(key, "#{tenant_id}/")
@@ -112,7 +112,7 @@ defmodule AshStorage.PathTest do
       attachment_def = %AshStorage.AttachmentDefinition{name: :avatar}
       ctx = AshStorage.Service.Context.new([], resource: AshStorage.Test.PathPost)
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil, nil)
 
       refute String.contains?(key, "/")
       assert byte_size(key) == 56
@@ -122,14 +122,14 @@ defmodule AshStorage.PathTest do
       attachment_def = %AshStorage.AttachmentDefinition{name: :avatar}
       ctx = AshStorage.Service.Context.new([], tenant: "", resource: AshStorage.Test.PathPost)
 
-      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil)
+      {:ok, key} = AshStorage.resolve_key(attachment_def, ctx, nil, nil)
 
       refute String.contains?(key, "/")
       assert byte_size(key) == 56
     end
   end
 
-  describe "resolve_key/3 validation" do
+  describe "resolve_key/4 validation" do
     defp definition(path), do: %AshStorage.AttachmentDefinition{name: :avatar, path: path}
 
     test "a key from a path function must follow the key rules" do
@@ -145,7 +145,7 @@ defmodule AshStorage.PathTest do
             {"", :empty},
             {nil, :not_a_binary}
           ] do
-        assert AshStorage.resolve_key(definition(fn _, _ -> key end), ctx, nil) ==
+        assert AshStorage.resolve_key(definition(fn _, _ -> key end), ctx, nil, nil) ==
                  {:error, %AshStorage.Error.Invalid{reason: reason, key: key}}
       end
     end
@@ -154,13 +154,15 @@ defmodule AshStorage.PathTest do
       ctx = AshStorage.Service.Context.new([], tenant: "acme/eu")
       path = fn ctx, _ -> "#{ctx.tenant}/#{AshStorage.generate_key()}" end
 
-      assert {:ok, "acme/eu/" <> _} = AshStorage.resolve_key(definition(path), ctx, nil)
+      assert {:ok, "acme/eu/" <> _} = AshStorage.resolve_key(definition(path), ctx, nil, nil)
     end
 
     test "the tenant prefix is the tenant, one slash and a generated key" do
       ctx = AshStorage.Service.Context.new([], tenant: "org-123", resource: AshStorage.Test.Post)
 
-      assert {:ok, "org-123/" <> generated} = AshStorage.resolve_key(definition(nil), ctx, nil)
+      assert {:ok, "org-123/" <> generated} =
+               AshStorage.resolve_key(definition(nil), ctx, nil, nil)
+
       assert generated =~ ~r/\A[0-9a-f]{56}\z/
     end
 
@@ -177,7 +179,7 @@ defmodule AshStorage.PathTest do
           ] do
         ctx = AshStorage.Service.Context.new([], tenant: tenant, resource: AshStorage.Test.Post)
 
-        assert AshStorage.resolve_key(definition(nil), ctx, nil) ==
+        assert AshStorage.resolve_key(definition(nil), ctx, nil, nil) ==
                  {:error, %AshStorage.Error.Invalid{reason: {:tenant, reason}, key: nil}}
 
         changeset = Ash.Changeset.for_create(AshStorage.Test.Post, :create, %{title: "test"})
@@ -186,7 +188,8 @@ defmodule AshStorage.PathTest do
         assert AshStorage.resolve_key(
                  definition(nil),
                  AshStorage.Service.Context.new([]),
-                 changeset
+                 changeset,
+                 nil
                ) ==
                  {:error, %AshStorage.Error.Invalid{reason: {:tenant, reason}, key: nil}}
       end
@@ -195,11 +198,57 @@ defmodule AshStorage.PathTest do
     test "a tenant that is not a string is converted before it is checked" do
       ctx = AshStorage.Service.Context.new([], tenant: 42, resource: AshStorage.Test.Post)
 
-      assert {:ok, "42/" <> _} = AshStorage.resolve_key(definition(nil), ctx, nil)
+      assert {:ok, "42/" <> _} = AshStorage.resolve_key(definition(nil), ctx, nil, nil)
     end
   end
 
-  describe "resolve_variant_key/1 validation" do
+  describe "resolve_key/4 with a content type" do
+    test "ends a generated key in the extension of the type" do
+      ctx = AshStorage.Service.Context.new([], resource: AshStorage.Test.Post)
+      assert {:ok, key} = AshStorage.resolve_key(definition(nil), ctx, nil, "image/jpeg")
+      assert key =~ ~r/\A[0-9a-f]{56}\.jpg\z/
+
+      ctx = %{ctx | tenant: "org-123"}
+      assert {:ok, key} = AshStorage.resolve_key(definition(nil), ctx, nil, "image/jpeg")
+      assert key =~ ~r/\Aorg-123\/[0-9a-f]{56}\.jpg\z/
+
+      assert {:ok, key} =
+               AshStorage.resolve_key(definition(nil), ctx, nil, "application/octet-stream")
+
+      assert key =~ ~r/\Aorg-123\/[0-9a-f]{56}\z/
+    end
+
+    test "adds the extension to a key of a path function that has none" do
+      ctx = AshStorage.Service.Context.new([])
+
+      for {key, expected} <- [
+            {"covers/3f9a", "covers/3f9a.jpg"},
+            {"v1.0/3f9a", "v1.0/3f9a.jpg"},
+            {"covers/3f9a.png", "covers/3f9a.png"},
+            {"covers/3f9a.v2", "covers/3f9a.v2"}
+          ] do
+        assert AshStorage.resolve_key(definition(fn _, _ -> key end), ctx, nil, "image/jpeg") ==
+                 {:ok, expected}
+      end
+    end
+
+    test "refuses a key the extension would make valid, and one it makes too long" do
+      ctx = AshStorage.Service.Context.new([])
+      resolve = &AshStorage.resolve_key(definition(fn _, _ -> &1 end), ctx, nil, "image/jpeg")
+
+      assert resolve.("") == {:error, %AshStorage.Error.Invalid{reason: :empty, key: ""}}
+
+      assert resolve.("covers/") ==
+               {:error, %AshStorage.Error.Invalid{reason: :trailing_slash, key: "covers/"}}
+
+      long = String.duplicate("a", 1021)
+
+      assert resolve.(long) ==
+               {:error, %AshStorage.Error.Invalid{reason: :too_long, key: long <> ".jpg"}}
+    end
+  end
+
+  describe "resolve_variant_key/2 validation" do
     test "a source key that breaks the rules gives no variant key" do
       for {source, reason} <- [
             {"legacy\\dir/uuid", :invalid_character},
@@ -210,7 +259,7 @@ defmodule AshStorage.PathTest do
             {"a//uuid", :empty_segment}
           ] do
         assert {:error, %AshStorage.Error.Invalid{reason: ^reason, key: key}} =
-                 AshStorage.resolve_variant_key(source)
+                 AshStorage.resolve_variant_key(source, nil)
 
         directory = source |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
         assert String.starts_with?(key, directory <> "/")
@@ -218,31 +267,38 @@ defmodule AshStorage.PathTest do
     end
 
     test "a source key that breaks a rule only in its last segment still gets a variant key" do
-      assert {:ok, key} = AshStorage.resolve_variant_key("legacy\\uuid")
+      assert {:ok, key} = AshStorage.resolve_variant_key("legacy\\uuid", nil)
       refute String.contains?(key, "/")
 
-      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/bad\\name")
-      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/my photo.png")
+      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/bad\\name", nil)
+      assert {:ok, "dir/" <> _} = AshStorage.resolve_variant_key("dir/my photo.png", nil)
     end
   end
 
-  describe "resolve_variant_key/1" do
+  describe "resolve_variant_key/2" do
     test "preserves path from source blob key" do
-      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/uuid")
+      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/uuid", nil)
       assert String.starts_with?(variant_key, "org-test/")
       refute(variant_key == "org-test/uuid")
     end
 
     test "preserves nested path from source blob key" do
-      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/a/b/c/uuid")
+      {:ok, variant_key} = AshStorage.resolve_variant_key("org-test/a/b/c/uuid", nil)
       assert String.starts_with?(variant_key, "org-test/a/b/c/")
       refute(variant_key == "org-test/a/b/c/uuid")
     end
 
     test "returns just the key when source has no path" do
-      {:ok, variant_key} = AshStorage.resolve_variant_key("uuid")
+      {:ok, variant_key} = AshStorage.resolve_variant_key("uuid", nil)
       refute String.contains?(variant_key, "/")
       assert byte_size(variant_key) == 56
+    end
+
+    test "ends in the extension of the type, whatever the source key ends in" do
+      for source <- ["org-test/uuid", "org-test/uuid.png"] do
+        assert {:ok, key} = AshStorage.resolve_variant_key(source, "image/webp")
+        assert key =~ ~r/\Aorg-test\/[0-9a-f]{56}\.webp\z/
+      end
     end
   end
 
@@ -263,6 +319,7 @@ defmodule AshStorage.PathTest do
                )
 
       assert String.starts_with?(blob.key, "org-42/")
+      assert String.ends_with?(blob.key, ".png")
       assert AshStorage.Service.Test.exists?(blob.key)
     end
 
@@ -295,7 +352,7 @@ defmodule AshStorage.PathTest do
                )
 
       refute String.starts_with?(blob.key, "/")
-      assert byte_size(blob.key) == 56
+      assert blob.key =~ ~r/\A[0-9a-f]{56}\.pdf\z/
     end
   end
 
@@ -315,7 +372,8 @@ defmodule AshStorage.PathTest do
 
       assert blob.filename == "photo.jpg"
       assert String.starts_with?(blob.key, "org-42/")
-      assert result.url =~ "/direct/org-42/"
+      assert String.ends_with?(blob.key, ".jpg")
+      assert result.url =~ "/direct/" <> blob.key
     end
 
     test "uses tenant when there is no path specified" do
@@ -344,7 +402,7 @@ defmodule AshStorage.PathTest do
       blob = prepared_blob!(result, AshStorage.Test.Blob)
 
       assert blob.filename == "photo.jpg"
-      refute String.contains?(blob.key, "/")
+      assert blob.key =~ ~r/\A[0-9a-f]{56}\.jpg\z/
     end
   end
 

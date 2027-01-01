@@ -12,39 +12,43 @@ defmodule AshStorage.Service.Disk do
   default they are sent as downloads; see the plug's `:inline` option and
   [Serving files](serving.md).
 
-  Without a `:secret`, `url/3` returns `<base_url>/<key>`. When a filename is
-  known, from the `AshStorage.Service.UrlOptions` (the URL calculations give
-  the blob's filename) or else the `:filename` option, it is added as a
-  `filename` query parameter, which the plug uses for the download name and
-  to guess the content type.
+  Without a `:url_secret`, `url/3` returns `<base_url>/<key>`. The key
+  of a new file ends in the extension of its content type, which the plug
+  goes by. For a key without a known extension, such as that of a file stored
+  before keys had one, the filename is added as a `filename` query parameter
+  when it is known, from the `AshStorage.Service.UrlOptions` (the URL
+  calculations give the blob's filename) or else the `:filename` option; the
+  plug guesses the content type from it and names the download after it.
 
-  With a `:secret`, `url/3` returns `<base_url>/<key>?token=…`. The token
+  With a `:url_secret`, `url/3` returns `<base_url>/<key>?token=…`. The token
   covers the key, its expiry and, when they are
   known, the filename, the content type and a disposition of `:attachment`,
   each from the URL options or else the option of the same name. Mount the
-  plug with the same `:secret`.
+  plug with the same value as its `:secret`.
 
   ## Options
 
   - `:root` - (required) the root directory for file storage
   - `:base_url` - (required for `url/3`) the base URL for serving files
-  - `:secret` - the secret for signing URLs: a binary, a list of binaries
+  - `:url_secret` - the secret for signing URLs: a binary, a list of binaries
     (signs with the first, for rotation), or a zero-arity function or
     `{module, function, args}` that returns one and is called on every
     `url/3`. When set, `url/3` returns signed URLs that
     `AshStorage.Plug.DiskServe` verifies. See [Signed URLs](serving.md#signed-urls).
-    With `:upload_url` it also signs the targets of direct uploads.
   - `:expires_in` - default expiration for signed URLs in seconds (default: 3600).
     The `expires_in` of the `AshStorage.Service.UrlOptions` shortens it, and
-    never lengthens it. A URL without `:secret` does not expire.
+    never lengthens it. A URL without `:url_secret` does not expire.
   - `:owner_only` - when `true` (the default), files are written with mode
     `0600` and directories are created with mode `0700`. Set it to `false` to
     leave the modes to the umask of the process. Any other value raises
     `ArgumentError`. See "File modes" below.
   - `:chunk_size` - bytes per chunk that `stream/3` reads (default: `65_536`).
   - `:upload_url` - the URL `AshStorage.Plug.DiskUpload` is mounted at.
-    With it and a `:secret`, the service takes direct uploads; see "Direct
-    uploads" below.
+    With it and an `:upload_secret`, the service takes direct uploads; see
+    "Direct uploads" below.
+  - `:upload_secret` - the secret for signing the targets of direct uploads,
+    in the forms of `:url_secret`. The two are separate, so a service can
+    take direct uploads and give unsigned URLs; they may be the same value.
 
   ## One root for each service
 
@@ -89,7 +93,7 @@ defmodule AshStorage.Service.Disk do
 
   ## Direct uploads
 
-  With `:upload_url` and `:secret`, a client can upload a file to the
+  With `:upload_url` and `:upload_secret`, a client can upload a file to the
   application, which writes it as `upload/3` does, through
   `AshStorage.Plug.DiskUpload` mounted at `:upload_url`:
 
@@ -100,7 +104,7 @@ defmodule AshStorage.Service.Disk do
                  root: "priv/storage",
                  base_url: "/storage/files",
                  upload_url: "/storage/uploads",
-                 secret: {MyApp.Secrets, :storage, []}}
+                 upload_secret: {MyApp.Secrets, :uploads, []}}
       end
 
       # the router
@@ -111,25 +115,24 @@ defmodule AshStorage.Service.Disk do
   `direct_upload/3` returns a `PUT` target at `<upload_url>/<key>?token=…`,
   with the key's segments percent-encoded, the header `content-type:
   application/octet-stream`, and a token for the upload, signed with the
-  `:secret`, that names the key, the declared size and a
+  `:upload_secret`, that names the key, the declared size and a
   declared SHA-256. The plug takes one body of that size, and of that
   SHA-256 when one was declared, for a key that holds no file. A declared
   MD5 is not taken: `head/2` reports a SHA-256, so an MD5 could not be
-  compared when the upload is attached. As the `:secret` also signs the
-  URLs of `url/3`, mount `AshStorage.Plug.DiskServe` with it too. See
-  [Direct uploads](direct-uploads.md#disk).
+  compared when the upload is attached. The URLs of `url/3` are signed only
+  with a `:url_secret`. See [Direct uploads](direct-uploads.md#disk).
 
   ## Capabilities
 
   `:logical_checksum` and `:range`. `:direct_upload` with
-  an `:upload_url` and a `:secret`; without them
+  an `:upload_url` and an `:upload_secret`; without them
   `AshStorage.Operations.prepare_direct_upload/3` returns
   `AshStorage.Error.Unsupported` for an attachment on Disk.
 
   `:url` with a `:base_url`. `:url_disposition` with a `:base_url` and a
-  `:secret`: only the token can carry the disposition and the content type
-  to `AshStorage.Plug.DiskServe`. An unsigned URL carries the filename alone,
-  and the `:inline` option of the plug decides there.
+  `:url_secret`: only the token can carry the disposition and the content type
+  to `AshStorage.Plug.DiskServe`. An unsigned URL carries the filename at
+  most, and the `:inline` option of the plug decides there.
   """
 
   use AshStorage.Service
@@ -145,39 +148,62 @@ defmodule AshStorage.Service.Disk do
   @directory_mode 0o700
 
   @impl true
-  def capabilities(%AshStorage.Service.Context{service_opts: opts}) do
+  def capabilities(%AshStorage.Service.Context{service_opts: opts} = ctx) do
+    refuse_secret!(ctx)
+
     url =
       cond do
         is_nil(Keyword.get(opts, :base_url)) -> []
-        is_nil(Keyword.get(opts, :secret)) -> [:url]
+        is_nil(Keyword.get(opts, :url_secret)) -> [:url]
         true -> [:url, :url_disposition]
       end
 
     direct_upload =
-      if is_nil(Keyword.get(opts, :upload_url)) or is_nil(Keyword.get(opts, :secret)),
+      if is_nil(Keyword.get(opts, :upload_url)) or is_nil(Keyword.get(opts, :upload_secret)),
         do: [],
         else: [:direct_upload]
 
     direct_upload ++ [:logical_checksum, :range] ++ url
   end
 
+  # `:secret` signed both URLs and upload targets, and is refused rather than
+  # ignored: a service that no longer signed would give lasting URLs to files
+  # that were private. An application that does not call
+  # `AshStorage.Services.validate!/1` gets the same text at the first use.
+  defp refuse_secret!(%AshStorage.Service.Context{service_opts: opts, service: name}) do
+    if Keyword.has_key?(opts, :secret) do
+      who = if name, do: "the service #{inspect(name)}", else: "a service"
+      raise ArgumentError, "#{who} #{AshStorage.Removed.disk_secret()}"
+    end
+  end
+
   # One of two services on the same root reports it, the one whose name
   # comes later, and of two nested roots the inner one. The messages do not
   # show the roots, which are option values.
   @impl true
-  def validate_options(%AshStorage.Service.Context{service: name}, definitions) do
-    with {:ok, root} <- fixed_root(definitions[name]),
-         [_ | _] = problems <-
-           for(
-             {other, definition} <- definitions,
-             other != name,
-             {:ok, other_root} <- [fixed_root(definition)],
-             problem = shared_root_problem(name, root, other, other_root),
-             do: problem
-           ) do
-      {:error, problems}
-    else
-      _ -> :ok
+  def validate_options(
+        %AshStorage.Service.Context{service: name, service_opts: opts},
+        definitions
+      ) do
+    secret = if Keyword.has_key?(opts, :secret), do: [AshStorage.Removed.disk_secret()], else: []
+
+    case secret ++ root_problems(name, definitions) do
+      [] -> :ok
+      problems -> {:error, problems}
+    end
+  end
+
+  defp root_problems(name, definitions) do
+    case fixed_root(definitions[name]) do
+      {:ok, root} ->
+        for {other, definition} <- definitions,
+            other != name,
+            {:ok, other_root} <- [fixed_root(definition)],
+            problem = shared_root_problem(name, root, other, other_root),
+            do: problem
+
+      :error ->
+        []
     end
   end
 
@@ -215,7 +241,8 @@ defmodule AshStorage.Service.Disk do
   SHA-256, and the target's `:checksum_algorithm` is then `:sha256`. A
   declared MD5 is not named, and the target's `:checksum_algorithm` is
   `nil`. A request without a size is `AshStorage.Error.Invalid`; a service
-  without `:upload_url` or `:secret` returns `AshStorage.Error.Unsupported`.
+  without `:upload_url` or `:upload_secret` returns
+  `AshStorage.Error.Unsupported`.
   """
   @impl true
   def direct_upload(
@@ -223,6 +250,8 @@ defmodule AshStorage.Service.Disk do
         %AshStorage.Service.Context{} = ctx,
         %AshStorage.DirectUpload.Request{} = request
       ) do
+    refuse_secret!(ctx)
+
     with {:ok, upload_url, secret} <- upload_options(ctx, key),
          :ok <- declared_size(ctx, key, request.byte_size),
          {:ok, _path} <- direct_upload_path(ctx, key) do
@@ -251,7 +280,7 @@ defmodule AshStorage.Service.Disk do
   end
 
   defp upload_options(ctx, key) do
-    case {Keyword.get(ctx.service_opts, :upload_url), Keyword.get(ctx.service_opts, :secret)} do
+    case {ctx.service_opts[:upload_url], ctx.service_opts[:upload_secret]} do
       {upload_url, secret} when is_binary(upload_url) and not is_nil(secret) ->
         {:ok, String.trim_trailing(upload_url, "/"), secret}
 
@@ -497,7 +526,7 @@ defmodule AshStorage.Service.Disk do
     chunk_size = Keyword.get(ctx.service_opts, :chunk_size, @default_chunk_size)
     {first, count} = range(Keyword.get(opts, :range))
 
-    with {:ok, path} <- file_path(key, ctx),
+    with {:ok, path, _stat} <- file_path(key, ctx),
          {:ok, device} <- open(path, ctx, key) do
       File.close(device)
       {:ok, read_stream(path, first, count, chunk_size, ctx, key)}
@@ -579,14 +608,15 @@ defmodule AshStorage.Service.Disk do
 
   # The only place that turns a key into a path that may be read, shared with
   # `AshStorage.Plug.DiskServe` so that the plug serves exactly what the service would read.
+  # The stat, with its times in Unix seconds, is what the plug's validators come from.
   # sobelow_skip ["Traversal.FileModule"]
   @doc false
   @spec file_path(AshStorage.Service.key(), AshStorage.Service.Context.t()) ::
-          {:ok, Path.t()} | {:error, AshStorage.Error.t()}
+          {:ok, Path.t(), File.Stat.t()} | {:error, AshStorage.Error.t()}
   def file_path(key, %AshStorage.Service.Context{} = ctx) do
     with {:ok, safe_path} <- path(key, ctx),
-         {:ok, %File.Stat{type: :regular}} <- File.stat(safe_path) do
-      {:ok, safe_path}
+         {:ok, %File.Stat{type: :regular} = stat} <- File.stat(safe_path, time: :posix) do
+      {:ok, safe_path, stat}
     else
       {:ok, %File.Stat{}} -> {:error, error(ctx, :stream, key, :not_regular)}
       {:error, reason} -> {:error, error(ctx, :stream, key, reason)}
@@ -619,6 +649,7 @@ defmodule AshStorage.Service.Disk do
 
   @impl true
   def url(key, %AshStorage.Service.Context{} = ctx, %AshStorage.Service.UrlOptions{} = options) do
+    refuse_secret!(ctx)
     opts = ctx.service_opts
 
     case Keyword.get(opts, :base_url) do
@@ -631,11 +662,12 @@ defmodule AshStorage.Service.Disk do
   defp url(key, plain_url, opts, options) do
     filename = present(options.filename) || present(Keyword.get(opts, :filename))
 
-    case Keyword.get(opts, :secret) do
+    case Keyword.get(opts, :url_secret) do
       nil ->
         # A query parameter, not a path segment: a segment after the key could
-        # not be told apart from a key that contains `/`.
-        if filename,
+        # not be told apart from a key that contains `/`. A key that tells
+        # its type gets none, so that a cache sees one URL for the file.
+        if filename && is_nil(AshStorage.Plug.ResponseMetadata.path_type(key)),
           do: plain_url <> "?" <> URI.encode_query([{"filename", filename}]),
           else: plain_url
 

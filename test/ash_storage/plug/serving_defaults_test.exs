@@ -44,21 +44,30 @@ defmodule AshStorage.Plug.ServingDefaultsTest do
   end
 
   test "an uploaded HTML file is served as a download" do
-    conn = serve_upload("evil.html", [])
+    conn = serve_upload("evil.html", [], "text/html")
 
     assert conn.status == 200
     assert conn.resp_body == @script
     assert header(conn, "content-type") =~ "text/html"
-    assert header(conn, "content-disposition") == ~s(attachment; filename="evil.html")
+    assert header(conn, "content-disposition") == "attachment"
+    assert header(conn, "x-content-type-options") == "nosniff"
+  end
+
+  test "an uploaded HTML file declared as an image is sent as one, which runs nothing" do
+    conn = serve_upload("evil.html", inline: :images)
+
+    assert conn.status == 200
+    assert header(conn, "content-type") =~ "image/png"
+    assert header(conn, "content-disposition") == "inline"
     assert header(conn, "x-content-type-options") == "nosniff"
   end
 
   test "an uploaded SVG file is served as a download on an images mount" do
-    conn = serve_upload("evil.svg", inline: :images)
+    conn = serve_upload("evil.svg", [inline: :images], "image/svg+xml")
 
     assert conn.status == 200
     assert header(conn, "content-type") =~ "image/svg+xml"
-    assert header(conn, "content-disposition") == ~s(attachment; filename="evil.svg")
+    assert header(conn, "content-disposition") == "attachment"
   end
 
   describe "with signed URLs" do
@@ -68,7 +77,7 @@ defmodule AshStorage.Plug.ServingDefaultsTest do
       Application.put_env(:ash_storage, AshStorage.Test.Blob,
         services: [
           configurable:
-            {AshStorage.Service.Disk, root: @root, base_url: "/files", secret: @secret}
+            {AshStorage.Service.Disk, root: @root, base_url: "/files", url_secret: @secret}
         ]
       )
     end

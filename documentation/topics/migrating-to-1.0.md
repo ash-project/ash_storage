@@ -39,6 +39,39 @@ This guide lists the changes on the way to 1.0 that need action, newest last.
   stay as they are. If `AshStorage.Plug.DiskServe` serves that service, mount
   it with the new root as well. A mount serves one root, so two services that
   shared a mount need one each, with a different `:base_url`.
+- **Keys end in an extension.** Files that are already stored keep their
+  keys. The key of a new file ends in the extension of its content type, such
+  as `.jpg`. Change code that expects a key to be 56 hex characters. A `path`
+  function may go on returning a key without an extension; one is added.
+- **Variant keys end in an extension.** Variants that are already generated
+  keep their keys. The key of a new one ends in the extension of its content
+  type. If a variant module converts a file to another type, return the new
+  type from `transform`, as `{:ok, %{content_type: "image/webp"}}`; without
+  it the variant has the source's type and the source's extension.
+- **Disk secrets.** On each Disk service, replace `secret: value` with
+  `url_secret: value` if its URLs are signed (its `Plug.DiskServe` mount has
+  a `:secret`), and with `upload_secret: value` if it has an `:upload_url`. Use
+  the same value for both to keep URLs and upload targets that are already
+  given out valid. Mounts do not change. A service that still has `:secret` is
+  reported when the blob resource compiles and by
+  `AshStorage.Services.validate!/1`, and raises when it is used.
+- **Unsigned Disk URLs.** The URL of a new file is `<base_url>/<key>`, and its
+  download is named after the key. To name a download, add `?filename=` to
+  the URL yourself, or sign the URLs. On an unsigned mount the key's
+  extension now decides the content type before `?filename=`; if a `path`
+  function ends keys in the extension of another type than the file's,
+  change it, and sign the URLs of the files it has already named.
+- **`Cache-Control` from `Plug.DiskServe`.** An unsigned mount now sends
+  `Cache-Control: public` with each file. If shared caches must not keep the
+  files, for example because a plug in front of the mount checks who may
+  fetch them, set `cache_control: "private, no-cache"` on the mount. Remove a
+  plug of yours that set `Cache-Control` in front of the mount, and set
+  `cache_control:` on the mount instead.
+- **`:cache_control` on an Azure service.** If a definition already has this
+  option, which was undocumented, it is now also stored with each upload.
+  For direct uploads from a browser, allow the request header
+  `x-ms-blob-cache-control` in the storage account's CORS rules, or remove
+  the option.
 
 ## Serving plugs now download by default
 
@@ -289,7 +322,8 @@ such as keys with a tenant prefix or from a `path` function, can be served. A
 URL of the old shape gets `404`. The URL calculations now pass the blob's
 filename and content type as the context's `:filename` and `:content_type`, and
 no longer set the undocumented `:original_filename` service option, which the
-Disk service no longer reads. The plug also resolves keys with the Disk service's
+Disk service no longer reads. (A key that ends in a known extension gets no
+`?filename=`; see "Procedures".) The plug also resolves keys with the Disk service's
 rules, so a symbolic link under the root that leads outside it, or that has an
 absolute target, is no longer served and gets `404`.
 
@@ -344,11 +378,11 @@ content type, and pass a download to it instead of appending it:
 ```
 
 For a file under the mount's root that has no blob row, call the Disk
-service's `url/3` with the mount's `:secret`; it gives a URL that
+service's `url/3` with the mount's `:secret` as its `:url_secret`; it gives a URL that
 `AshStorage.Plug.DiskServe` serves:
 
 ```elixir
-ctx = AshStorage.Service.Context.new(root: root, base_url: "/files", secret: secret)
+ctx = AshStorage.Service.Context.new(root: root, base_url: "/files", url_secret: secret)
 
 {:ok, url} =
   AshStorage.Service.Disk.url("exports/report.csv", ctx, %AshStorage.Service.UrlOptions{
@@ -3155,7 +3189,7 @@ AzureBlob not with a configured SAS token (see "Azure takes no direct
 uploads with a configured SAS token").
 Their `direct_upload/2` is removed from `AshStorage.Service.Disk` and
 `AshStorage.Service.Mirror`. Disk's returned a URL that nothing received;
-Disk now grants `:direct_upload` with an `:upload_url` and a `:secret`,
+Disk now grants `:direct_upload` with an `:upload_url` and an `:upload_secret`,
 and `AshStorage.Plug.DiskUpload` receives the upload (#81). A Mirror's
 went to its primary alone, and a Mirror takes none (#78). A name
 outside the known capabilities raises `ArgumentError` naming the module,
@@ -3227,10 +3261,8 @@ Replace a call of `exists?/2` with `head/2`:
 ```
 
 For an attachment on Disk that took direct uploads, give the service an
-`:upload_url` and a `:secret` and mount `AshStorage.Plug.DiskUpload` at
-the `:upload_url` (see [Disk](direct-uploads.md#disk)). The `:secret`
-also makes `url/3` return signed URLs, so mount `AshStorage.Plug.DiskServe`
-with the same `:secret`. For an attachment on a Mirror, name a service that grants `:direct_upload` on that
+`:upload_url` and an `:upload_secret` and mount `AshStorage.Plug.DiskUpload` at
+the `:upload_url` (see [Disk](direct-uploads.md#disk)). For an attachment on a Mirror, name a service that grants `:direct_upload` on that
 attachment, or upload through the server with
 `AshStorage.Operations.attach/4`.
 
@@ -3558,7 +3590,7 @@ the blob's filename now wins over a `:filename` set on a Disk service.
 
 | Service | `:url` | `:url_disposition` |
 |---|---|---|
-| `AshStorage.Service.Disk` | with a `:base_url` | with a `:secret` too |
+| `AshStorage.Service.Disk` | with a `:base_url` | with a `:url_secret` too |
 | `AshStorage.Service.S3` | always | with `presigned: true` |
 | `AshStorage.Service.AzureBlob` | always | with `presigned: true`, unless it uses a configured SAS token |
 | `AshStorage.Service.Mirror` | as its primary | as its primary |
@@ -3830,7 +3862,8 @@ key could read the file under it, whatever its URL said. Check your logs
 for requests to the mount without a `token` parameter.
 
 What to do: fix the option. The options are `:root`, `:secret`,
-`:max_lifetime_seconds`, `:inline` and `:content_type_fallback`.
+`:max_lifetime_seconds`, `:inline`, `:content_type_fallback` and
+`:cache_control`.
 
 ```elixir
 # before: unsigned, since :secrets is not an option

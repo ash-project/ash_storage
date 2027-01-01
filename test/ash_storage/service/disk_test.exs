@@ -89,6 +89,96 @@ defmodule AshStorage.Service.DiskTest do
     end
   end
 
+  describe "a service still defined with :secret" do
+    @message "sets `:secret`, which AshStorage.Service.Disk no longer reads"
+
+    test "is refused by the compiler and by validate!/1, which reads no capabilities then" do
+      module = Module.concat(__MODULE__, OldSecret)
+
+      {in_section, output} =
+        compile_services(module, """
+        service :old, {AshStorage.Service.Disk, root: "/srv/a", base_url: "/a", secret: "s3cr3t"}
+        service :copies, {AshStorage.Service.Mirror, primary: :old, mirrors: [:other]}
+        service :other, {AshStorage.Service.Disk, root: "/srv/b"}
+        """)
+
+      assert in_section =~ ":old " <> @message
+      assert output =~ @message
+
+      # a Mirror asks its children for their capabilities
+      message = validate_services(module, [])
+      assert message =~ "#{inspect(module)}: :old " <> @message
+      assert message |> String.split("\n  * ") |> length() == 2
+
+      for text <- [in_section, output, message], do: refute(text =~ "s3cr3t")
+
+      assert validate_services(module, old: {Disk, root: "/srv/a", url_secret: "s3cr3t"}) == :ok
+    end
+
+    test "raises where it is used, instead of giving unsigned URLs", %{root: root} do
+      ctx =
+        Context.new([root: root, base_url: "/s", upload_url: "/u", secret: @secret],
+          service: :old
+        )
+
+      for call <- [
+            fn -> Disk.capabilities(ctx) end,
+            fn -> Disk.url("k", ctx, %AshStorage.Service.UrlOptions{}) end,
+            fn ->
+              Disk.direct_upload("k", ctx, %AshStorage.DirectUpload.Request{byte_size: 5})
+            end
+          ] do
+        error = assert_raise ArgumentError, call
+        assert Exception.message(error) =~ "the service :old " <> @message
+        refute Exception.message(error) =~ @secret
+      end
+    end
+  end
+
+  describe "the two secrets" do
+    test "with :upload_secret only: direct uploads, and unsigned URLs", %{root: root} do
+      ctx =
+        Context.new(root: root, base_url: "/s", upload_url: "/u", upload_secret: @secret)
+
+      assert Disk.capabilities(ctx) == [:direct_upload, :logical_checksum, :range, :url]
+      assert url!(Disk, "k", ctx) == "/s/k"
+
+      assert {:ok, %{url: "/u/k?token=" <> token}} =
+               Disk.direct_upload("k", ctx, %AshStorage.DirectUpload.Request{byte_size: 5})
+
+      assert {:ok, _} = AshStorage.Token.verify(token, @secret, purpose: :upload)
+    end
+
+    test "with :url_secret only: signed URLs, and no direct uploads", %{root: root} do
+      ctx = Context.new(root: root, base_url: "/s", upload_url: "/u", url_secret: @secret)
+
+      assert Disk.capabilities(ctx) == [:logical_checksum, :range, :url, :url_disposition]
+      assert "/s/k?token=" <> _ = url!(Disk, "k", ctx)
+
+      assert {:error, %Error.Unsupported{capability: :direct_upload}} =
+               Disk.direct_upload("k", ctx, %AshStorage.DirectUpload.Request{byte_size: 5})
+    end
+
+    test "each signs what it is for", %{root: root} do
+      ctx =
+        Context.new(
+          root: root,
+          base_url: "/s",
+          upload_url: "/u",
+          url_secret: "the-url-secret",
+          upload_secret: "the-upload-secret"
+        )
+
+      "/s/k?token=" <> token = url!(Disk, "k", ctx)
+      assert {:ok, _} = AshStorage.Token.verify(token, "the-url-secret", purpose: :download)
+
+      {:ok, %{url: "/u/k?token=" <> token}} =
+        Disk.direct_upload("k", ctx, %AshStorage.DirectUpload.Request{byte_size: 5})
+
+      assert {:ok, _} = AshStorage.Token.verify(token, "the-upload-secret", purpose: :upload)
+    end
+  end
+
   describe "upload/3" do
     test "uploads binary data", %{ctx: ctx, root: root} do
       assert {:ok, %{}} = Disk.upload("test.txt", source("hello world"), ctx)
@@ -335,7 +425,7 @@ defmodule AshStorage.Service.DiskTest do
     alias AshStorage.DirectUpload.Request
 
     setup %{root: root} do
-      {:ok, ctx: Context.new(root: root, upload_url: "/storage/uploads/", secret: @secret)}
+      {:ok, ctx: Context.new(root: root, upload_url: "/storage/uploads/", upload_secret: @secret)}
     end
 
     defp token_claims(url) do
@@ -394,8 +484,12 @@ defmodule AshStorage.Service.DiskTest do
                Disk.direct_upload("../k", ctx, %Request{byte_size: 5})
     end
 
-    test "without :upload_url or :secret is Unsupported", %{root: root} do
-      for opts <- [[upload_url: "/u"], [secret: @secret]] do
+    test "without :upload_url or :upload_secret is Unsupported", %{root: root} do
+      for opts <- [
+            [upload_url: "/u"],
+            [upload_url: "/u", url_secret: @secret],
+            [upload_secret: @secret]
+          ] do
         assert {:error, %Error.Unsupported{capability: :direct_upload}} =
                  Disk.direct_upload("k", Context.new([root: root] ++ opts), %Request{byte_size: 5})
       end
@@ -542,6 +636,19 @@ defmodule AshStorage.Service.DiskTest do
                "http://localhost:4000/storage/abc123?filename=photo.svg"
     end
 
+    test "adds no filename to a key with a known extension", %{root: root} do
+      ctx = Context.new(root: root, base_url: "/storage", filename: "configured.png")
+
+      for key <- ["covers/3f9a.jpg", "3f9a.JPG", "3f9a.webp"] do
+        assert url!(Disk, key, ctx, filename: "photo.png") == "/storage/" <> key
+      end
+
+      for key <- ["v1.jpg/3f9a", "3f9a.v2", "3f9a.bin"] do
+        assert url!(Disk, key, ctx, filename: "photo.png") ==
+                 "/storage/" <> key <> "?filename=photo.png"
+      end
+    end
+
     test "encodes the filename so that it round-trips", %{ctx: ctx} do
       filename = "icons/my arrow&more.svg"
       url = url!(Disk, "abc123", ctx, filename: filename)
@@ -570,7 +677,8 @@ defmodule AshStorage.Service.DiskTest do
     test "a signed URL is <base>/<key>?token= with the key and the blob's metadata", %{
       root: root
     } do
-      ctx = Context.new(root: root, base_url: "http://localhost:4000/storage", secret: @secret)
+      ctx =
+        Context.new(root: root, base_url: "http://localhost:4000/storage", url_secret: @secret)
 
       {url, claims} =
         signed_claims("tenant-1/abc123", ctx,
@@ -588,7 +696,7 @@ defmodule AshStorage.Service.DiskTest do
     test "`expires_in` of the URL options shortens the URL's life and never lengthens it",
          %{root: root} do
       lifetime = fn service_opts, options ->
-        ctx = Context.new([root: root, base_url: "/storage", secret: @secret] ++ service_opts)
+        ctx = Context.new([root: root, base_url: "/storage", url_secret: @secret] ++ service_opts)
         {_url, claims} = signed_claims("k", ctx, options)
         claims["e"] - claims["i"]
       end
@@ -610,7 +718,7 @@ defmodule AshStorage.Service.DiskTest do
         Context.new(
           root: root,
           base_url: "/storage",
-          secret: @secret,
+          url_secret: @secret,
           filename: "configured.png",
           content_type: "image/png",
           expires_in: 60
@@ -631,7 +739,9 @@ defmodule AshStorage.Service.DiskTest do
       refute Map.has_key?(claims, "d")
     end
 
-    test "grants :url with a :base_url, and :url_disposition with a :secret too", %{root: root} do
+    test "grants :url with a :base_url, and :url_disposition with a :url_secret too", %{
+      root: root
+    } do
       assert [:logical_checksum, :range] ==
                Disk.capabilities(Context.new(root: root))
 
@@ -639,15 +749,15 @@ defmodule AshStorage.Service.DiskTest do
                Disk.capabilities(Context.new(root: root, base_url: "/s"))
 
       assert [:logical_checksum, :range, :url, :url_disposition] ==
-               Disk.capabilities(Context.new(root: root, base_url: "/s", secret: @secret))
+               Disk.capabilities(Context.new(root: root, base_url: "/s", url_secret: @secret))
     end
 
-    test "grants :direct_upload with an :upload_url and a :secret", %{root: root} do
+    test "grants :direct_upload with an :upload_url and an :upload_secret", %{root: root} do
       refute :direct_upload in Disk.capabilities(Context.new(root: root, upload_url: "/u"))
-      refute :direct_upload in Disk.capabilities(Context.new(root: root, secret: @secret))
+      refute :direct_upload in Disk.capabilities(Context.new(root: root, upload_secret: @secret))
 
       assert :direct_upload in Disk.capabilities(
-               Context.new(root: root, upload_url: "/u", secret: @secret)
+               Context.new(root: root, upload_url: "/u", upload_secret: @secret)
              )
     end
 
@@ -657,7 +767,7 @@ defmodule AshStorage.Service.DiskTest do
     end
 
     test "a list secret signs with its first entry", %{root: root} do
-      ctx = Context.new(root: root, base_url: "/storage", secret: [@secret, "old-secret"])
+      ctx = Context.new(root: root, base_url: "/storage", url_secret: [@secret, "old-secret"])
 
       %URI{query: query} = URI.parse(url!(Disk, "k", ctx))
       token = URI.decode_query(query)["token"]
@@ -667,7 +777,7 @@ defmodule AshStorage.Service.DiskTest do
     end
 
     test "an MFA secret is resolved on every call", %{root: root} do
-      ctx = Context.new(root: root, base_url: "/storage", secret: {__MODULE__, :secret, []})
+      ctx = Context.new(root: root, base_url: "/storage", url_secret: {__MODULE__, :secret, []})
 
       Process.put(:disk_test_secret, @secret)
       assert {_url, %{"s" => "k"}} = signed_claims("k", ctx)
@@ -688,7 +798,7 @@ defmodule AshStorage.Service.DiskTest do
     assert Map.keys(params) == ["token"]
 
     {:ok, claims} =
-      AshStorage.Token.verify(params["token"], ctx.service_opts[:secret], purpose: :download)
+      AshStorage.Token.verify(params["token"], ctx.service_opts[:url_secret], purpose: :download)
 
     {url, claims}
   end
@@ -751,12 +861,15 @@ defmodule AshStorage.Service.DiskTest do
   end
 
   describe "file_path/2" do
-    test "returns the path of a regular file", %{ctx: ctx, root: root} do
+    test "returns the path and the stat of a regular file", %{ctx: ctx, root: root} do
       File.mkdir_p!(Path.join(root, "a"))
       File.write!(Path.join(root, "a/test.txt"), "hello")
 
-      assert {:ok, path} = Disk.file_path("a/test.txt", ctx)
+      File.touch!(Path.join(root, "a/test.txt"), 1_700_000_000)
+
+      assert {:ok, path, stat} = Disk.file_path("a/test.txt", ctx)
       assert File.read!(path) == "hello"
+      assert %File.Stat{size: 5, mtime: 1_700_000_000} = stat
     end
 
     test "returns not_found for a missing file", %{ctx: ctx} do
