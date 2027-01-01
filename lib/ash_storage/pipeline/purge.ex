@@ -323,10 +323,12 @@ defmodule AshStorage.Pipeline.Purge do
   # A transaction that a failed statement aborted reads nothing more; then
   # only the file of the blob itself is known
   defp variants(blob, scope) do
+    scope = Scope.unauthorized(scope)
+
     case Ash.load(
            blob,
            [all_variants: Scope.related(scope, blob.__struct__)],
-           Scope.to_opts(scope, action: :read_blobs, authorize?: false)
+           Scope.to_opts(scope, action: :read_blobs)
          ) do
       {:ok, %{all_variants: variants}} -> variants
       _ -> []

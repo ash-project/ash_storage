@@ -835,7 +835,7 @@ defmodule AshStorage.Operations do
          {:ok, variant_def} <- ensure_variant_def(target, variant_name),
          {:ok, record} <- Ash.load(record, [{target.attachment.name, :blob}], read_opts(opts)) do
       # the generation runs as the library's calls run
-      scope = %{scope | authorize?: false}
+      scope = Scope.unauthorized(scope)
       generate = &ensure_one(&1, variant_def, target, scope, wait_ms)
 
       case Map.get(record, target.attachment.name) do
