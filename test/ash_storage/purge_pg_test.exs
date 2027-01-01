@@ -27,31 +27,11 @@ defmodule AshStorage.PurgePgTest do
 
   defmodule DiskPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
-    storage do
-      service(:disk)
-      blob_resource(AshStorage.PurgePgTest.DiskStorage.Blob)
-      attachment_resource(AshStorage.PurgePgTest.DiskStorage.Attachment)
-      has_one_attached(:cover_image)
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, create: [:title]]
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.PurgePgTest.DiskStorage,
+      attachments: [:cover_image],
+      service: :disk,
+      defaults: [:read, create: [:title]]
   end
 
   @disk_root Path.join(System.tmp_dir!(), "ash_storage_service_opts_test")

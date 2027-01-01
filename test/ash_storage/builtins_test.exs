@@ -3,7 +3,7 @@ defmodule AshStorage.BuiltinsTest do
 
   import AshStorage.Test.Helpers, only: [tmp_path: 1]
 
-  import ExUnit.CaptureIO
+  import AshStorage.Test.CompileError
 
   alias AshStorage.Changes.Builtins
   alias AshStorage.Verifiers.ValidateAttachChanges
@@ -314,39 +314,22 @@ defmodule AshStorage.BuiltinsTest do
   defp compile_post(name, actions, storage \\ nil) do
     module = Module.concat(__MODULE__, Macro.camelize("#{name}_post"))
 
-    {blob, attachment} =
+    resources =
       if storage,
-        do: {Module.concat(storage, Blob), Module.concat(storage, Attachment)},
-        else: {AshStorage.Test.Blob, AshStorage.BuiltinsTest.Storage.Attachment}
+        do: [storage: storage],
+        else: [attachment: AshStorage.BuiltinsTest.Storage.Attachment]
 
-    capture_io(:stderr, fn ->
-      Code.compile_string("""
-      defmodule #{inspect(module)} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage]
+    body = """
+    attributes do
+      attribute :title, :string, public?: true
+    end
 
-        storage do
-          service(:test)
-          blob_resource(#{inspect(blob)})
-          attachment_resource(#{inspect(attachment)})
+    actions do
+      #{actions}
+    end
+    """
 
-          has_one_attached(:cover)
-        end
-
-        attributes do
-          uuid_primary_key :id
-          attribute :title, :string, public?: true
-        end
-
-        actions do
-          #{actions}
-        end
-      end
-      """)
-    end)
-
+    compile(host(module, "has_one_attached :cover", [body: body] ++ resources))
     module
   end
 end

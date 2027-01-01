@@ -4,16 +4,7 @@ defmodule AshStorage.OnDemandVariantsTest do
   # what a compile prints is read from the shared standard error
   use ExUnit.Case, async: false
 
-  import ExUnit.CaptureIO
-
-  defmodule NoUrl do
-    @moduledoc false
-    # Stores as `AshStorage.Service.Test` does, and gives no URLs
-    use AshStorage.Test.DelegatingService
-
-    @impl true
-    def capabilities(_ctx), do: [:logical_checksum, :range]
-  end
+  import AshStorage.Test.CompileError
 
   defmodule Storage do
     @moduledoc false
@@ -34,7 +25,7 @@ defmodule AshStorage.OnDemandVariantsTest do
         {"eager", AshStorage.OnDemandVariantsTest.Eager}
       ],
       base_url: "/blobs",
-      services: [no_url: {AshStorage.OnDemandVariantsTest.NoUrl, []}]
+      services: [no_url: {AshStorage.Test.NoUrlService, []}]
   end
 
   # A blob resource with the trigger an `:oban` variant needs
@@ -50,37 +41,12 @@ defmodule AshStorage.OnDemandVariantsTest do
 
   # Compiles a host with the `storage` entries given, over `storage`;
   # returns what the compile printed
-  defp compile(name, entries, storage \\ Storage) do
-    capture_io(:stderr, fn ->
-      Code.compile_string("""
-      defmodule #{inspect(module(name))} do
-        use Ash.Resource,
-          domain: AshStorage.Test.OpenDomain,
-          data_layer: Ash.DataLayer.Ets,
-          extensions: [AshStorage]
-
-        ets do
-          private? true
-        end
-
-        storage do
-          service :test
-          blob_resource #{inspect(storage)}.Blob
-          attachment_resource #{inspect(storage)}.Attachment
-          #{entries}
-        end
-
-        attributes do
-          uuid_primary_key :id
-        end
-      end
-      """)
-    end)
-  end
+  defp compile(name, entries, storage \\ Storage),
+    do: compile(host(module(name), entries, storage: storage))
 
   # The compile fails with the error, and defines no module
   defp refused(name, entries) do
-    error = assert_raise Spark.Error.DslError, fn -> compile(name, entries) end
+    error = compile_error(host(module(name), entries, storage: Storage))
     refute Code.ensure_loaded?(module(name))
     error
   end

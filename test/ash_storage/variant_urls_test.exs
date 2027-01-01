@@ -27,22 +27,13 @@ defmodule AshStorage.VariantUrlsTest do
     end
   end
 
-  defmodule NoUrl do
-    @moduledoc false
-    # Stores as `AshStorage.Service.Test` does, and gives no URLs
-    use AshStorage.Test.DelegatingService
-
-    @impl true
-    def capabilities(_ctx), do: [:logical_checksum, :range]
-  end
-
   defmodule Storage do
     @moduledoc false
     use AshStorage.Test.StorageResources,
       host: AshStorage.VariantUrlsTest.Post,
       base_url: "/blobs",
       app_url_lifetime: {10, :minute},
-      services: [no_url: {AshStorage.VariantUrlsTest.NoUrl, []}]
+      services: [no_url: {AshStorage.Test.NoUrlService, []}]
   end
 
   defmodule Post do

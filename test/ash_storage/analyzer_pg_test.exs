@@ -103,23 +103,13 @@ defmodule AshStorage.AnalyzerPgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
+    use AshStorage.Test.PgHost,
+      storage: {AshStorage.AnalyzerPgTest.Blob, AshStorage.AnalyzerPgTest.Storage.Attachment},
+      defaults: [:read, create: [:title]]
 
     require Ash.Query
 
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
-
     storage do
-      service(:test)
-      blob_resource(AshStorage.AnalyzerPgTest.Blob)
-      attachment_resource(AshStorage.AnalyzerPgTest.Storage.Attachment)
-
       has_one_attached :report do
         analyzer(AshStorage.Test.TestAnalyzer, analyze: :oban)
         analyzer(AshStorage.Test.FailingAnalyzer, analyze: :oban)
@@ -146,14 +136,7 @@ defmodule AshStorage.AnalyzerPgTest do
       end
     end
 
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
     actions do
-      defaults [:read, create: [:title]]
-
       # Runs the analyzer job's scheduler and worker while the attach is
       # under way: after the file is stored, before the attachment row is
       # written
@@ -182,35 +165,19 @@ defmodule AshStorage.AnalyzerPgTest do
 
   defmodule PolymorphicPost do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage:
+        {AshStorage.AnalyzerPgTest.Blob, AshStorage.AnalyzerPgTest.PolymorphicStorage.Attachment},
+      defaults: [:read, create: [:title]]
 
     storage do
-      service(:test)
-      blob_resource(AshStorage.AnalyzerPgTest.Blob)
-      attachment_resource(AshStorage.AnalyzerPgTest.PolymorphicStorage.Attachment)
-
       has_one_attached :summary do
         analyzer(AshStorage.Test.TestAnalyzer, analyze: :oban)
         analyzer({AshStorage.AnalyzerPgTest.OptsAnalyzer, mode: :slow}, analyze: :oban)
       end
     end
 
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
     actions do
-      defaults [:read, create: [:title]]
-
       update :update_summary_blob do
         require_atomic? false
         argument :summary_blob_id, :string, allow_nil?: false

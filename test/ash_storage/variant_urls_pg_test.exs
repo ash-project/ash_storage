@@ -14,21 +14,10 @@ defmodule AshStorage.VariantUrlsPgTest do
 
   defmodule Post do
     @moduledoc false
-    use Ash.Resource,
-      domain: AshStorage.Test.OpenDomain,
-      data_layer: AshPostgres.DataLayer,
-      extensions: [AshStorage]
-
-    postgres do
-      table "posts"
-      repo(AshStorage.TestRepo)
-    end
+    use AshStorage.Test.PgHost,
+      storage: AshStorage.VariantUrlsPgTest
 
     storage do
-      service(:test)
-      blob_resource(AshStorage.VariantUrlsPgTest.Blob)
-      attachment_resource(AshStorage.VariantUrlsPgTest.Attachment)
-
       has_one_attached :cover do
         serve_through(:app)
         variant(:upper, AshStorage.Test.UppercaseVariant)
@@ -37,15 +26,6 @@ defmodule AshStorage.VariantUrlsPgTest do
       has_many_attached :photos do
         variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
       end
-    end
-
-    attributes do
-      uuid_primary_key :id
-      attribute :title, :string, allow_nil?: false, public?: true
-    end
-
-    actions do
-      defaults [:read, :destroy, create: [:title]]
     end
   end
 
