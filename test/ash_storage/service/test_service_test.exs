@@ -197,10 +197,10 @@ defmodule AshStorage.Service.TestServiceTest do
       assert TestService.put_direct(target, "jello") == {:error, :checksum}
 
       refute TestService.exists?(key, name: @table)
-      assert ctx
 
       # a refused body leaves the target open
       assert TestService.put_direct(target, "hello") == :ok
+      assert {:ok, "hello"} = read(TestService, key, ctx)
     end
 
     test "reports the SHA-256 of a file stored against a declared one",

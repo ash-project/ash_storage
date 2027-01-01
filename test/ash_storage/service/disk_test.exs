@@ -531,8 +531,8 @@ defmodule AshStorage.Service.DiskTest do
     end
   end
 
-  describe "download/2" do
-    test "downloads an existing file", %{ctx: ctx, root: root} do
+  describe "stream/3, read to the end," do
+    test "gives an existing file", %{ctx: ctx, root: root} do
       File.write!(Path.join(root, "test.txt"), "hello")
       assert {:ok, "hello"} = read(Disk, "test.txt", ctx)
     end

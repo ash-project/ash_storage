@@ -9,14 +9,15 @@ defmodule AshStorage.BlobLockPgTest do
 
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
-  alias AshStorage.Test.{PgAttachment, PgBlob, PgPost}
+  alias AshStorage.Test.{Locks, PgAttachment, PgBlob, PgPost}
   alias Ecto.Adapters.SQL.Sandbox
 
   defp unboxed(fun), do: Sandbox.unboxed_run(TestRepo, fun)
 
   # Runs the action `build` returns on a connection of its own. Its
   # transaction stays open, after every hook of the library ran, until the
-  # test sends `:go` to the returned pid.
+  # test sends `:go` to the returned pid. The third element is its Postgres
+  # backend.
   defp held(build, run) do
     test = self()
 
@@ -25,7 +26,7 @@ defmodule AshStorage.BlobLockPgTest do
         unboxed(fn ->
           build.()
           |> Ash.Changeset.after_action(fn _changeset, record ->
-            send(test, {:holding, self()})
+            send(test, {:holding, self(), Locks.backend_pid()})
 
             receive do
               :go -> {:ok, record}
@@ -35,9 +36,9 @@ defmodule AshStorage.BlobLockPgTest do
         end)
       end)
 
-    assert_receive {:holding, pid}, 5_000
+    assert_receive {:holding, pid, backend}, 5_000
     Process.put(:held, [{task, pid} | Process.get(:held, [])])
-    {task, pid}
+    {task, pid, backend}
   end
 
   # A test that fails while an action is held releases it, and waits for
@@ -88,14 +89,14 @@ defmodule AshStorage.BlobLockPgTest do
     {first, second, blob} = shared_blob!()
 
     try do
-      {held, pid} =
+      {held, pid, backend} =
         held(fn -> Ash.Changeset.for_update(first, :purge_cover_image, %{}) end, &Ash.update/1)
 
       second_purge =
         racing(fn -> Operations.purge(second, :cover_image) end)
 
       # the second removal waits on the lock the first one holds
-      assert Task.yield(second_purge, 300) == nil
+      Locks.await_blocked_by(backend)
 
       send(pid, :go)
       assert {:ok, _} = Task.await(held)
@@ -116,11 +117,11 @@ defmodule AshStorage.BlobLockPgTest do
     try do
       unboxed(fn -> Ash.bulk_destroy!(attachment_of(second), :destroy_attachment, %{}) end)
 
-      {held, pid} =
+      {held, pid, backend} =
         held(fn -> Ash.Changeset.for_update(first, :purge_cover_image, %{}) end, &Ash.update/1)
 
       attach = racing(fn -> attach_blob(second, blob) end)
-      assert Task.yield(attach, 300) == nil
+      Locks.await_blocked_by(backend)
 
       send(pid, :go)
       assert {:ok, _} = Task.await(held)

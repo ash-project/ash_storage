@@ -51,8 +51,8 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
   @mirrored_a :mirror_integration_primary
   @mirrored_b :mirror_integration_secondary
 
-  @legacy_a :legacy_mirror_a
-  @legacy_b :legacy_mirror_b
+  @second_a :second_mirror_a
+  @second_b :second_mirror_b
 
   @docs_primary :documents_mirror_a
   @docs_secondary :documents_mirror_b
@@ -60,8 +60,8 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
   @all_named [
     @mirrored_a,
     @mirrored_b,
-    @legacy_a,
-    @legacy_b,
+    @second_a,
+    @second_b,
     @docs_primary,
     @docs_secondary
   ]
@@ -91,8 +91,8 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
       assert {:ok, "mirrored payload"} = TestService.download(blob.key, name: @mirrored_b)
 
       # the other Mirror's tables are isolated from this attachment
-      refute TestService.exists?(blob.key, name: @legacy_a)
-      refute TestService.exists?(blob.key, name: @legacy_b)
+      refute TestService.exists?(blob.key, name: @second_a)
+      refute TestService.exists?(blob.key, name: @second_b)
     end
 
     test "purge fans the delete out to every backend" do
@@ -127,16 +127,16 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
     end
   end
 
-  describe "has_one_attached on another Mirror (:legacy_mirror_avatar)" do
+  describe "has_one_attached on another Mirror (:second_mirror_avatar)" do
     test "attach fans the upload out to the primary and every mirror" do
-      post = create_post("legacy-attach")
+      post = create_post("second-attach")
 
       {:ok, %{blob: blob}} =
-        AshStorage.Operations.attach(post, :legacy_mirror_avatar, "explicit payload", @opts)
+        AshStorage.Operations.attach(post, :second_mirror_avatar, "explicit payload", @opts)
 
       assert {:ok, "explicit payload"} = TestService.download(blob.key, [])
-      assert {:ok, "explicit payload"} = TestService.download(blob.key, name: @legacy_a)
-      assert {:ok, "explicit payload"} = TestService.download(blob.key, name: @legacy_b)
+      assert {:ok, "explicit payload"} = TestService.download(blob.key, name: @second_a)
+      assert {:ok, "explicit payload"} = TestService.download(blob.key, name: @second_b)
 
       # the other Mirror's tables are isolated from this attachment
       refute TestService.exists?(blob.key, name: @mirrored_a)
@@ -144,21 +144,21 @@ defmodule AshStorage.Service.MirrorAttachmentTest do
     end
 
     test "purge fans the delete out to every backend" do
-      post = create_post("legacy-purge")
+      post = create_post("second-purge")
 
       {:ok, %{blob: blob}} =
         AshStorage.Operations.attach(
           post,
-          :legacy_mirror_avatar,
+          :second_mirror_avatar,
           "soon to be deleted",
           @opts
         )
 
-      {:ok, _} = AshStorage.Operations.purge(post, :legacy_mirror_avatar)
+      {:ok, _} = AshStorage.Operations.purge(post, :second_mirror_avatar)
 
       refute TestService.exists?(blob.key, [])
-      refute TestService.exists?(blob.key, name: @legacy_a)
-      refute TestService.exists?(blob.key, name: @legacy_b)
+      refute TestService.exists?(blob.key, name: @second_a)
+      refute TestService.exists?(blob.key, name: @second_b)
     end
 
     test "the bare :avatar attachment still writes only to the default backend" do

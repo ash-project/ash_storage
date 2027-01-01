@@ -121,7 +121,10 @@ defmodule AshStorage.OperationsTest do
       {:ok, %{blob: blob2}} =
         Operations.attach(post, :documents, "doc2", filename: "d2.txt")
 
-      assert {:ok, [_]} = Operations.detach(post, :documents, blob_id: blob1.id)
+      assert {:ok, [detached]} = Operations.detach(post, :documents, blob_id: blob1.id)
+      assert detached.blob_id == blob1.id
+      assert [%{blob_id: left}] = Ash.load!(post, :documents).documents
+      assert left == blob2.id
 
       # Both files still in storage
       assert AshStorage.Service.Test.exists?(blob1.key)

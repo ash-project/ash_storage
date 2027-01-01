@@ -18,8 +18,7 @@ defmodule Mix.Tasks.AshStorage.Variants.PruneTest do
   defmodule Tenanted do
     @moduledoc false
     use AshStorage.Test.StorageResources,
-      host: Mix.Tasks.AshStorage.Variants.PruneTest.Post,
-      attachment: false,
+      host: Mix.Tasks.AshStorage.Variants.PruneTest.TenantPost,
       multitenancy: :context
   end
 
@@ -52,7 +51,39 @@ defmodule Mix.Tasks.AshStorage.Variants.PruneTest do
     end
   end
 
-  @blob Storage.Blob
+  defmodule TenantPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshStorage.Test.OpenDomain,
+      data_layer: Ash.DataLayer.Ets,
+      extensions: [AshStorage]
+
+    ets do
+      private? true
+    end
+
+    multitenancy do
+      strategy :context
+    end
+
+    storage do
+      service(:test)
+      attachment_resource(Mix.Tasks.AshStorage.Variants.PruneTest.Tenanted.Attachment)
+
+      has_one_attached :cover do
+        variant(:upper, AshStorage.Test.UppercaseVariant, generate: :eager)
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    actions do
+      defaults [:read, :destroy, create: []]
+    end
+  end
+
   @name inspect(Storage.Blob)
 
   setup do
@@ -61,18 +92,21 @@ defmodule Mix.Tasks.AshStorage.Variants.PruneTest do
   end
 
   # A variant of an attached source that no declaration produces
-  defp stale!(attrs \\ %{}) do
+  defp stale!(attrs \\ %{}, host \\ Post, opts \\ []) do
     {:ok, %{blob: source}} =
-      Operations.attach(Ash.create!(Post, %{}), :cover, "x",
-        filename: "x.txt",
-        content_type: "text/plain"
+      host
+      |> Ash.create!(%{}, opts)
+      |> Operations.attach(
+        :cover,
+        "x",
+        [filename: "x.txt", content_type: "text/plain"] ++ opts
       )
 
     key = AshStorage.generate_key()
     {:ok, _} = Store.upload(key, source("v"), Context.new([]))
 
     Ash.Seed.seed!(
-      @blob,
+      source.__struct__,
       Map.merge(
         %{
           key: key,
@@ -85,11 +119,13 @@ defmodule Mix.Tasks.AshStorage.Variants.PruneTest do
           variant_status: :ready
         },
         attrs
-      )
+      ),
+      opts
     )
   end
 
-  defp reread(blob), do: Ash.get(@blob, blob.id, action: :read_blobs, authorize?: false)
+  defp reread(blob, opts \\ []),
+    do: Ash.get(blob.__struct__, blob.id, [action: :read_blobs, authorize?: false] ++ opts)
 
   defp output do
     receive do
@@ -133,9 +169,14 @@ defmodule Mix.Tasks.AshStorage.Variants.PruneTest do
   end
 
   test "--tenant prunes that tenant" do
-    Prune.run([inspect(Tenanted.Blob), "--tenant", "one", "--dry-run"])
+    pruned = stale!(%{}, TenantPost, tenant: "one")
+    kept = stale!(%{}, TenantPost, tenant: "two")
 
-    assert output() =~ "stale variants: 0"
+    Prune.run([inspect(Tenanted.Blob), "--tenant", "one"])
+
+    assert output() =~ "stale variants: 1\n  purged: 1\n"
+    assert {:error, _} = reread(pruned, tenant: "one")
+    assert {:ok, %{state: :stored}} = reread(kept, tenant: "two")
   end
 
   test "an unknown module fails with a message" do

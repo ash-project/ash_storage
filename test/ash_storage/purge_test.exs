@@ -1,6 +1,8 @@
 defmodule AshStorage.PurgeTest do
   use AshStorage.StorageCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias AshStorage.Operations
   alias AshStorage.Service.Test, as: Store
   alias AshStorage.Test.{Blob, Post}
@@ -68,6 +70,76 @@ defmodule AshStorage.PurgeTest do
 
     assert [%{id: id}] = record.__metadata__[:documents_detached]
     assert id == attachment.id
+  end
+
+  # The `:failing_delete` service returns an error from `delete/2`
+  describe "a service that refuses the delete" do
+    test "purge/3 returns, removes the other blobs, and leaves the refused one marked" do
+      post = Ash.create!(Post, %{title: "refused"})
+      {:ok, %{blob: refused}} = Operations.attach(post, :documents, "1", filename: "1.txt")
+      {:ok, %{blob: other}} = Operations.attach(post, :documents, "2", filename: "2.txt")
+      Ash.Seed.update!(refused, %{service_name: "failing_delete"})
+
+      log =
+        capture_log(fn ->
+          assert {:ok, purged} = Operations.purge(post, :documents, all: true)
+
+          assert purged |> Enum.map(& &1.blob_id) |> Enum.sort() ==
+                   Enum.sort([refused.id, other.id])
+        end)
+
+      assert log =~ "could not purge the blob #{inspect(refused.id)}"
+      refute log =~ "could not purge the blob #{inspect(other.id)}"
+
+      assert Ash.load!(post, :documents).documents == []
+      assert Ash.get!(Blob, refused.id).state == :purging
+      assert Store.exists?(refused.key)
+      assert {:error, _} = Ash.get(Blob, other.id)
+      refute Store.exists?(other.key)
+    end
+
+    test "the destroy of a host with `dependent: :purge` succeeds and leaves the blob marked" do
+      post = Ash.create!(Post, %{title: "refused"})
+      {:ok, %{blob: blob}} = Operations.attach(post, :cover_image, "x", filename: "x.txt")
+      Ash.Seed.update!(blob, %{service_name: "failing_delete"})
+
+      log = capture_log(fn -> assert :ok = Ash.destroy(post) end)
+
+      assert log =~ "could not purge the blob #{inspect(blob.id)}"
+      assert {:error, _} = Ash.get(Post, post.id)
+      assert Ash.get!(Blob, blob.id).state == :purging
+      assert Store.exists?(blob.key)
+    end
+
+    test "purge_marked/2 leaves a blob marked whose variant's file is refused" do
+      post = Ash.create!(AshStorage.Test.Matrix.Plain.Post, %{slug: "refused"})
+
+      {:ok, %{blob: source}} =
+        Operations.attach(post, :doc, "shout", filename: "a.txt", content_type: "text/plain")
+
+      [variant] = Ash.load!(source, :variants).variants
+      {:ok, [_]} = Operations.detach(post, :doc)
+      Ash.Seed.update!(source, %{state: :purging})
+      variant = Ash.Seed.update!(variant, %{service_name: "failing_delete"})
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{purged: 0, restored: 0, errors: [{id, _reason}]}} =
+                   Operations.purge_marked(Blob)
+
+          assert id == source.id
+        end)
+
+      assert log =~ "could not purge the blob #{inspect(source.id)}"
+      assert log =~ variant.key
+
+      assert Ash.get!(Blob, source.id).state == :purging
+
+      for blob <- [source, variant] do
+        assert {:ok, _} = Ash.get(Blob, blob.id)
+        assert Store.exists?(blob.key)
+      end
+    end
   end
 
   # `Post` attaches through `Attachment`, `ConfigurablePost` through

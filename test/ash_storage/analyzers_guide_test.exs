@@ -67,7 +67,10 @@ defmodule AshStorage.AnalyzersGuideTest do
     assert [%{id: id}] = Post |> Ash.Query.filter(report_lines > 2) |> Ash.read!()
     assert id == post.id
 
-    assert [_, _] = Post |> Ash.Query.sort(report_lines: :desc) |> Ash.read!()
+    for {order, ids} <- [desc: [post.id, other.id], asc: [other.id, post.id]] do
+      assert Post |> Ash.Query.sort(report_lines: order) |> Ash.read!() |> Enum.map(& &1.id) ==
+               ids
+    end
   end
 
   test "the attaching action sets the column in the same write" do

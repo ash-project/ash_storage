@@ -411,7 +411,7 @@ defmodule AshStorage.Plug.BlobsTest do
     end
 
     test "without a token, or with more than a name after it, gets 404" do
-      blob = stored!("data")
+      blob = chunked!(["data"], 4)
 
       for path <- ["/", path(blob) <> "/more"] do
         conn = request(path)
@@ -519,18 +519,21 @@ defmodule AshStorage.Plug.BlobsTest do
     end
 
     test "for a blob that is missing, pending or purging gets 404" do
-      stored = stored!("data")
+      # each with a file the service would give, and report the read of
+      %{key: stored_key} = stored = chunked!(["data"], 4)
 
       {:ok, pending} =
         Rows.create_blob(
           Storage.Blob,
-          %{key: "pending/1", filename: "p.txt", service_name: "test"},
+          %{key: "pending/1", filename: "p.txt", service_name: "chunked", byte_size: 4},
           :pending,
           []
         )
 
+      Process.put({ChunkService, pending.key}, ["data"])
+
       purging =
-        stored!("data")
+        chunked!(["data"], 4)
         |> Ash.Changeset.for_update(:update_blob, %{})
         |> Ash.Changeset.force_change_attribute(:state, :purging)
         |> Ash.update!(authorize?: false)
@@ -542,8 +545,10 @@ defmodule AshStorage.Plug.BlobsTest do
         assert request(path).status == 404
       end
 
-      assert request(path(stored)).status == 200
       refute_received {:stream, _}
+
+      assert request(path(stored)).status == 200
+      assert_received {:stream, ^stored_key}
     end
   end
 
@@ -761,7 +766,8 @@ defmodule AshStorage.Plug.BlobsTest do
         conn = request_with(path(blob), [{"if-none-match", value}], method)
 
         assert conn.status == 304
-        assert conn.resp_body == ""
+        # the test adapter leaves the body out for a HEAD
+        if method == :get, do: assert(conn.resp_body == "")
         assert header(conn, "etag") == etag
         assert header(conn, "cache-control") == "private, no-cache"
         assert header(conn, "content-disposition") == nil
@@ -999,8 +1005,9 @@ defmodule AshStorage.Plug.BlobsTest do
         Blobs.init(@opts ++ [max_lifetime_seconds: 3599])
       end
 
-      assert Blobs.init(blob_resource: TenMinutes.Blob, max_lifetime_seconds: 600)
-      assert Blobs.init(blob_resource: TenMinutes.Blob)
+      at_the_limit = Blobs.init(blob_resource: TenMinutes.Blob, max_lifetime_seconds: 600)
+      assert at_the_limit.max_lifetime_seconds == 600
+      assert Blobs.init(blob_resource: TenMinutes.Blob).max_lifetime_seconds == nil
     end
 
     test "needs no base_url" do

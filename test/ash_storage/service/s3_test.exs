@@ -3,7 +3,7 @@ defmodule AshStorage.Service.S3Test do
   use ExUnit.Case, async: false
 
   import AshStorage.Test.CompileError, only: [compile_services: 2, validate_services: 2]
-  import AshStorage.Test.Helpers, only: [source: 1, read: 3]
+  import AshStorage.Test.Helpers, only: [source: 1, source: 2, read: 3]
 
   alias AshStorage.Operations
   alias AshStorage.Service.{Context, S3}
@@ -526,6 +526,30 @@ defmodule AshStorage.Service.S3Test do
       assert {:ok, %{}} = S3.upload("k", source("data"), ctx)
       assert_receive {:fixed_http_request, "PUT " <> _ = put}
       refute put =~ ~r/\r\ncache-control:/i
+    end
+
+    test "head/2 reports the object's size and type" do
+      ctx = answering(200, "", [{"content-length", "20971520"}, {"content-type", "image/png"}])
+      assert {:ok, %{byte_size: 20_971_520, content_type: "image/png"}} = S3.head("k", ctx)
+
+      # an empty object, and one S3 names no type of
+      ctx = answering(200, "", [{"content-length", "0"}])
+      assert {:ok, %{byte_size: 0, content_type: nil}} = S3.head("k", ctx)
+    end
+
+    test "upload/3 sends the source's content type, and none for a source without one" do
+      for {opts, sent} <- [
+            {[content_type: "image/png"], ["image/png"]},
+            {[content_type: ""], []},
+            {[], []}
+          ] do
+        assert {:ok, %{}} = S3.upload("k", source("data", opts), answering(200))
+        assert_receive {:fixed_http_request, "PUT " <> _ = put}
+
+        assert ~r/\r\ncontent-type: ([^\r]*)/i
+               |> Regex.scan(put, capture: :all_but_first)
+               |> List.flatten() == sent
+      end
     end
 
     # Keys that a URL would read otherwise, and the path each is sent as

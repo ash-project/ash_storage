@@ -821,14 +821,21 @@ defmodule AshStorage.DirectUploadTest do
       %{module: module, post: Ash.create!(module, %{})}
     end
 
-    test "attaches nothing for a nil argument", %{module: module, post: post} do
+    test "attaches nothing for a nil argument, and keeps the attached file", %{post: post} do
+      assert Ash.load!(post, :cover).cover == nil
+
+      {:ok, %{blob: blob}} =
+        Operations.attach(post, :cover, "kept",
+          filename: "k.txt",
+          content_type: "text/plain"
+        )
+
       assert {:ok, _} =
                post
                |> Ash.Changeset.for_update(:attach_cover_blob, %{blob_id: nil})
                |> Ash.update()
 
-      assert Ash.load!(post, :cover).cover == nil
-      assert module
+      assert Ash.load!(post, :cover).cover.blob_id == blob.id
     end
 
     test "raises for an id, naming the blob resource", %{post: post} do

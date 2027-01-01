@@ -3,7 +3,7 @@ defmodule AshStorage.ChecksumTest do
   # MD5 and behaves as it did, on every path that reads it
   use AshStorage.StorageCase, async: false
 
-  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, source: 1]
+  import AshStorage.Test.Helpers, only: [prepared_blob!: 2, signed_id: 3, source: 1, tmp_path: 1]
 
   alias AshStorage.Checksum
   alias AshStorage.Operations
@@ -147,6 +147,40 @@ defmodule AshStorage.ChecksumTest do
                  cover_image_blob_id: signed_id(blob, Post, :cover_image)
                })
                |> Ash.update()
+    end
+  end
+
+  # Its service refuses an upload whose bytes are not those of the source's
+  # SHA-256, as S3 does
+  describe "a service that verifies the source" do
+    alias AshStorage.Test.ChecksumVerifyingPost
+
+    test "takes a file argument's file from disk" do
+      path = tmp_path("checksum_attach_file.txt")
+      File.write!(path, @data)
+
+      post =
+        ChecksumVerifyingPost
+        |> Ash.Changeset.for_create(:create_with_image, %{
+          title: "with image",
+          cover_image: Ash.Type.File.from_path(path)
+        })
+        |> Ash.create!()
+
+      blob = Ash.load!(post, cover_image: :blob).cover_image.blob
+      assert blob.checksum == "sha256:" <> @sha256
+      assert {:ok, @data} = Store.download(blob.key, [])
+    end
+
+    test "takes an eager variant, whose row has the SHA-256 of its bytes" do
+      post = Ash.create!(ChecksumVerifyingPost, %{title: "p"})
+
+      {:ok, %{blob: blob}} =
+        Operations.attach(post, :document, @data, filename: "d.txt", content_type: "text/plain")
+
+      assert [variant] = Ash.load!(blob, :variants).variants
+      assert variant.checksum == Checksum.compute(:sha256, "HELLO WORLD")
+      assert {:ok, "HELLO WORLD"} = Store.download(variant.key, [])
     end
   end
 
@@ -410,10 +444,12 @@ defmodule AshStorage.ChecksumTest do
     end
 
     test "stores the service's checksum, tagged, when none was declared" do
-      assert {{:ok, _}, %{state: :stored, checksum: checksum}} =
-               confirm(nil, {:sha256, @sha256})
-
-      assert checksum == "sha256:" <> @sha256
+      for {reported, stored} <- [
+            {{:sha256, @sha256}, "sha256:" <> @sha256},
+            {{:md5, @md5}, "md5:" <> @md5}
+          ] do
+        assert {{:ok, _}, %{state: :stored, checksum: ^stored}} = confirm(nil, reported)
+      end
     end
 
     test "stores the blob when the service reports the declared checksum" do

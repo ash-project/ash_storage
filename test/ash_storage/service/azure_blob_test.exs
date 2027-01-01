@@ -935,12 +935,35 @@ defmodule AshStorage.Service.AzureBlobTest do
     end
   end
 
-  describe "head/2 on what a target does not store" do
+  describe "head/2" do
     alias AshStorage.Test.FixedHttpServer
 
     defp head_with(headers),
       do: AzureBlob.head("k", http_context(FixedHttpServer.start(200, headers)))
 
+    test "reports the blob's size, type and MD5" do
+      md5 = Base.encode64(:crypto.hash(:md5, "data"))
+
+      assert head_with([
+               {"content-length", "20971520"},
+               {"content-type", "image/png"},
+               {"content-md5", md5},
+               {"etag", ~s("0x8D4BCC2E4835CD0")},
+               {"x-ms-blob-type", "BlockBlob"}
+             ]) ==
+               {:ok, %{byte_size: 20_971_520, content_type: "image/png", checksum: {:md5, md5}}}
+    end
+
+    test "reports no type and no checksum of a blob that has none, and the size of an empty one" do
+      # Azure's ETag is not the MD5 of the bytes
+      etag = ~s("#{Base.encode16(:crypto.hash(:md5, ""), case: :lower)}")
+
+      assert head_with([{"content-length", "0"}, {"etag", etag}]) ==
+               {:ok, %{byte_size: 0, content_type: nil, checksum: nil}}
+    end
+  end
+
+  describe "head/2 on what a target does not store" do
     test "a block blob is no mismatch" do
       assert {:ok, head} = head_with([{"x-ms-blob-type", "BlockBlob"}])
       refute Map.has_key?(head, :mismatch)

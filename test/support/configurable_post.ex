@@ -17,7 +17,7 @@ defmodule AshStorage.Test.ConfigurablePost do
 
     has_one_attached(:avatar)
     has_one_attached(:mirrored_avatar, service: :mirrored)
-    has_one_attached(:legacy_mirror_avatar, service: :legacy_mirror)
+    has_one_attached(:second_mirror_avatar, service: :second_mirror)
     has_many_attached(:mirrored_documents, service: :mirrored_documents)
   end
 
