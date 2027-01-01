@@ -161,7 +161,8 @@ Who this affects:
 
 - An attachment whose `path` function returns such a key. Attaching, file
   arguments and `AshStorage.Operations.prepare_direct_upload/3` now fail with
-  `{:invalid_storage_key, reason, key}` instead of storing the file. Typical
+  `AshStorage.Error.Invalid`, with the key and the reason, instead of
+  storing the file. Typical
   causes are a file name or another value from a user in the key (a
   space, a non-ASCII letter, a backslash), a leading `/`, or an empty
   interpolated value that leaves `//` or a trailing `/` in the key.
@@ -192,7 +193,8 @@ Before, it was joined to the key as it was, so the tenant `"acme/eu"` produced
 two segments and `".."` pointed outside the store. Now a tenant that contains
 `/` or any character other than ASCII letters, digits, `.`, `_` and `-`, or that
 is `.` or `..` or ends with `.`, fails the operation with
-`{:invalid_storage_key, {:tenant, reason}, tenant}`. It is not encoded. UUIDs,
+`AshStorage.Error.Invalid` with the reason `{:tenant, reason}`. It is not
+encoded. UUIDs,
 integers and names such as `org_42` are fine; `org:123`, an email address or a
 name with a space are not.
 
@@ -345,7 +347,8 @@ removes the old file the same way `purge_<name>` does.
   foreign keys the variant rows and files were left behind.
 - `purge_<name>`, a replacement, the `dependent` option and the `:purge_blob`
   action remove a blob only when no other attachment row references it. The
-  `:purge_blob` action refuses a blob in use with an error; before, it removed
+  `:purge_blob` action refuses a blob in use with
+  `AshStorage.Error.PurgeRefused`; before, it removed
   the blob it was given, which only data layers without foreign keys allowed.
   The check counts every row in the caller's tenant, also rows the caller's
   read policies would hide. A blob found `:purging` while an attachment row
@@ -1690,7 +1693,7 @@ indexes on Postgres:
 - A key names one file on a service, within a tenant. Before it uploads under
   a key from an attachment's `path`, AshStorage looks for a blob with that
   service and key in the tenant and refuses the attach with
-  `{:invalid_storage_key, :taken, key}`, before anything is uploaded. So a
+  `AshStorage.Error.Invalid`, reason `:taken`, before anything is uploaded. So a
   fixed key such as `"avatars/#{user_id}"` works for the first file only.
   `prepare_direct_upload/3` returns the same error. Generated keys are not
   looked up.
@@ -1847,10 +1850,10 @@ can be added without guessing what an existing value is.
 - `prepare_direct_upload/3`'s `:checksum` takes a bare base64 MD5, as before,
   or `"md5:<base64>"`. A declared `"sha256:<base64>"` cannot be confirmed
   against the service, which reports an MD5, so `prepare_direct_upload/3`
-  refuses it with `{:error, :checksum_unverifiable}` before the client
-  uploads.
+  refuses it with an `Ash.Error.Changes.InvalidArgument` on `:checksum`
+  before the client uploads.
 - A value with an unknown tag fails a download with
-  `{:error, {:invalid_checksum, :unknown_algorithm, value}}`.
+  `AshStorage.Error.Invalid`, the reason `:unknown_checksum_algorithm`.
 
 Who this affects: code that reads `blob.checksum` as a bare base64 MD5, for
 example to compare it with a client's value.
@@ -1915,7 +1918,7 @@ transaction stays open while the service works. Before, all of it ran in a
   `AshStorage.Operations.purge_marked/2` or the job purges it. A blob from a
   direct upload stays `:stored` and unattached, and can be attached again.
 - A key that another file takes between the lookup and the insert is
-  refused with `{:invalid_storage_key, :taken, key}`, and nothing is
+  refused with `AshStorage.Error.Invalid`, reason `:taken`, and nothing is
   uploaded; before, the attach failed with the identity's error after it had
   overwritten the other file
   ([ash_storage#72](https://github.com/ash-project/ash_storage/issues/72)).
@@ -2144,8 +2147,8 @@ Hosts that gave the same tuple can share one name. Give two places in one
 bucket two names only if they never hold the same key: the uniqueness of
 `[:service_name, :key]` holds per name, not per bucket. A Mirror names its
 children, see "Mirror names its children" below. A host with
-no service anywhere still fails at its first upload with
-`{:error, :no_service_configured}`.
+no service anywhere still fails at its first upload, with
+`AshStorage.Error.UnknownService` and the reason `:not_configured`.
 
 ## The `service` override in a host's configuration is removed
 
@@ -2567,8 +2570,8 @@ What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
 - No blob row is written until the service has returned a target. Before,
   the row was written first and removed again when the service refused.
 - A declared checksum is accepted when the service's target says it will
-  be verified in that algorithm, and refused with
-  `{:error, :checksum_unverifiable}` otherwise. The bundled services
+  be verified in that algorithm, and refused with an
+  `Ash.Error.Changes.InvalidArgument` on `:checksum` otherwise. The bundled services
   accept an MD5, which is compared at the attach with the MD5 the service
   reports; on Azure that is the blob's `Content-MD5` property of a block
   blob. On Azure a declared MD5 guards the transfer; the attach refuses a
@@ -2582,8 +2585,8 @@ What changed in `AshStorage.Operations.prepare_direct_upload/3` (#80):
   client to what was declared"), which was refused before; the others
   refuse it.
 - `:upload_expires_in` is new: the seconds the target accepts the upload,
-  900 by default, at most the signed blob id's lifetime. A longer one is
-  `{:error, {:upload_expires_in_exceeds_expires_in, seconds}}`.
+  900 by default, at most the signed blob id's lifetime. A longer one is an
+  `Ash.Error.Changes.InvalidArgument` on `:upload_expires_in`.
 
 Who this affects: every caller of `prepare_direct_upload/3`, and the
 client that asks it for a target.
@@ -2812,7 +2815,7 @@ prepared"`, with `vars` `reason`, `expected` and `actual`. A size over the
 limit is the error of the rule (see "Attached files have a size limit").
 A checksum that does not match is `AshStorage.Error.ChecksumMismatch`, as
 before; where the service reported no checksum in the declared algorithm
-the attach failed with `Ash.Error.Unknown` around `:checksum_unverifiable`,
+the attach failed with `Ash.Error.Unknown` around an atom,
 and now fails with `ChecksumMismatch`, `actual: nil`.
 
 In each case the upload is deleted from the service before the error is
@@ -3621,8 +3624,8 @@ bytes, `nil` for `:infinity`. Only `:checksum` is `nil`, when none was
 declared. The declared size and type are within the attachment's rules
 when the service is asked.
 
-A declared checksum is now refused by `prepare_direct_upload/3` with
-`{:error, :checksum_unverifiable}` unless the target's
+A declared checksum is now refused by `prepare_direct_upload/3` with an
+`Ash.Error.Changes.InvalidArgument` on `:checksum` unless the target's
 `:checksum_algorithm` names its algorithm. Before, a SHA-256 was refused
 by the library and an MD5 was accepted whatever the target said.
 
@@ -3867,3 +3870,71 @@ def capabilities(_ctx), do: [:logical_checksum, :url]
 ```
 
 See [Serving blobs through the application](serving.md#serving-blobs-through-the-application).
+
+## Errors are structs of `AshStorage.Error`
+
+What changed: the errors that `AshStorage.Operations`, the attach changes
+and the jobs returned as atoms, tuples or strings are exceptions now
+(#105), as the errors of the services already were. Each is an
+`AshStorage.Error` exception or an Ash error, so an error that leaves an
+action is reported inside the Ash error of its class, and none holds a
+service's options or a value the caller sent other than a key or a name.
+
+| Before | Now |
+|---|---|
+| `{:unknown_attachment, name}` from `ensure_variant/4` and `sign_blob_id/4` | `%AshStorage.Error.NotDeclared{resource: resource, kind: :attachment, name: name}` |
+| `:error` from `prepare_direct_upload/3` for an unknown attachment | the same `NotDeclared` |
+| `ArgumentError` "not an already existing atom" raised by `attach/4`, `detach/3`, `detach_all/3` and `purge/3` for an unknown attachment | the same `NotDeclared`, returned, and no action runs |
+| a string "… has no attachment named …" from `attach_file/2` or `attach_blob/2` in an action | the same `NotDeclared`, inside `Ash.Error.Invalid` |
+| `{:unknown_variant, name}` from `ensure_variant/4` | `NotDeclared` with `kind: :variant` |
+| `:analyzer_not_configured` from `run_analyzer/3` | `NotDeclared` with `kind: :analyzer` and the name as a string |
+| `:no_service_configured` for an attachment without a service | `%AshStorage.Error.UnknownService{reason: :not_configured}` |
+| `:blob_id_required_for_has_many` from `detach/3`, `purge/3` and their actions | `Ash.Error.Changes.Required` on `:blob_id`, inside `Ash.Error.Invalid` |
+| `:checksum_unverifiable` from `prepare_direct_upload/3` | `Ash.Error.Changes.InvalidArgument` on `:checksum` |
+| `{:upload_expires_in_exceeds_expires_in, seconds}` from `prepare_direct_upload/3` | `InvalidArgument` on `:upload_expires_in` |
+| `{:expires_in_exceeds_grace_period, seconds}` from `prepare_direct_upload/3` and `sign_blob_id/4` | `InvalidArgument` on `:expires_in`, the grace period in its message |
+| `:actor_not_bindable` from `prepare_direct_upload/3` and `sign_blob_id/4` | `InvalidArgument` on `:bind_actor?` |
+| `:blob_not_attachable` from `sign_blob_id/4` | `%AshStorage.Error.Invalid{reason: :not_attachable}` with the blob's key |
+| `{:invalid_checksum, reason, value}` from `download/2` and `prepare_direct_upload/3` | `AshStorage.Error.Invalid`, reason `:malformed_checksum` or `:unknown_checksum_algorithm`, without the value |
+| `:blob_not_found` from `run_analyzer/3`, and from an attach whose blob went away | `Ash.Error.Query.NotFound` on the blob resource |
+| `:variant_in_progress` from `ensure_variant/4` | `%AshStorage.Error.VariantUnavailable{reason: :in_progress}`, with the source blob's id and the variant's name |
+| what a transform returned as its error (a string, an exception or another term), or a string for a result the library refuses, from `ensure_variant/4`, an attach's eager variants and the `:generate_variant` job | `VariantUnavailable` with the reason `:transform_failed` and in `:detail` the text the variant's row keeps, as before: at most 500 characters. An exception the transform returned used to come back as it was, and from an attach inside `Ash.Error.Unknown`; it is this error now, inside `Ash.Error.Invalid` |
+| a string "AshStorage removed the variant …" for an eager variant whose row went away during the attach | `Ash.Error.Changes.StaleRecord` on the blob resource, inside `Ash.Error.Invalid`; attaching the blob again makes the variant |
+| `{:invalid_storage_key, reason, key}`, `:taken` included, from `AshStorage.Key.validate/1` and every attach | `%AshStorage.Error.Invalid{reason: reason, key: key}`; for a tenant, `reason: {:tenant, reason}` and no key |
+| a string "… an attachment row still references it" from the `:purge_blob` action | `%AshStorage.Error.PurgeRefused{reason: :in_use}` with the blob's id, inside `Ash.Error.Invalid` |
+| a string "could not delete the file …" from the `:purge_blob` action, and in the `errors` of `purge_marked/2`, `sweep/2` and `prune_variants/2` | `PurgeRefused` with the reason `:file_not_deleted`; the service's error and the key are in the log |
+| a string "… it is no longer marked for purge" from the `:purge_blob` action | `Ash.Error.Changes.StaleRecord` on the blob resource, inside `Ash.Error.Invalid`; see below for the `:purge_blob` job |
+| a string from `sweep/2` and `prune_variants/2` for a blob resource whose multitenancy differs from an attachment resource's | `%AshStorage.Error.Invalid{reason: {:tenancy_mismatch, detail}}` |
+| a string from `prune_variants/2` for a listed host that cannot be loaded or is no storage host | `AshStorage.Error.Invalid` with the reason `{:host_not_loaded, detail}` or `{:not_a_storage_host, detail}` |
+
+Who this affects: code that matches the values in the left column, and
+code that rescues `ArgumentError` around `attach/4`, `detach/3`,
+`detach_all/3` or `purge/3`. Such a match no longer matches: the error
+falls through to whatever clause handles any other error, and a rescue no
+longer catches anything, since the call returns the error.
+
+A blob that is put back to `:stored` while its `:purge_blob` job is on
+its way, as an attach puts back a variant that `prune_variants/2` marked,
+is kept. Put back before the job reads it, the blob no longer matches the
+trigger's `where`, and AshOban cancels the job, as before. Put back after
+that read, the job used to purge it, and the attach that put it back had
+already succeeded: an eager variant was then gone. Now the action, run as
+that job, refuses a blob that is not `:purging` with `StaleRecord`, and
+AshOban cancels the job. Called any other way, the action still purges a
+`:stored` blob it is given.
+
+What to do: match the module, and the fields where you need them:
+
+```elixir
+case AshStorage.Operations.ensure_variant(post, :cover, :thumb) do
+  {:ok, variant} -> {:ok, variant}
+  {:error, %AshStorage.Error.NotDeclared{kind: :variant}} -> {:error, :no_such_variant}
+  {:error, error} -> {:error, error}
+end
+```
+
+An attachment's name can be given as an atom or a string to every
+function of `AshStorage.Operations` that takes one, as `attach/4`,
+`detach/3`, `detach_all/3` and `purge/3` took it before; a string that
+names no attachment is `NotDeclared` with the string as `name`, and makes
+no atom.

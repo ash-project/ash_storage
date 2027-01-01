@@ -35,6 +35,9 @@ defmodule AshStorage.Operations do
   `after_action` hook; the "Migrating to 1.0" guide shows how. To
   attach within the action itself, use `AshStorage.Changes.Builtins.attach_file/2`.
 
+  An attachment the record's resource does not declare is
+  `{:error, %AshStorage.Error.NotDeclared{}}`, and no action runs.
+
   ## Options
 
   - `:filename` - (required) the original filename
@@ -57,22 +60,27 @@ defmodule AshStorage.Operations do
       metadata: Keyword.get(arg_opts, :metadata, %{})
     }
 
-    action_opts =
-      Keyword.put(action_opts, :action, String.to_existing_atom("attach_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok,
-         %{
-           blob: metadata(record, attachment_name, "blob"),
-           attachment: metadata(record, attachment_name, "attachment"),
-           record: record
-         }}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(action_opts, "attach", name)) do
+      {:ok,
+       %{
+         blob: metadata(record, name, "blob"),
+         attachment: metadata(record, name, "attachment"),
+         record: record
+       }}
     end
   end
+
+  # The declared name of an attachment of the record's resource, looked up
+  # before the action's name is made from it
+  defp attachment_name(%resource{}, attachment_name) do
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name) do
+      {:ok, target.attachment.name}
+    end
+  end
+
+  defp action(opts, prefix, name),
+    do: Keyword.put(opts, :action, String.to_existing_atom("#{prefix}_#{name}"))
 
   @doc """
   Prepare a direct upload: ask the service for an upload target, create a
@@ -107,25 +115,31 @@ defmodule AshStorage.Operations do
 
   Returns `{:ok, upload}`, or `{:error, reason}` with:
 
+  - `AshStorage.Error.NotDeclared` - `resource` has no such attachment
+  - `AshStorage.Error.UnknownService` - the attachment has no service, or
+    names one the blob resource cannot resolve
   - an `Ash.Error.Changes.InvalidArgument` on `:byte_size` - no
     `:byte_size`, one that is not a non-negative integer, or one over the
     attachment's `max_size`
   - an `Ash.Error.Changes.InvalidArgument` on `:content_type` - a type the
     attachment's `content_types` does not allow
-  - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
-    longer than the blob resource's grace period
-  - `{:upload_expires_in_exceeds_expires_in, seconds}` -
-    `:upload_expires_in` is longer than the signed blob id lives
-  - `:actor_not_bindable` - `bind_actor?: true` without an actor that has
-    an identity
+  - an `Ash.Error.Changes.InvalidArgument` on `:expires_in` - longer than
+    the blob resource's grace period
+  - an `Ash.Error.Changes.InvalidArgument` on `:upload_expires_in` - longer
+    than the signed blob id lives
+  - an `Ash.Error.Changes.InvalidArgument` on `:bind_actor?` -
+    `bind_actor?: true` without an actor that has an identity
   - `%AshStorage.Error.Unsupported{capability: :direct_upload}` - the
     service does not grant `:direct_upload`, as `AshStorage.Service.Disk`
     without an `:upload_url`
-  - `{:invalid_storage_key, reason, key}` - the key from the attachment's
-    `path`, called with a `nil` changeset, breaks the rules in
-    `AshStorage.Key`
-  - `:checksum_unverifiable` - a checksum was declared, and the target does
-    not verify it in that algorithm
+  - `AshStorage.Error.Invalid` with the key and a reason of
+    `AshStorage.Key` - the key from the attachment's `path`, called with a
+    `nil` changeset, breaks the rules in `AshStorage.Key`, or another file
+    has it (`:taken`)
+  - `AshStorage.Error.Invalid` with the reason `:malformed_checksum` or
+    `:unknown_checksum_algorithm` - a `:checksum` that cannot be read
+  - an `Ash.Error.Changes.InvalidArgument` on `:checksum` - a checksum was
+    declared, and the target does not verify it in that algorithm
   - the error of the service, when it refuses to sign the upload
 
   There is no host record and no host action to authorize the upload, so the
@@ -145,7 +159,8 @@ defmodule AshStorage.Operations do
     before or as `"md5:<base64>"`, or a `"sha256:<base64>"` (default:
     none). It is accepted when the target names its algorithm in
     `:checksum_algorithm`, that is when the upload will be verified
-    against it; otherwise the result is `{:error, :checksum_unverifiable}`.
+    against it; otherwise the result is an
+    `Ash.Error.Changes.InvalidArgument` on `:checksum`.
   - `:metadata` - additional metadata map
   - `:upload_expires_in` - seconds the target accepts the upload, a
     positive integer, at most the signed blob id's lifetime (default: 900)
@@ -162,12 +177,12 @@ defmodule AshStorage.Operations do
     options above; options given explicitly win over the scope's
   """
   @spec prepare_direct_upload(Ash.Resource.t(), atom(), keyword()) ::
-          {:ok, AshStorage.DirectUpload.t()} | {:error, term()} | :error
+          {:ok, AshStorage.DirectUpload.t()} | {:error, term()}
   def prepare_direct_upload(resource, attachment_name, opts \\ []) do
     {sign_opts, opts} = Keyword.split(opts, [:expires_in, :bind_actor?])
     scope = Scope.from_opts(opts)
 
-    with {:ok, target} <- resolve_for_direct_upload(resource, attachment_name),
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name),
          {:ok, {service_mod, ctx}} <- AshStorage.Pipeline.Service.for_target(target, scope),
          :ok <-
            AshStorage.Pipeline.Service.check_grant(
@@ -269,7 +284,12 @@ defmodule AshStorage.Operations do
   defp upload_expires_in(seconds, expires_in) when is_integer(seconds) and seconds > 0 do
     if seconds <= expires_in,
       do: {:ok, seconds},
-      else: {:error, {:upload_expires_in_exceeds_expires_in, expires_in}}
+      else:
+        {:error,
+         Ash.Error.Changes.InvalidArgument.exception(
+           field: :upload_expires_in,
+           message: "must not be longer than the signed blob id lives, `:expires_in`"
+         )}
   end
 
   defp upload_expires_in(other, _expires_in) do
@@ -298,7 +318,14 @@ defmodule AshStorage.Operations do
   # against it, by the service as it receives the bytes or at confirmation
   defp verified_checksum(nil, _upload_target), do: :ok
   defp verified_checksum({algorithm, _}, %{checksum_algorithm: algorithm}), do: :ok
-  defp verified_checksum(_checksum, _upload_target), do: {:error, :checksum_unverifiable}
+
+  defp verified_checksum(_checksum, _upload_target) do
+    {:error,
+     Ash.Error.Changes.InvalidArgument.exception(
+       field: :checksum,
+       message: "cannot be verified by the upload's target in its algorithm"
+     )}
+  end
 
   # When the upload window closes, in Unix seconds: the target's, else the
   # requested lifetime from now
@@ -328,13 +355,15 @@ defmodule AshStorage.Operations do
 
   Returns `{:ok, signed_id}`, or `{:error, reason}` with:
 
-  - `{:unknown_attachment, name}` - `resource` has no such attachment
-  - `:blob_not_attachable` - the blob is a variant or marked for purge
-  - `{:expires_in_exceeds_grace_period, max_seconds}` - `:expires_in` is
-    longer than the grace period
-  - `:actor_not_bindable` - `bind_actor?: true` without an actor that has an
-    identity: a record of an Ash resource whose primary key has no `nil` or
-    empty part, a non-empty string or an integer
+  - `AshStorage.Error.NotDeclared` - `resource` has no such attachment
+  - `AshStorage.Error.Invalid` with the blob's key and the reason
+    `:not_attachable` - the blob is a variant or marked for purge
+  - an `Ash.Error.Changes.InvalidArgument` on `:expires_in` - longer than
+    the grace period
+  - an `Ash.Error.Changes.InvalidArgument` on `:bind_actor?` -
+    `bind_actor?: true` without an actor that has an identity: a record of
+    an Ash resource whose primary key has no `nil` or empty part, a
+    non-empty string or an integer
 
   Raises `ArgumentError` when the blob resource has no `signing_secret`, when
   `blob` is not a blob of `resource`'s blob resource, or when an option is
@@ -366,21 +395,15 @@ defmodule AshStorage.Operations do
     end
   end
 
-  # This function has always answered a bare `:error` for an unknown attachment
-  defp resolve_for_direct_upload(resource, attachment_name) do
-    case Pipeline.resolve(resource, attachment_name) do
-      {:ok, target} -> {:ok, target}
-      {:error, {:unknown_attachment, _}} -> :error
-    end
-  end
-
   @doc """
   Detach an attachment from a record without deleting the blob or file.
 
   Calls the `:detach_<name>` action on the parent resource. The blob and its
   file are kept, and the blob's `updated_at` is stamped: `sweep/2` purges the
   blob once the blob resource's grace period has passed, unless an attachment
-  row references it again by then.
+  row references it again by then. An attachment the record's resource does
+  not declare is `{:error, %AshStorage.Error.NotDeclared{}}`, and no action
+  runs.
 
   ## Options
 
@@ -403,15 +426,9 @@ defmodule AshStorage.Operations do
 
     args = %{blob_id: Keyword.get(arg_opts, :blob_id)}
 
-    action_opts =
-      Keyword.put(action_opts, :action, String.to_existing_atom("detach_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok, metadata(record, attachment_name, "detached") || []}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(action_opts, "detach", name)) do
+      {:ok, metadata(record, name, "detached") || []}
     end
   end
 
@@ -419,7 +436,9 @@ defmodule AshStorage.Operations do
   Detach all attachments for a given name from a record.
 
   Calls the `:detach_<name>` action with `all: true`. The blobs are kept as
-  `detach/3` keeps them.
+  `detach/3` keeps them. An attachment the record's resource does not
+  declare is `{:error, %AshStorage.Error.NotDeclared{}}`, and no action
+  runs.
 
   ## Options
 
@@ -433,22 +452,18 @@ defmodule AshStorage.Operations do
   def detach_all(record, attachment_name, opts \\ []) do
     args = %{all: true}
 
-    action_opts =
-      Keyword.put(opts, :action, String.to_existing_atom("detach_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok, metadata(record, attachment_name, "detached") || []}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(opts, "detach", name)) do
+      {:ok, metadata(record, name, "detached") || []}
     end
   end
 
   @doc """
   Purge an attachment: destroy the attachment record, blob record, and file.
 
-  Calls the `:purge_<name>` action on the parent resource.
+  Calls the `:purge_<name>` action on the parent resource. An attachment the
+  record's resource does not declare is
+  `{:error, %AshStorage.Error.NotDeclared{}}`, and no action runs.
 
   ## Options
 
@@ -475,15 +490,9 @@ defmodule AshStorage.Operations do
       all: Keyword.get(arg_opts, :all, false)
     }
 
-    action_opts =
-      Keyword.put(action_opts, :action, String.to_existing_atom("purge_#{attachment_name}"))
-
-    case Ash.update(record, args, action_opts) do
-      {:ok, record} ->
-        {:ok, metadata(record, attachment_name, "purged") || []}
-
-      {:error, error} ->
-        {:error, error}
+    with {:ok, name} <- attachment_name(record, attachment_name),
+         {:ok, record} <- Ash.update(record, args, action(action_opts, "purge", name)) do
+      {:ok, metadata(record, name, "purged") || []}
     end
   end
 
@@ -510,7 +519,8 @@ defmodule AshStorage.Operations do
   after this call read it is not purged either, and is counted in
   `restored` too. A blob that could not be purged, for example because its
   file could not be deleted, stays `:purging`, is logged, and is listed in
-  `errors`; a later call tries it again.
+  `errors` with the action's error, such as `AshStorage.Error.PurgeRefused`
+  with reason `:file_not_deleted`; a later call tries it again.
 
   ## Options
 
@@ -582,7 +592,7 @@ defmodule AshStorage.Operations do
 
   One call sweeps one tenant, the one in its options. A blob resource whose
   multitenancy differs from one of its attachment resources' is refused with
-  an error. `mix ash_storage.sweep` runs it from a shell; see
+  `{:error, %AshStorage.Error.Invalid{reason: {:tenancy_mismatch, detail}}}`. `mix ash_storage.sweep` runs it from a shell; see
   [Purging and cleanup](purging-and-cleanup.md).
 
   ## Options
@@ -631,11 +641,11 @@ defmodule AshStorage.Operations do
   takes when it links, so a variant that became current before the mark is
   kept. An attach that links the source after the mark puts the rows of the
   attachment's eager and `:oban` variants back, under the same lock, and
-  their purge then leaves them: this call counts them in `:restored`, and a
-  `:purge_blob` job ends without doing anything. An eager
-  variant that the attach generated and whose row the purge has already
-  removed fails that attach, with an error that says so; attaching the file
-  again makes it. With an AshOban trigger named `:purge_blob` the marked
+  their purge then leaves them: this call counts them in `:restored`, and
+  AshOban cancels their `:purge_blob` jobs. An eager variant that the
+  attach generated and whose row the purge has already removed fails that
+  attach with `Ash.Error.Changes.StaleRecord`; attaching the file again
+  makes it. With an AshOban trigger named `:purge_blob` the marked
   variants are left to its jobs; without it they are purged in this call,
   the file before the row, as `sweep/2` purges. One that could not be
   purged stays marked, is logged, and is taken again by a later call: such
@@ -646,7 +656,9 @@ defmodule AshStorage.Operations do
   of a definition are both running, each one's variants are stale to the
   other. `sweep/2` never prunes. A host that an attachment resource lists
   but that cannot be loaded, or that does not use the attachment resource,
-  fails the call with an error that names it, before anything is changed.
+  fails the call with `AshStorage.Error.Invalid`, reason
+  `{:host_not_loaded, detail}` or `{:not_a_storage_host, detail}`, before
+  anything is changed; the detail names the host.
   `mix ash_storage.variants.prune` runs it from a shell; see
   [Purging and cleanup](purging-and-cleanup.md).
 
@@ -663,7 +675,8 @@ defmodule AshStorage.Operations do
 
   One call prunes one tenant, the one in its options. A blob resource whose
   multitenancy differs from one of its attachment resources' is refused
-  with an error.
+  with `{:error, %AshStorage.Error.Invalid{reason: {:tenancy_mismatch,
+  detail}}}`.
 
   ## Options
 
@@ -692,7 +705,8 @@ defmodule AshStorage.Operations do
   Download a blob's bytes from its storage service, verifying them against
   `blob.checksum` when one is recorded, after the download, whichever
   algorithm it names. A checksum that cannot be read fails the download with
-  `{:error, {:invalid_checksum, reason, value}}`.
+  `AshStorage.Error.Invalid`, the reason `:malformed_checksum` or
+  `:unknown_checksum_algorithm`, and the blob's key.
 
   Analyzers and variant generation read through it, so that what they read
   is verified. `stream_download/2` reads without the check.
@@ -799,7 +813,9 @@ defmodule AshStorage.Operations do
   A variant is generated as an attach generates it: a variant that failed
   before is tried again at once. A variant another call is generating is
   waited for, for each file up to `:wait_seconds`, and then the call
-  returns `{:error, :variant_in_progress}`. The wait reads the variant's
+  returns `AshStorage.Error.VariantUnavailable` with the reason
+  `:in_progress`; for a transform that fails or returns what the library
+  refuses, the reason is `:transform_failed`. The wait reads the variant's
   row again every 250 ms and holds no lock and no transaction open; called
   inside a transaction you opened, the claims are written in it. A variant
   that a background job found not applicable to the file is left as it is,
@@ -809,9 +825,8 @@ defmodule AshStorage.Operations do
   below; the variant's row is written as the library's calls write. See
   [Generating a variant now](variants.md#generating-a-variant-now).
 
-  Returns `{:error, {:unknown_attachment, name}}` or
-  `{:error, {:unknown_variant, name}}` for a name the resource does not
-  declare.
+  Returns `{:error, %AshStorage.Error.NotDeclared{}}` for an attachment or
+  a variant the resource does not declare.
 
   ## Options
 
@@ -831,7 +846,7 @@ defmodule AshStorage.Operations do
     wait_ms = wait_seconds!(wait_seconds) * 1000
     scope = Scope.from_opts(opts)
 
-    with {:ok, target} <- ensure_target(resource, attachment_name),
+    with {:ok, target} <- Pipeline.resolve(resource, attachment_name),
          {:ok, variant_def} <- ensure_variant_def(target, variant_name),
          {:ok, record} <- Ash.load(record, [{target.attachment.name, :blob}], read_opts(opts)) do
       # the generation runs as the library's calls run
@@ -852,17 +867,18 @@ defmodule AshStorage.Operations do
           "invalid :wait_seconds option #{inspect(other)}. Expected a non-negative integer"
   end
 
-  defp ensure_target(resource, attachment_name) do
-    case Pipeline.resolve(resource, attachment_name) do
-      {:ok, target} -> {:ok, target}
-      {:error, {:unknown_attachment, _}} = error -> error
-    end
-  end
-
   defp ensure_variant_def(target, variant_name) do
     case Enum.find(target.attachment.variants || [], &(&1.name == variant_name)) do
-      nil -> {:error, {:unknown_variant, variant_name}}
-      variant_def -> {:ok, variant_def}
+      nil ->
+        {:error,
+         %AshStorage.Error.NotDeclared{
+           resource: target.resource,
+           kind: :variant,
+           name: variant_name
+         }}
+
+      variant_def ->
+        {:ok, variant_def}
     end
   end
 
@@ -901,9 +917,14 @@ defmodule AshStorage.Operations do
            :ensure,
            wait_ms
          ) do
-      {:ok, variant} -> {:ok, variant}
-      {:error, reason} when reason in [:not_accepted, :not_applicable] -> {:ok, nil}
-      {:error, _} = error -> error
+      {:ok, variant} ->
+        {:ok, variant}
+
+      {:error, reason} when reason in [:not_accepted, :not_applicable] ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, AshStorage.Error.VariantUnavailable.from(reason, blob, variant_def.name)}
     end
   end
 
@@ -919,7 +940,8 @@ defmodule AshStorage.Operations do
   holding the blob declares any more is marked `"stale"` instead. Whether
   the blob has an entry for the analyzer is read from its stored row, not
   from the copy given; without one the result is
-  `{:error, :analyzer_not_configured}`.
+  `{:error, %AshStorage.Error.NotDeclared{kind: :analyzer}}`; a blob whose
+  row is gone is `{:error, %Ash.Error.Query.NotFound{}}`.
 
   ## Options
 

@@ -331,7 +331,7 @@ defmodule AshStorage.VariantClaimsPgTest do
       taking = row(source, :thumb)
 
       send(late_pid, :go)
-      assert {:error, :told_to_fail} = Task.await(late)
+      assert {:error, {:transform_failed, ":told_to_fail"}} = Task.await(late)
 
       assert %{variant_status: :processing, ash_storage: state} = row(source, :thumb)
       assert state["variant"] == taking.ash_storage["variant"]
@@ -394,7 +394,7 @@ defmodule AshStorage.VariantClaimsPgTest do
       keys = Store.list_keys()
       RefusingUploadService.watch_missing_deletes()
 
-      assert {:error, :refused_content} = generate(source, :thumb)
+      assert {:error, {:transform_failed, ":refused_content"}} = generate(source, :thumb)
 
       failed = row(source, :thumb)
       assert {failed.variant_status, failed.state} == {:failed, :pending}
@@ -402,16 +402,16 @@ defmodule AshStorage.VariantClaimsPgTest do
       assert Store.list_keys() == keys
 
       # nor does an attach that tries it again
-      assert {:error, :refused_content} = generate(source, :thumb, :attach)
+      assert {:error, {:transform_failed, ":refused_content"}} = generate(source, :thumb, :attach)
       refute_received {:missing_delete, _}
     end
 
     test "keeps at most 500 characters of the reason" do
       source = source!("LONG")
-      assert {:error, reason} = generate(source, :thumb)
-      assert String.length(reason) == 600
+      assert {:error, {:transform_failed, reason}} = generate(source, :thumb)
+      assert reason == String.duplicate("e", 500)
 
-      assert row(source, :thumb).ash_storage["variant"]["error"] == String.duplicate("e", 500)
+      assert row(source, :thumb).ash_storage["variant"]["error"] == reason
     end
 
     test "of an upload deletes the key it uploaded to, which may hold part of the file" do
@@ -574,8 +574,8 @@ defmodule AshStorage.VariantClaimsPgTest do
     test "in a job puts the row back to :pending, for the next attempt" do
       source = source!("FAIL")
       RefusingUploadService.watch_missing_deletes()
-      assert {:error, :refused_content} = generate(source, :thumb, :job)
-      assert {:error, :refused_content} = generate(source, :thumb, :job)
+      assert {:error, {:transform_failed, ":refused_content"}} = generate(source, :thumb, :job)
+      assert {:error, {:transform_failed, ":refused_content"}} = generate(source, :thumb, :job)
       refute_received {:missing_delete, _}
 
       assert %{variant_status: :pending, state: :pending, ash_storage: state} =
@@ -586,21 +586,23 @@ defmodule AshStorage.VariantClaimsPgTest do
 
     test "is tried again by an attach at once, by a request after the variant_timeout, never by a job" do
       source = source!("FAIL")
-      assert {:error, :refused_content} = generate(source, :thumb)
+      assert {:error, {:transform_failed, ":refused_content"}} = generate(source, :thumb)
 
       # a request within the timeout gets nothing
       assert {:error, :not_claimable} = generate(source, :thumb, :request)
       assert {:error, :not_claimable} = generate(source, :thumb, :job)
 
       # an attach that declares it tries again, and fails again
-      assert {:error, :refused_content} = generate(source, :thumb, :attach)
+      assert {:error, {:transform_failed, ":refused_content"}} = generate(source, :thumb, :attach)
       failed = row(source, :thumb)
       assert failed.variant_status == :failed
 
       # past the timeout, a request tries again; a job still does not
       age!(failed, 16)
       assert {:error, :not_claimable} = generate(source, :thumb, :job)
-      assert {:error, :refused_content} = generate(source, :thumb, :request)
+
+      assert {:error, {:transform_failed, ":refused_content"}} =
+               generate(source, :thumb, :request)
     end
   end
 

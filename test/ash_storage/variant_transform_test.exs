@@ -146,7 +146,7 @@ defmodule AshStorage.VariantTransformTest do
         source = source!()
         Process.put(:returns, %{content_type: unquote(content_type)})
 
-        assert {:error, message} = generate(source, Returning)
+        assert {:error, {:transform_failed, message}} = generate(source, Returning)
         assert message =~ "returned the content type #{inspect(unquote(content_type))}"
         assert %{variant_status: :failed, ash_storage: state} = row(source)
         assert state["variant"]["error"] == message
@@ -158,7 +158,7 @@ defmodule AshStorage.VariantTransformTest do
         source = source!()
         Process.put(:returns, %{filename: unquote(filename)})
 
-        assert {:error, message} = generate(source, Returning)
+        assert {:error, {:transform_failed, message}} = generate(source, Returning)
         assert message =~ "returned the filename"
         assert %{variant_status: :failed} = row(source)
       end
@@ -177,7 +177,7 @@ defmodule AshStorage.VariantTransformTest do
     test "fails its generation with an error that names it" do
       source = source!()
 
-      assert {:error, message} = generate(source, Neither)
+      assert {:error, {:transform_failed, message}} = generate(source, Neither)
       assert message =~ "#{inspect(Neither)} defines neither transform/3 nor transform/4"
       assert %{variant_status: :failed} = row(source)
     end

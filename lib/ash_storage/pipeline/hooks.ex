@@ -148,11 +148,8 @@ defmodule AshStorage.Pipeline.Hooks do
       false ->
         changeset
 
-      {:error, {:unknown_attachment, name}} ->
-        Ash.Changeset.add_error(
-          changeset,
-          "#{inspect(changeset.resource)} has no attachment named #{inspect(name)}"
-        )
+      {:error, %AshStorage.Error.NotDeclared{} = error} ->
+        Ash.Changeset.add_error(changeset, error)
     end
   end
 
@@ -191,6 +188,9 @@ defmodule AshStorage.Pipeline.Hooks do
     case Pipeline.link(record, blob, target, scope, generated) do
       {:error, :blob_not_found} when origin in [:adopted, :linked] ->
         {:error, input_error(:invalid_signed_blob_id, key)}
+
+      {:error, :blob_not_found} ->
+        {:error, Ash.Error.Query.NotFound.exception(resource: target.blob_resource)}
 
       other ->
         other

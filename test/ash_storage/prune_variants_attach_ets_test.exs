@@ -91,7 +91,7 @@ defmodule AshStorage.PruneVariantsAttachEtsTest do
     Process.put(:prune_in_transform, @blob)
     assert {:error, error} = attach_doc(post, source)
     assert_received {:pruned, {:ok, %{stale: 1, purged: 1}}}
-    assert Exception.message(error) =~ "AshStorage removed the variant :first"
+    assert %Ash.Error.Invalid{errors: [%Ash.Error.Changes.StaleRecord{}]} = error
 
     assert rows(name: "doc") == before
 

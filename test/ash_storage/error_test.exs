@@ -51,7 +51,13 @@ defmodule AshStorage.ErrorTest do
      "the sha256 checksum of the file does not match (in :upload, for key \"k\")"},
     {%Error.Unsupported{operation: :direct_upload, capability: :direct_upload},
      Ash.Error.Framework,
-     "the storage service does not support :direct_upload (in :direct_upload)"}
+     "the storage service does not support :direct_upload (in :direct_upload)"},
+    {%Error.NotDeclared{resource: AshStorage.Test.Post, kind: :variant, name: :thumb},
+     Ash.Error.Invalid, "the variant :thumb is not declared on AshStorage.Test.Post"},
+    {%Error.VariantUnavailable{blob_id: "b-1", variant: :thumb, reason: :in_progress},
+     Ash.Error.Invalid, "the variant :thumb of the blob \"b-1\" is not available: :in_progress"},
+    {%Error.PurgeRefused{blob_id: "b-1", reason: :file_not_deleted}, Ash.Error.Invalid,
+     "AshStorage did not purge the blob \"b-1\": its file could not be deleted"}
   ]
 
   describe "messages" do
@@ -89,7 +95,7 @@ defmodule AshStorage.ErrorTest do
 
         assert %unquote(class){errors: [inner]} = Ash.Error.to_error_class(error)
         assert inner.__struct__ == error.__struct__
-        assert inner.key == error.key
+        assert Map.get(inner, :key) == Map.get(error, :key)
       end
     end
 
@@ -103,6 +109,57 @@ defmodule AshStorage.ErrorTest do
         assert returned.__struct__ == error.__struct__
         assert Exception.message(ash_error) =~ message
       end
+    end
+  end
+
+  describe "a name that is not declared" do
+    alias AshStorage.Operations
+
+    test "an unknown attachment is the same error from every function of Operations" do
+      post =
+        AshStorage.Test.Post
+        |> Ash.Changeset.for_create(:create, %{title: "t"})
+        |> Ash.create!()
+
+      calls = [
+        attach: fn name ->
+          Operations.attach(post, name, "very-secret", filename: "very-secret.txt")
+        end,
+        detach: fn name -> Operations.detach(post, name, blob_id: Ash.UUID.generate()) end,
+        detach_all: fn name -> Operations.detach_all(post, name) end,
+        purge: fn name -> Operations.purge(post, name, all: true) end,
+        prepare_direct_upload: fn name ->
+          Operations.prepare_direct_upload(AshStorage.Test.Post, name,
+            filename: "very-secret.txt",
+            byte_size: 5
+          )
+        end,
+        sign_blob_id: fn name ->
+          Operations.sign_blob_id(%AshStorage.Test.Blob{}, AshStorage.Test.Post, name)
+        end,
+        ensure_variant: fn name -> Operations.ensure_variant(post, name, :thumb) end
+      ]
+
+      for {function, call} <- calls, name <- [:nope, "nope"] do
+        assert {:error, %Error.NotDeclared{} = error} = call.(name), "#{function}"
+        assert error.resource == AshStorage.Test.Post
+        assert error.kind == :attachment
+        assert error.name == name
+
+        assert Exception.message(error) ==
+                 "the attachment #{inspect(name)} is not declared on AshStorage.Test.Post"
+
+        refute inspect(error) =~ "very-secret"
+      end
+    end
+
+    test "a declared attachment can still be named by a string" do
+      post =
+        AshStorage.Test.Post
+        |> Ash.Changeset.for_create(:create, %{title: "t"})
+        |> Ash.create!()
+
+      assert {:ok, []} = Operations.detach_all(post, "documents")
     end
   end
 end

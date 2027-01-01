@@ -116,7 +116,7 @@ defmodule AshStorage.Pipeline.Rows do
       |> Map.get(:errors, [])
       |> Enum.any?(&key_error?/1)
 
-    if taken?, do: {:invalid_storage_key, :taken, key}, else: error
+    if taken?, do: %AshStorage.Error.Invalid{key: key, reason: :taken}, else: error
   end
 
   # a unique index on `key`, not a missing or invalid value

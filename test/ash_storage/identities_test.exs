@@ -380,7 +380,7 @@ defmodule AshStorage.IdentitiesTest do
 
       assert {:ok, _} = Rows.create_blob(Keyed.Blob, attrs, :stored, [])
 
-      assert {:error, {:invalid_storage_key, :taken, "taken/one"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "taken/one"}} =
                Rows.create_blob(Keyed.Blob, attrs, :stored, [])
     end
 
@@ -406,7 +406,7 @@ defmodule AshStorage.IdentitiesTest do
       assert {:error, error} =
                Operations.attach(Ash.create!(KeyedPost, %{}), :fixed, "second", filename: "f")
 
-      assert Exception.message(error) =~ ~s({:invalid_storage_key, :taken, "fixed/one"})
+      assert Exception.message(error) =~ ~s[:taken (for key "fixed/one")]
       assert Store.list_keys() == keys
       assert {:ok, "first"} = Store.download("fixed/one", [])
     end
@@ -419,7 +419,7 @@ defmodule AshStorage.IdentitiesTest do
       assert {:error, error} =
                Operations.attach(Ash.create!(HiddenPost, %{}), :fixed, "second", opts)
 
-      assert Exception.message(error) =~ ~s({:invalid_storage_key, :taken, "fixed/hidden"})
+      assert Exception.message(error) =~ ~s[:taken (for key "fixed/hidden")]
       assert {:ok, "first"} = Store.download("fixed/hidden", [])
     end
 
@@ -438,7 +438,7 @@ defmodule AshStorage.IdentitiesTest do
     test "from a fixed path is refused by prepare_direct_upload/3" do
       attach!(Ash.create!(KeyedPost, %{}), :fixed, "first")
 
-      assert {:error, {:invalid_storage_key, :taken, "fixed/one"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "fixed/one"}} =
                Operations.prepare_direct_upload(KeyedPost, :fixed, filename: "f", byte_size: 5)
     end
 
@@ -482,9 +482,9 @@ defmodule AshStorage.IdentitiesTest do
                    filename: "f"
                  )
 
-        assert Exception.message(error) =~ ~s({:invalid_storage_key, :taken, "fixed/one"})
+        assert Exception.message(error) =~ ~s[:taken (for key "fixed/one")]
 
-        assert {:error, {:invalid_storage_key, :taken, "fixed/one"}} =
+        assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "fixed/one"}} =
                  Operations.prepare_direct_upload(@host, :fixed_elsewhere,
                    filename: "f",
                    byte_size: 5
@@ -501,7 +501,7 @@ defmodule AshStorage.IdentitiesTest do
       assert {:ok, _} = Rows.create_blob(Tenanted.Blob, attrs, :stored, tenant: a)
       assert {:ok, _} = Rows.create_blob(Tenanted.Blob, attrs, :stored, tenant: b)
 
-      assert {:error, {:invalid_storage_key, :taken, "tenant/one"}} =
+      assert {:error, %AshStorage.Error.Invalid{reason: :taken, key: "tenant/one"}} =
                Rows.create_blob(Tenanted.Blob, attrs, :stored, tenant: a)
     end
 

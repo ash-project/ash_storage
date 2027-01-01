@@ -54,9 +54,27 @@ resource, up to `:limit` (1,000 by default) per call, in the caller's tenant:
 them; they are put back to `:stored`. It also counts variants that an
 attach put back after the call read them. Each entry of `errors` is a
 `{blob_id, reason}` for a blob that stays `:purging`, and is also logged.
+`reason` is the error of the `:purge_blob` action, described below.
 Call it on a schedule when there is no `:purge_blob` trigger: it purges what
 a failed purge left `:purging` and what was marked inside a transaction you
 opened. `sweep/2` calls it first.
+
+The `:purge_blob` action refuses a blob with one of these errors, inside
+`Ash.Error.Invalid`, and leaves its row and its file as they are:
+
+| Error | When |
+|---|---|
+| `AshStorage.Error.PurgeRefused`, reason `:in_use` | an attachment row references the blob |
+| `AshStorage.Error.PurgeRefused`, reason `:file_not_deleted` | the service did not delete a file; its error is logged with the key |
+| `Ash.Error.Changes.StaleRecord` | the blob is not `:purging` under the lock, and the action runs as the `:purge_blob` trigger's job, or was given the blob as `:purging` |
+| `Ash.Error.Query.NotFound` | the blob's row is gone |
+
+A blob put back to `:stored` before its `:purge_blob` job reads it no
+longer matches the trigger's `where`, and AshOban cancels the job without
+running the action. One put back after that read is refused by the action
+with `StaleRecord`, and AshOban cancels the job as well. Either way the
+blob and its file stay. Called any other way than as that job, the action
+purges a `:stored` blob it is given.
 
 ## The sweep
 
@@ -109,8 +127,9 @@ The result counts both passes:
 
 One call sweeps one tenant, the one in its options; with context
 multitenancy, call it once per tenant. A blob resource whose multitenancy
-differs from one of its attachment resources' is refused with an error, since
-a tenant's sweep could not see every row that references a blob.
+differs from one of its attachment resources' is refused with
+`AshStorage.Error.Invalid`, reason `{:tenancy_mismatch, detail}`, since a
+tenant's sweep could not see every row that references a blob.
 
 On Postgres the sweep finds the qualifying blobs in one query, through the
 blob resource's private calculation `sweepable`. On ETS and Mnesia it reads
@@ -227,15 +246,19 @@ variants that the attachments holding its source declare now.
 - An attach that links the source after the mark makes the attachment's
   variants current again. Under the same lock it puts the rows of its eager
   and `:oban` variants back from `:purging`, and their purge leaves them:
-  the call counts them in `restored`, and a `:purge_blob` job ends without
-  doing anything. An eager variant that the attach generated before its
+  the call counts them in `restored`, and AshOban cancels their
+  `:purge_blob` jobs, whether a job reads the row before the attach or
+  after it. An eager variant that the attach generated before its
   transaction and whose row the purge has already removed fails the
-  attach, with an error that says so; attaching the file again makes it.
+  attach with `Ash.Error.Changes.StaleRecord`; attaching the file again
+  makes it.
   An `:oban` variant's missing row is written again by the attach, as
   always.
 - A host that an attachment resource lists but that cannot be loaded, or
-  that does not use that attachment resource, fails the call with an error
-  that names it, before anything is changed: it would otherwise look like a
+  that does not use that attachment resource, fails the call with
+  `AshStorage.Error.Invalid`, reason `{:host_not_loaded, detail}` or
+  `{:not_a_storage_host, detail}`, whose detail names it, before anything
+  is changed: it would otherwise look like a
   host that declares nothing, and its variants would all be stale.
 - `:limit` (1,000 by default) bounds the stale variants taken. The call
   reads the variant rows by key, in pages of `:limit` rows and at least

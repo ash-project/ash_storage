@@ -82,7 +82,10 @@ defmodule AshStorage.KeyTest do
             {"a./b", :trailing_dot},
             {".hidden/...", :trailing_dot}
           ] do
-        assert Key.validate(key) == {:error, {:invalid_storage_key, reason, key}},
+        # a key that is not a string is not put in the error
+        expected = %AshStorage.Error.Invalid{reason: reason, key: if(is_binary(key), do: key)}
+
+        assert Key.validate(key) == {:error, expected},
                "expected #{inspect(key)} to be rejected as #{inspect(reason)}"
       end
     end
@@ -96,7 +99,7 @@ defmodule AshStorage.KeyTest do
         expected =
           if byte in allowed,
             do: :ok,
-            else: {:error, {:invalid_storage_key, :invalid_character, key}}
+            else: {:error, %AshStorage.Error.Invalid{reason: :invalid_character, key: key}}
 
         assert Key.validate(key) == expected, "byte #{byte}"
       end
@@ -139,7 +142,8 @@ defmodule AshStorage.KeyTest do
             {"..\\a", :parent_segment},
             {"a\\..\\b", :parent_segment}
           ] do
-        assert Key.validate_lookup(key) == {:error, {:invalid_storage_key, reason, key}},
+        assert Key.validate_lookup(key) ==
+                 {:error, %AshStorage.Error.Invalid{reason: reason, key: key}},
                "expected #{inspect(key)} to be rejected as #{inspect(reason)}"
       end
     end
@@ -180,7 +184,7 @@ defmodule AshStorage.KeyTest do
             {nil, :not_a_binary}
           ] do
         assert Key.validate_tenant(tenant) ==
-                 {:error, {:invalid_storage_key, {:tenant, reason}, tenant}},
+                 {:error, %AshStorage.Error.Invalid{reason: {:tenant, reason}, key: nil}},
                "expected tenant #{inspect(tenant)} to be rejected as #{inspect(reason)}"
       end
     end

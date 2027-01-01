@@ -86,8 +86,12 @@ defmodule AshStorage.VariantGenerator do
     and not open to this call, or `:not_applicable`;
   - `:claim_lost` - another call took the claim over while this one
     generated, or the row was purged;
-  - what the download, the transform or the upload returned, after which the
-    row is `:failed` (`:pending` for a job).
+  - `{:transform_failed, text}` - the transform returned an error, or a
+    result that is refused; `text` is what the row keeps, at most
+    #{@max_error_length} characters;
+  - what the download or the upload returned.
+
+  After the last two the row is `:failed` (`:pending` for a job).
 
   An exception, exit or throw marks the row in the same way and is raised
   again.
@@ -729,8 +733,9 @@ defmodule AshStorage.VariantGenerator do
     File.write!(source_path, source_data)
 
     try do
-      with {:ok, metadata} <- call_transform(module, source_path, dest_path, opts, source_blob),
-           {:ok, metadata} <- checked(module, metadata) do
+      with {:ok, metadata} <-
+             transformed(call_transform(module, source_path, dest_path, opts, source_blob)),
+           {:ok, metadata} <- transformed(checked(module, metadata)) do
         variant_data = File.read!(dest_path)
         {:ok, metadata, variant_data}
       end
@@ -739,6 +744,12 @@ defmodule AshStorage.VariantGenerator do
       File.rm(dest_path)
     end
   end
+
+  # The transform's failure, told apart from a service's by its mark: what
+  # the transform returned as its error, or why its result was refused, as
+  # the text the variant's row keeps
+  defp transformed({:error, reason}), do: {:error, {:transform_failed, error_text(reason)}}
+  defp transformed(result), do: result
 
   # `transform/4` where the module has it, with what is known of the source
   defp call_transform(module, source_path, dest_path, opts, source_blob) do
@@ -928,6 +939,7 @@ defmodule AshStorage.VariantGenerator do
     {:error, reason}
   end
 
+  defp error_text({:transform_failed, text}), do: text
   defp error_text(reason), do: reason |> describe() |> String.slice(0, @max_error_length)
 
   defp describe(exception) when is_exception(exception), do: Exception.message(exception)
