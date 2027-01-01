@@ -46,6 +46,18 @@ defmodule AshStorage.Service.Disk do
     With it and a `:secret`, the service takes direct uploads; see "Direct
     uploads" below.
 
+  ## One root for each service
+
+  Two services on one root would share their files: a key is unique per
+  name, so a purge of one service's blob could remove the other's file.
+  `validate_options/2` reports a Disk service whose root is the root of
+  another Disk service of the blob resource, or lies inside it, when the
+  resource compiles and in `AshStorage.Services.validate!/1`. It compares
+  the paths as `Path.expand/1` gives them and does not look at the file
+  system, so it does not notice a symbolic link to the same directory. It
+  does not compare a service with `:tenant_opts`, whose root can depend on
+  the tenant, nor the services of another blob resource.
+
   ## File modes
 
   By default only the operating system user that runs the application can read
@@ -148,6 +160,52 @@ defmodule AshStorage.Service.Disk do
 
     direct_upload ++ [:logical_checksum, :range] ++ url
   end
+
+  # One of two services on the same root reports it, the one whose name
+  # comes later, and of two nested roots the inner one. The messages do not
+  # show the roots, which are option values.
+  @impl true
+  def validate_options(%AshStorage.Service.Context{service: name}, definitions) do
+    with {:ok, root} <- fixed_root(definitions[name]),
+         [_ | _] = problems <-
+           for(
+             {other, definition} <- definitions,
+             other != name,
+             {:ok, other_root} <- [fixed_root(definition)],
+             problem = shared_root_problem(name, root, other, other_root),
+             do: problem
+           ) do
+      {:error, problems}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp shared_root_problem(name, root, other, root) do
+    if name > other do
+      "has the same `:root` as #{inspect(other)}: two services on one root can remove " <>
+        "each other's files. Give each a separate directory"
+    end
+  end
+
+  defp shared_root_problem(_name, root, other, other_root) do
+    if List.starts_with?(root, other_root) do
+      "has a `:root` inside the one of #{inspect(other)}: two services on one root can " <>
+        "remove each other's files. Give each a separate directory"
+    end
+  end
+
+  # The segments of a Disk service's root, where it does not depend on the
+  # tenant
+  defp fixed_root({__MODULE__, opts}) do
+    root = Keyword.get(opts, :root)
+
+    if is_binary(root) and not Keyword.has_key?(opts, :tenant_opts),
+      do: {:ok, root |> Path.expand() |> Path.split()},
+      else: :error
+  end
+
+  defp fixed_root(_definition), do: :error
 
   @doc """
   The target of a direct upload of `key`, for `AshStorage.Plug.DiskUpload`

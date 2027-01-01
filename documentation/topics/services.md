@@ -73,7 +73,9 @@ end
 `AshStorage.Services.validate!/1` raises for a declared name without a
 definition, a module that is not a service, a capability it does not
 know, a Mirror whose children are wrong, options that only a Mirror reads,
-and a configuration key the blob resource does not declare.
+a configuration key the blob resource does not declare, and whatever a
+service's `validate_options/2` reports. The compiler checks the services
+defined in the `services` section, and prints a warning.
 
 ## A name keeps reaching its files
 
@@ -86,7 +88,12 @@ declared until its blobs are gone or moved.
 
 Do not give two names the same place, such as one bucket with the same
 prefix. A key is unique per name, so two blobs could be given one file,
-and purging one would remove the other's.
+and purging one would remove the other's. For Disk services of one blob
+resource this is checked: a root that is the root of another, or lies
+inside it, is reported when the resource compiles and by
+`AshStorage.Services.validate!/1`. The paths are compared, not the
+directories, so a symbolic link to the same place is not noticed; nor is
+a root that comes from the tenant, or one of another blob resource.
 
 ## Options from the tenant
 
@@ -351,6 +358,13 @@ root: "/var/files"}`.
   and no URL: `AshStorage.Plug.Blobs` passes it when it redirects, so that
   the URL does not outlive the application's. A service whose URLs never
   expire ignores it.
+- `validate_options/2`, optional, checks the options the service is defined
+  with, when the resource compiles and when the application calls
+  `AshStorage.Services.validate!/1`. It gets the context and the
+  definitions of all services of the blob resource, and returns `:ok` or
+  `{:error, message}`, one message or a list. A message goes on after the
+  service's name: `{:error, "needs a :root"}` is reported as
+  `MyApp.Storage.Blob: :files needs a :root`. Put no option value in it.
 
 ### Errors
 
@@ -435,6 +449,16 @@ defmodule MyApp.Storage.EncryptedService do
   alias AshStorage.Error
   alias AshStorage.Service.Source
   alias AshStorage.Services
+
+  # The inner service is another one the blob resource declares
+  @impl true
+  def validate_options(ctx, definitions) do
+    inner = ctx.service_opts[:inner]
+
+    if inner != ctx.service and is_map_key(definitions, inner),
+      do: :ok,
+      else: {:error, "needs `:inner` with the name of another service the blob resource declares"}
+  end
 
   # No :range or :url: the inner service holds ciphertext
   @impl true
@@ -566,13 +590,12 @@ of the outer service's state, and the function finds it there.
 service asking for it, with `AshStorage.Error.Invalid` and the reason
 `{:service_cycle, name}`, so services that name each other fail instead
 of calling each other without end. Neither the compiler nor
-`AshStorage.Services.validate!/1` knows which names a wrapper calls: an
-inner name that is not declared, or that leads back to the wrapper,
-shows at its first use. Check the inner name with
-`AshStorage.Services.fetch!/3` when the application starts, and run the
-conformance suite under the wrapper's name, as below. `capabilities/1` of
-a wrapper answers `[]` when its inner service cannot be resolved, as the
-example does.
+`AshStorage.Services.validate!/1` knows which names a wrapper calls, so
+the example checks the name in `validate_options/2`. A name that leads
+back to the wrapper through another service still shows at its first use:
+run the conformance suite under the wrapper's name, as below.
+`capabilities/1` of a wrapper answers `[]` when its inner service cannot
+be resolved, as the example does.
 
 ## Testing a service
 

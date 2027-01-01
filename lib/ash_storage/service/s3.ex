@@ -112,6 +112,29 @@ if Code.ensure_loaded?(ReqS3) do
         else: [:direct_upload, :logical_checksum, :range, :url]
     end
 
+    # The options the service no longer reads, and why
+    @removed_options [
+      decode_body: "a read always gets the stored bytes",
+      content_type: "a direct upload's target is signed for the content type the upload declares",
+      max_size:
+        "a direct upload's target is signed for the size the upload declares, " <>
+          "which the attachment's `max_size` limits"
+    ]
+
+    @impl true
+    def validate_options(%AshStorage.Service.Context{service_opts: opts}, _definitions) do
+      removed =
+        for {option, reason} <- @removed_options, Keyword.has_key?(opts, option) do
+          "is defined with `#{inspect(option)}`, which #{inspect(__MODULE__)} " <>
+            "no longer reads: #{reason}. Remove the option."
+        end
+
+      case removed ++ HttpStream.read_pool_problems(opts) do
+        [] -> :ok
+        problems -> {:error, problems}
+      end
+    end
+
     @impl true
     def upload(key, %AshStorage.Service.Source{} = source, %AshStorage.Service.Context{} = ctx) do
       full_key = prefixed_key(key, ctx)
